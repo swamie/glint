@@ -222,8 +222,19 @@ function applyPreview() {
   st.routed = to; st.routedSrc = v._bbSrc;
 }
 
+/** Paused or ended for 3 s: the audio output is suspended (the video is kept, so its position survives leaving the page). The wait keeps slider tweaking (pause, play) from ever suspending. */
+let idle = 0;
+function release(v) {
+  clearTimeout(idle);
+  idle = setTimeout(() => {
+    if (!v.paused || st.video !== v) return;
+    if (st.ac && st.ac.state === "running") st.ac.suspend().catch(() => {});
+  }, 3000);
+}
+
 /** The video started playing: its sound goes through the graph from here on. */
 function hook(v) {
+  clearTimeout(idle);
   if (st.failed) return;
   try {
     if (!st.ac) {
@@ -255,6 +266,8 @@ function videoFor(clip) {
   v.crossOrigin = "anonymous"; // Web Audio may only read a file that is loaded this way
   v.src = ctx.fileSrc(clip.path);
   v.addEventListener("play", () => hook(v));
+  v.addEventListener("pause", () => release(v));
+  v.addEventListener("ended", () => release(v));
   // A file that refuses to load this way is shown without it: it plays, with its own sound.
   v.addEventListener("error", () => {
     if (!v.crossOrigin || st.video !== v) return;

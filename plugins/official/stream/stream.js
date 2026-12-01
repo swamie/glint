@@ -868,6 +868,7 @@ let asking = false;
 let shot = "";         // the screen's newest small picture
 let shotBusy = false;
 let feedTimer = 0;
+let visBound = false, feedCtx = null;
 let setting = false;
 const cams = {};       // a camera source's id -> { name, stream, state: "opening" | "on" | "failed" }
 const ICON = {
@@ -984,7 +985,7 @@ function closeCam(id) {
 /** The cameras the preview shows right now are open, the others closed, and each picture is in its box. */
 function paintCams(c) {
   const stage = document.querySelector(".st-stage");
-  let want = stage && c.s.preview !== false && !status.running ? sources(c).filter((x) => x.type === "camera" && x.visible && x.device) : [];
+  let want = stage && !document.hidden && c.s.preview !== false && !status.running ? sources(c).filter((x) => x.type === "camera" && x.visible && x.device) : [];
   if (want.length && !camAllowed(c)) {
     if (c.s.camera_access !== "deny" && !camSkipped) askCamera(c); // the first camera: Glint asks, once
     want = [];
@@ -1014,6 +1015,9 @@ function feed(c) {
       if (img) img.src = url;
     }).catch(() => {}).finally(() => { shotBusy = false; });
   };
+  // A minimised window closes the cameras (paintCams wants none while hidden) and shows them again on return.
+  feedCtx = c;
+  if (!visBound) { visBound = true; document.addEventListener("visibilitychange", () => { if (feedTimer) paintCams(feedCtx); }); }
   paintCams(c);
   if (c.s.preview === false) return stopFeed(c);
   if (!feedTimer) feedTimer = setInterval(tick, 500);

@@ -67,6 +67,12 @@ Every key press that fires, and every clip saved or failed, is written to `%APPD
 
 **Still screens.** Windows Graphics Capture sends frames only when the picture changes. Glint never invents duplicate frames, so the file's frame rate is "up to" the setting: a busy game delivers the full rate, a quiet desktop far fewer. A clip of a still screen keeps its full length: the last picture stays up while the audio plays. The status bar shows "screen still" at those times.
 
+**Quality for renders.** Under Capture, Quality has a fifth level, **Render**: near-lossless (the range the "renders" guides record at), for clips you are going to motion-blur, grade and encode again. Files are much larger than at Ultra. "Set up for renders" sets it together with 1080p and the highest of 240, 180, 120 or 60 fps your monitor can show: a frame rate that divides evenly into 60, so every blurred frame blends the same number of frames. Recording at such rates is heavy; if games stutter, go back to your old settings. See [renders.md](renders.md).
+
+**Full colour detail (4:4:4).** An experimental setting, not shown in the Capture page yet (it waits for a check on Windows that Glint's own player and editor can show these clips; `"chroma444": true` in settings.json turns it on for the brave). For NVIDIA cards it records colour at full resolution instead of half (H.264 High 4:4:4). Small text, crosshairs and HUD edges stay crisp. It is off by default: clips get larger, Discord, phones and most browsers cannot play them (share links and editor exports are converted), and Blur's SVP interpolation does not accept them (use RIFE, or turn Interpolate off).
+
+**Colours.** Recordings carry their colour tags. With NVIDIA's encoder taking frames straight from the capture, the matrix is BT.601 (the encoder's own, tagged as such, so players that read tags show it right); where ffmpeg converts the frames itself (x264, and the system-memory fallback) the video is BT.709, limited range, the standard for HD.
+
 **Bitrate.** Under Recording, **Bitrate** is either Auto (quality-targeted, capped by the Quality level) or a fixed rate from 5 to 100 Mbps. A fixed rate is constant bitrate without filler: moving pictures use all of it, a still screen uses less because there is nothing to spend it on. A fixed rate sets the buffer's size: 50 Mbps for 10 minutes is 3.75 GB.
 
 **Replay buffer.** Capture → Replay buffer chooses where those gigabytes live.
@@ -141,7 +147,7 @@ A stretched resolution (4:3, 5:4, 3:2 or 16:10 shown full-screen on a wider disp
 
 **Export as GIF.** Right-click a clip → Export as GIF…. Pick the width (the clip's own, 720, 480 or 320 px), the frames a second (10 to 50) and, if wanted, a size limit (10, 25 or 50 MB): a GIF over its limit is made again smaller. The whole clip becomes the GIF, so trim first; a GIF has no sound. It is saved beside the clip as "<title>.gif" and is not added to the library; when it is done a message offers Show in folder and Copy.
 
-**Upscale for YouTube.** Right-click a clip → Upscale for YouTube…. YouTube gives larger uploads more bitrate, so a 1440p or 4K upload looks clearer there; upscaling adds no detail and the file gets much bigger, so do it last, right before uploading. Pick 1080p, 1440p or 4K, Sharp (every pixel becomes a block of pixels, the usual choice for games) or Smooth (Lanczos), and the quality. It uses the hardware encoder when there is one (NVENC, AMF, Quick Sync), else libx264; sound and track names are kept, frame rate and timing are unchanged. A picture wider than 4096 px comes out as HEVC. The result is a new clip, "<title> (4K)".
+**Upscale for YouTube.** Right-click a clip → Upscale for YouTube…. YouTube gives larger uploads more bitrate, so a 1440p or 4K upload looks clearer there; upscaling adds no detail and the file gets much bigger, so do it last, right before uploading. Pick 1080p, 1440p or 4K, Sharp (every pixel becomes a block of pixels, the usual choice for games) or Smooth (Lanczos), and the quality. It uses the hardware encoder when there is one (NVENC, AMF, Quick Sync), else libx264; sound and track names are kept, frame rate and timing are unchanged. A picture wider than 4096 px comes out as HEVC. The result is a new clip, "<title> (4K)". **Format** chooses H.264 (plays everywhere), HEVC (about a third smaller, what the render guides upload to YouTube) or AV1 (smallest, for YouTube or for sending a file; quick only on a recent card: RTX 40, RX 7000, Arc or newer). The card's encoder for the format is tried first, then the processor's (x265, SVT-AV1), then H.264. With HEVC or AV1, **Same size** makes a smaller copy of the clip without scaling, "<title> (AV1)".
 
 ## Themes
 
@@ -303,6 +309,8 @@ The Blur page has every setting of blur v2's config file, with blur's own names 
 "Render with Blur" hard-links the clip into a private job folder with a generated `.blur-config.cfg` and runs `blur-cli` there; blur reads a config beside the input before its global one. The `-c` flag is not used: 1.92 hangs on it and 2.23 did not pick the file up. A render that prints nothing for 3 minutes is cancelled.
 
 Blur must sit on a short path. Its bundled VapourSynth fails with "Failed to initialize VSScript" when the full path of its files nears Windows' 260-character limit.
+
+**Stop at 960 fps.** With a multiplier as the interpolated rate, Glint lowers it on high frame rate clips so interpolation never goes past 960 fps (16 frames per 60 fps frame): a 240 fps clip gets 4x instead of 5x, a 360 fps clip 2x, and clips above 480 fps are not interpolated. Past that point the render only gets slower. Turn "Stop at 960 fps" off, or type the rate as a number, to get exactly what you ask for.
 
 ## Measured (RTX 5060 Ti, i5-11600, 2160×1440 @ 280 Hz)
 

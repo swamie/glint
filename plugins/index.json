@@ -6,7 +6,7 @@
       "name": "Bass Boost",
       "description": "Adds more bass to a clip's sound, with distortion, treble and volume to taste, and can speed it up or slow it down with the pitch following. You hear the change while you move the sliders, then save it as a new clip.",
       "author": "Glint developers",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "min_glint": "0.1.60",
       "icon": "M4 10v4h3l4 3.500v-11L7 10zM14.500 9.500a3.500 3.500 0 0 1 0 5M17 7a7 7 0 0 1 0 10",
       "tag": "Preview",
@@ -18,12 +18,12 @@
         },
         {
           "path": "bass.js",
-          "sha256": "5d45bfbad300e32a288a76a78c0b4c1c39c3e92936c0b3be8d5b6ae4b71aac52",
-          "size": 41873
+          "sha256": "b1669a55a1331d881cd8d26e6d70313ae7689fc80bdcbbf4a04365f94b19cf83",
+          "size": 42409
         },
         {
           "path": "plugin.json",
-          "sha256": "0ff16ccd75b0d3222846943a66bb40d1dc5c0a151d4ce534613e29e87b8dc5e4",
+          "sha256": "851f304076ab9005d0b5d130c75845170904aae4bfad9bafec362c93b22dce23",
           "size": 399
         }
       ]
@@ -61,14 +61,14 @@
       "name": "Stream",
       "description": "Go live from Glint to Twitch, YouTube or any RTMP server, with your screen, a game or a window and your cameras arranged in a scene. Adds a Stream page under Tools, its settings, and a keybind to start and stop.",
       "author": "Glint developers",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "min_glint": "0.1.55",
       "icon": "M12 9.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 19A10 10 0 0 1 5 5M19 5a10 10 0 0 1 0 14",
       "tag": "Preview",
       "files": [
         {
           "path": "plugin.json",
-          "sha256": "4aefe6afd9f6fad42cd6d7d3cd68305b7463da12a3a5d251e64b03308bc47216",
+          "sha256": "991376d74c630960eec9dec0400dd74c92601a03ec4b33023a62961b1a181633",
           "size": 702
         },
         {
@@ -78,8 +78,8 @@
         },
         {
           "path": "stream.js",
-          "sha256": "bfebd3522d3c239eeac0359f57057b8d33e9e1946dcbf4b34c858bc416293cb3",
-          "size": 144455
+          "sha256": "8218aee804893d863f75368c0ebc002640702382a7a9e92db0ab959ce294547f",
+          "size": 144770
         }
       ]
     },
