@@ -41,7 +41,7 @@ Run `dist\Glint.exe`. Keep `WebView2Loader.dll` beside it; the exe will not star
 | `F8` | Save the last 30 s |
 | `Shift` + `F8` | Save the last 10 min |
 
-Add, remove and rebind under **Keybinds**. One key can carry several bindings; the one with the most matching modifiers wins, an unbound extra modifier (for example `Ctrl` held to crouch) falls back to the plain key, and key presses are never swallowed from the game. The buffer length follows the longest clip binding.
+Add, remove and rebind under **Settings → Keybinds**. Besides saving a clip, a keybind can pause or resume clipping, open Glint, minimise Glint to the tray (the same keys bring the window back, and it works from inside a game), open the library, the editor or Settings, edit or favorite the last clip, open the clips folder, or switch the capture monitor. Keys that another keybind already has are asked about before they are moved, and keys that Windows or Glint's own window already use get a warning under the row. One key can carry several bindings; the one with the most matching modifiers wins, an unbound extra modifier (for example `Ctrl` held to crouch) falls back to the plain key, and key presses are never swallowed from the game. The buffer length follows the longest clip binding.
 
 **Two monitors.** On a PC with more than one monitor, each clip keybind has a monitor choice: the capture monitor (the one picked under Capture, the default) or a particular monitor. Glint keeps a replay buffer for every monitor a keybind uses, all at once, so one key can save the left screen and another the right. Each buffered monitor is its own capture (its own ffmpeg, its own share of the graphics card's encoder, memory and disk), sized to the longest keybind that points at it; the status bar shows "+1 monitor". Measured with a second monitor buffered: about 120 MB more memory, CPU under 1 %.
 
@@ -275,7 +275,8 @@ The bug button in the top bar opens a dialog: what happened, optionally how to r
 
 - Capture settings that suit this PC carry a blue outline and a "Recommended" tag; others offer "Use recommended". The graphics card is read from the registry. Choosing an encoder (or Blur GPU type) made for another brand of card, or the CPU encoder, asks for confirmation first.
 - Settings → Appearance → Interface size scales the whole window (70 % to 150 %).
-- The search box at the top right of Settings filters the page as you type. It also finds the Capture page's settings (bitrate, encoder, replay buffer and so on), which can be changed right there.
+- Settings is a page of its own with its own sidebar (the gear at the foot of the main sidebar; "Back to the app" returns): General, Appearance, Audio and sounds, Capture, Keybinds, Updates and program, and Plugins while a plugin has settings. Under the open item its sections are listed; a click scrolls to one.
+- The search box at the top of the Settings sidebar filters every setting as you type. It also finds the Capture page's settings (bitrate, encoder, replay buffer and so on), which can be changed right there.
 - Settings → Language switches language (English, Korean, Greek). Texts are looked up by their English wording in `ui/lang/<code>-*.js`; a text without a translation shows in English. `node tools/i18n-check.js ui ko` (or `el`) lists texts that still lack a translation.
 - Custom theme (CSS) is a fold-out box in Appearance. "Copy AI prompt" copies a prompt that explains Glint's theme variables to an AI, so it can write a theme from a one-line description.
 
