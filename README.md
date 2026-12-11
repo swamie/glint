@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/swamie/glint/releases/latest/download/GlintSetup.exe"><strong>Download</strong></a> ·
+  <a href="https://github.com/swamie/glint/releases/latest/download/GlintSetup.exe"><strong>Windows</strong></a> ·
   <a href="https://glintclip.com">glintclip.com</a> ·
   <a href="docs/guide.md">Guide</a>
 </p>
@@ -75,7 +75,7 @@ It also has compress for Discord, GIF export, upscale for YouTube, and import fr
 2. Run it. If Windows shows "Windows protected your PC", choose More info, then Run anyway. Windows flags it because Glint is [unsigned](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation).
 3. Press `F8` in a game.
 
-Windows 10 and 11 only. Glint updates itself.
+Glint updates itself.
 
 More in the [guide](docs/guide.md). Writing a plugin? See [plugins/README.md](plugins/README.md).
 

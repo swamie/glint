@@ -2,38 +2,11 @@
   "schema": 1,
   "plugins": [
     {
-      "id": "bass",
-      "name": "Bass Boost",
-      "description": "Adds more bass to a clip's sound, with distortion, treble and volume to taste, and can speed it up or slow it down with the pitch following. You hear the change while you move the sliders, then save it as a new clip.",
-      "author": "Glint developers",
-      "version": "0.1.1",
-      "min_glint": "0.1.60",
-      "icon": "M4 10v4h3l4 3.500v-11L7 10zM14.500 9.500a3.500 3.500 0 0 1 0 5M17 7a7 7 0 0 1 0 10",
-      "tag": "Preview",
-      "files": [
-        {
-          "path": "bass.css",
-          "sha256": "ec9ca2b0259074ef55e9b786adb38a6b04cbd2097b4ae76d43aabc2a08482725",
-          "size": 1407
-        },
-        {
-          "path": "bass.js",
-          "sha256": "b1669a55a1331d881cd8d26e6d70313ae7689fc80bdcbbf4a04365f94b19cf83",
-          "size": 42409
-        },
-        {
-          "path": "plugin.json",
-          "sha256": "851f304076ab9005d0b5d130c75845170904aae4bfad9bafec362c93b22dce23",
-          "size": 399
-        }
-      ]
-    },
-    {
       "id": "party",
-      "name": "Party",
-      "description": "Shows what is playing in the top bar, from Spotify, YouTube Music and other music players. Start a party and friends who type your code hear your music live, straight from your PC to theirs.",
+      "name": "Music Jam",
+      "description": "Shows what is playing in the top bar, from Spotify, YouTube Music and other music players. Start a jam and friends who type your code hear your music live, straight from your PC to theirs.",
       "author": "Glint developers",
-      "version": "0.1.2",
+      "version": "0.1.4",
       "min_glint": "0.1.61",
       "icon": "M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
       "tag": "Preview",
@@ -46,40 +19,40 @@
         },
         {
           "path": "party.js",
-          "sha256": "3bfbb0cbcd216c413667232929c39663114abf9fb46788dbfb61c70601b6467a",
-          "size": 61435
+          "sha256": "2e6faf92af4b87ffca566ae4c8ef8684d05f098b41c5d7250622449577ff9276",
+          "size": 62811
         },
         {
           "path": "plugin.json",
-          "sha256": "3044d47183565f0ba0d2811030a4c7e24e16cfb9d73d037407e4b42b3837e00b",
-          "size": 407
+          "sha256": "6f3d8ecdf8bf5bf144d26f85c01468f7956e405a9c0ce61b8e184c1f6d4974c3",
+          "size": 409
         }
       ]
     },
     {
       "id": "stream",
       "name": "Stream",
-      "description": "Go live from Glint to Twitch, YouTube or any RTMP server, with your screen, a game or a window and your cameras arranged in a scene. Adds a Stream page under Tools, its settings, and a keybind to start and stop.",
+      "description": "Go live from Glint to Twitch, YouTube or any RTMP server. Build scenes from your screen, a game or a window, cameras, pictures and text, switch them in the Studio, and read and moderate your Twitch chat. Adds a Stream page under Tools, its settings, and keybinds.",
       "author": "Glint developers",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "min_glint": "0.1.55",
       "icon": "M12 9.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 19A10 10 0 0 1 5 5M19 5a10 10 0 0 1 0 14",
       "tag": "Preview",
       "files": [
         {
           "path": "plugin.json",
-          "sha256": "991376d74c630960eec9dec0400dd74c92601a03ec4b33023a62961b1a181633",
-          "size": 702
+          "sha256": "70c8cc301b0a545500f4f295099d1bf57fdbe77c2604d42fe15bf8e9a36d0302",
+          "size": 1531
         },
         {
           "path": "stream.css",
-          "sha256": "fb497e6f99146d62aa60b85f8e6f9798affe7b5b1a9b57d2ecbe10ff126d8cab",
-          "size": 8614
+          "sha256": "9398aea31e3ecd5a56a68b7182e0f9a48286793ca5391de9c40853324422cd7d",
+          "size": 17185
         },
         {
           "path": "stream.js",
-          "sha256": "8218aee804893d863f75368c0ebc002640702382a7a9e92db0ab959ce294547f",
-          "size": 144770
+          "sha256": "7b7e24fca7b7ce2c9731cfd0e4540ad42689a0d16172fa623f7b48c2b6017c74",
+          "size": 200016
         }
       ]
     },
@@ -105,8 +78,8 @@
         },
         {
           "path": "subtitles.js",
-          "sha256": "850bb753ca7661c76a03991532ed5ebc0c96ef9060a28d7006b99ec09e19aef9",
-          "size": 50632
+          "sha256": "9c2e4476a02b2729984c643210e7a8f967b4b064a7079a971076621633cd31fb",
+          "size": 52174
         }
       ]
     },
@@ -137,5 +110,8 @@
         }
       ]
     }
+  ],
+  "retired": [
+    "bass"
   ]
 }

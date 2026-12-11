@@ -59,6 +59,8 @@ const STYLE_KEYS = ["size", "place", "color", "outline"];
 const BATCH = 80;        // the most stretches of speech one run of the engine is given
 const OLD_DOWNLOADS = ["whisper", "model-base", "model-small", "model-turbo"]; // 0.1.0's: whisper.cpp and its models
 const CANCELLED = {};
+// The speech engine the plugin downloads is a Windows program: on Linux "Make subtitles" would fetch 500 MB that cannot run.
+const ON_LINUX = typeof navigator !== "undefined" && /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
 
 const st = {
   run: null,   // while subtitles are being made: { label, pct (null = unknown), cancel, dl, proc }
@@ -562,6 +564,7 @@ function render(ed, c) {
   if (!ed.model) return "";
   const lines = ed.texts(TAG), s = c.s, style = styleOf(s), now = ed.time();
   let html = "";
+  if (ON_LINUX && !lines.length) return `<div class="small">${esc(t("Making subtitles needs Windows for now. Lines made on Windows, in a saved project, can be edited here."))}</div>`;
   if (st.run) {
     const pct = st.run.pct;
     html += `<div class="sub-prog" role="status">
@@ -569,6 +572,8 @@ function render(ed, c) {
       <div class="progress${pct === null ? " wait" : ""}"><i style="width:${pct === null ? 30 : Math.round(pct)}%"></i></div>
       <div class="sub-btns"><button type="button" class="btn sm" data-pact="cancel"${st.run.cancel ? " disabled" : ""}>${esc(t("Cancel"))}</button></div>
     </div>`;
+  } else if (ON_LINUX) {
+    html += `<div class="small">${esc(t("Making subtitles needs Windows for now. Lines made on Windows, in a saved project, can be edited here."))}</div>`;
   } else {
     const need = missing(c), size = need.reduce((n, d) => n + d.size, 0);
     html += `<label class="sub-row"><span>${esc(t("Spoken in"))}</span>${sel("language", langOf(c), LANGS.map(([k, name]) => [k, k === "auto" ? t("English or another European language") : name]))}</label>
@@ -619,12 +624,12 @@ function onChange(e) {
 }
 
 Glint.register({
-  defaults: { language: "", hear: "auto", length: "medium", size: 5, place: "bottom", color: "#ffffff", outline: true },
+  defaults: { old_gone: false, language: "", hear: "auto", length: "medium", size: 5, place: "bottom", color: "#ffffff", outline: true },
   editor: {
     title: "Subtitles",
     tab: "overlays",
     render,
-    onOpen: (ed, c) => { st.error = ""; refreshDls(c).then(() => ed.redraw()); },
+    onOpen: (ed, c) => { st.error = ""; if (!ON_LINUX) refreshDls(c).then(() => ed.redraw()); },
     onClose: (ed, c) => cancel(c),
   },
   // Glint 0.1.66 and newer list these files under Settings → Components → Plugin components (Glint.hostDownloads).
@@ -669,9 +674,10 @@ Glint.register({
     document.addEventListener("input", (e) => { const el = e.target; if (el.type === "range" && el.dataset.subSet && mySection(el)) { const out = el.parentElement.querySelector("output"); if (out) out.textContent = `${el.value}%`; } });
     // Enter in a line's box takes the text, as leaving the box does.
     document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.dataset?.subLine) e.target.blur(); });
-    // What 0.1.0 downloaded (whisper.cpp and its models, up to 900 MB) is of no use any more.
-    for (const id of OLD_DOWNLOADS) c.dl.remove(id).catch(() => {});
-    refreshDls(c);
+    // What 0.1.0 downloaded (whisper.cpp and its models, up to 900 MB) is of no use any more: removed once, not at every start.
+    if (!c.s.old_gone) Promise.all(OLD_DOWNLOADS.map((id) => c.dl.remove(id).catch(() => {}))).then(() => { c.s.old_gone = true; c.save(); });
+    // The list of downloads is read when the editor opens (onOpen); a Glint before 0.1.66 also shows it on the Settings page.
+    if (!Glint.hostDownloads && !ON_LINUX) refreshDls(c);
   },
   // For tools/subtitles-test.js and tools/subtitles-e2e.js.
   _pure: { fmtTime, srtTime, srtText, filesOf, hasMic, pickStream, parseVad, planChunks, cutPlan, parseResults, confidence, spread, wordsOf, wordsOnTimeline, captions, splitPhrase, widthOf, wrap, placeY, styleOf, itemOf, engineArgs, hear, LENGTHS, LANGS, ENGINES },
@@ -712,6 +718,7 @@ Glint.register({
       "Whole sentences": "문장 전체",
       "Make them again": "다시 만들기",
       "Make subtitles": "자막 만들기",
+      "Making subtitles needs Windows for now. Lines made on Windows, in a saved project, can be edited here.": "자막 만들기는 지금은 Windows에서만 돼요. Windows에서 만든 자막은 저장된 프로젝트에서 여기서도 고칠 수 있어요.",
       "The first time, this downloads {size} (the speech engine and its model for this language). After that it works without internet. The sound never leaves this PC.": "처음에는 {size}를 다운로드해요 (음성 엔진과 이 언어의 모델). 그다음부터는 인터넷 없이 작동해요. 소리는 이 PC 밖으로 나가지 않아요.",
       "Making them again replaces every line below.": "다시 만들면 아래의 모든 줄이 바뀌어요.",
       "Made on this PC. The sound never leaves it.": "이 PC에서 만들어요. 소리는 밖으로 나가지 않아요.",
@@ -767,6 +774,7 @@ Glint.register({
       "Whole sentences": "Ολόκληρες προτάσεις",
       "Make them again": "Δημιουργία ξανά",
       "Make subtitles": "Δημιουργία υποτίτλων",
+      "Making subtitles needs Windows for now. Lines made on Windows, in a saved project, can be edited here.": "Η δημιουργία υποτίτλων χρειάζεται προς το παρόν Windows. Γραμμές που φτιάχτηκαν στα Windows, σε αποθηκευμένο έργο, διορθώνονται και εδώ.",
       "The first time, this downloads {size} (the speech engine and its model for this language). After that it works without internet. The sound never leaves this PC.": "Την πρώτη φορά γίνεται λήψη {size} (η μηχανή ομιλίας και το μοντέλο της για αυτή τη γλώσσα). Μετά λειτουργεί χωρίς ίντερνετ. Ο ήχος δεν φεύγει ποτέ από αυτό το PC.",
       "Making them again replaces every line below.": "Η νέα δημιουργία αντικαθιστά όλες τις παρακάτω γραμμές.",
       "Made on this PC. The sound never leaves it.": "Δημιουργούνται σε αυτό το PC. Ο ήχος δεν φεύγει ποτέ από αυτό.",

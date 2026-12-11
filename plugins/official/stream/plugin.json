@@ -1,14 +1,64 @@
 {
   "id": "stream",
   "name": "Stream",
-  "version": "0.5.1",
-  "description": "Go live from Glint to Twitch, YouTube or any RTMP server, with your screen, a game or a window and your cameras arranged in a scene. Adds a Stream page under Tools, its settings, and a keybind to start and stop.",
+  "version": "0.6.0",
+  "description": "Go live from Glint to Twitch, YouTube or any RTMP server. Build scenes from your screen, a game or a window, cameras, pictures and text, switch them in the Studio, and read and moderate your Twitch chat. Adds a Stream page under Tools, its settings, and keybinds.",
   "author": "Glint developers",
   "min_glint": "0.1.55",
   "ui": "stream.js",
-  "hosts": ["id.twitch.tv", "api.twitch.tv", "www.twitch.tv", "oauth2.googleapis.com", "www.googleapis.com", "www.google.com", "clips.glintclip.com"],
+  "hosts": [
+    "id.twitch.tv",
+    "api.twitch.tv",
+    "www.twitch.tv",
+    "oauth2.googleapis.com",
+    "www.googleapis.com",
+    "www.google.com",
+    "clips.glintclip.com"
+  ],
   "css": "stream.css",
   "actions": [
-    { "id": "toggle", "label": "Start / stop streaming", "process": "live", "started": "Stream started", "stopped": "Stream stopped" }
+    {
+      "id": "toggle",
+      "label": "Start / stop streaming",
+      "process": "live",
+      "started": "Stream started",
+      "stopped": "Stream stopped"
+    },
+    {
+      "id": "scene-1",
+      "label": "Stream: switch to scene 1"
+    },
+    {
+      "id": "scene-2",
+      "label": "Stream: switch to scene 2"
+    },
+    {
+      "id": "scene-3",
+      "label": "Stream: switch to scene 3"
+    },
+    {
+      "id": "scene-4",
+      "label": "Stream: switch to scene 4"
+    },
+    {
+      "id": "scene-5",
+      "label": "Stream: switch to scene 5"
+    },
+    {
+      "id": "scene-6",
+      "label": "Stream: switch to scene 6"
+    },
+    {
+      "id": "scene-7",
+      "label": "Stream: switch to scene 7"
+    },
+    {
+      "id": "scene-8",
+      "label": "Stream: switch to scene 8"
+    },
+    {
+      "id": "scene-9",
+      "label": "Stream: switch to scene 9"
+    }
   ]
 }

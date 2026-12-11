@@ -211,6 +211,8 @@ This is the user's sound, so the rules are strict:
 
 A plugin with live connections in the page (the Party plugin's WebRTC links) calls `c.keepOpen(true)` while they are up: the X button then hides the window instead of destroying the page, so they carry on from the tray. A hidden page's own timers are slowed down, so use `onTick` as the clock for anything that must keep its pace. Call `c.keepOpen(false)` as soon as nothing needs the page. With "close to tray" off, X still quits Glint.
 
+On Linux the window (WebKitGTK) has no `RTCPeerConnection`. `c.rtc.peer({ iceServers })` (Glint newer than 0.1.70, null where the page has WebRTC) gives an object shaped like one, as far as Party uses it: audio is the plugin's sound tap, sent by Glint, and a listener's sound is played by Glint (the `track` event carries `player`, an `<audio>` stand-in with `volume`, `muted`, `play()` and `pause()`). Offers and answers come back complete (not trickled). See `PlugRtcPeer` in `ui/plugins.js`.
+
 ## Cameras
 
 Glint's window never shows the browser's own "wants to use your cameras" prompt. A plugin that opens a camera in the window (`navigator.mediaDevices.getUserMedia`) asks first with `c.confirm`, saves the answer as `camera_access` (`"allow"` or `"deny"`) in its settings with `c.saveNow()`, and only then opens the camera. Glint's backend answers the window's camera request from that setting: allowed when an installed plugin that is switched on has `camera_access: "allow"`, refused otherwise. The microphone is always refused.
