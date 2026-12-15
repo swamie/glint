@@ -1,0 +1,20 @@
+{
+  "id": "keystrokes",
+  "name": "Keystrokes",
+  "version": "0.1.0",
+  "description": "Shows the keys and mouse buttons you press as an overlay on your screen, so they are in your desktop clips and streams. Pick your own layout and colors. Uses the input overlay by girlglock.",
+  "author": "Glint developers",
+  "min_glint": "2.3.0",
+  "ui": "keystrokes.js",
+  "css": "keystrokes.css",
+  "hosts": [
+    "overlay.girlglock.com",
+    "github.com"
+  ],
+  "actions": [
+    {
+      "id": "toggle",
+      "label": "Show / hide keystrokes"
+    }
+  ]
+}

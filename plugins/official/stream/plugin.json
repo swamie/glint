@@ -1,10 +1,10 @@
 {
   "id": "stream",
   "name": "Stream",
-  "version": "0.6.0",
-  "description": "Go live from Glint to Twitch, YouTube or any RTMP server. Build scenes from your screen, a game or a window, cameras, pictures and text, switch them in the Studio, and read and moderate your Twitch chat. Adds a Stream page under Tools, its settings, and keybinds.",
+  "version": "0.9.0",
+  "description": "Go live from Glint to Twitch, YouTube, Kick, TikTok or any RTMP server, several at once, and record with settings of its own (encoder, quality, up to 144 fps, MP4 or MKV, separate audio tracks, chapter markers). Sound filters (noise suppression, gate, compressor, limiter, sync offset), monitoring on your headphones, push to talk. Video filters on a source: color correction, LUT files and chroma key. Build scenes from your screen, a game or a window, cameras, pictures, videos and text, with a vertical layout for TikTok, switch them in the Studio with live sound meters, and read and moderate your Twitch and Kick chat with alerts, chat commands and channel points. Adds Stream and Record pages under Tools, its settings, and keybinds.",
   "author": "Glint developers",
-  "min_glint": "0.1.55",
+  "min_glint": "2.3.0",
   "ui": "stream.js",
   "hosts": [
     "id.twitch.tv",
@@ -13,7 +13,11 @@
     "oauth2.googleapis.com",
     "www.googleapis.com",
     "www.google.com",
-    "clips.glintclip.com"
+    "clips.glintclip.com",
+    "id.kick.com",
+    "api.kick.com",
+    "kick.com",
+    "livecenter.tiktok.com"
   ],
   "css": "stream.css",
   "actions": [
@@ -23,6 +27,27 @@
       "process": "live",
       "started": "Stream started",
       "stopped": "Stream stopped"
+    },
+    {
+      "id": "record",
+      "label": "Stream: start / stop recording"
+    },
+    {
+      "id": "marker",
+      "label": "Stream: add a recording marker"
+    },
+    {
+      "id": "mute-mic",
+      "label": "Stream: mute / unmute the microphone"
+    },
+    {
+      "id": "mute-desktop",
+      "label": "Stream: mute / unmute desktop audio"
+    },
+    {
+      "id": "ptt",
+      "label": "Stream: push to talk (hold)",
+      "hold": true
     },
     {
       "id": "scene-1",

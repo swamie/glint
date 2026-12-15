@@ -2,6 +2,33 @@
   "schema": 1,
   "plugins": [
     {
+      "id": "keystrokes",
+      "name": "Keystrokes",
+      "description": "Shows the keys and mouse buttons you press as an overlay on your screen, so they are in your desktop clips and streams. Pick your own layout and colors. Uses the input overlay by girlglock.",
+      "author": "Glint developers",
+      "version": "0.1.0",
+      "min_glint": "2.3.0",
+      "icon": "M4 6.500h16a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM6 10.500h.010M10 10.500h.010M14 10.500h.010M18 10.500h.010M7.500 14h9",
+      "tag": "Preview",
+      "files": [
+        {
+          "path": "keystrokes.css",
+          "sha256": "9e848de43523774eeb99bc67620d1820792266a4bae962f9d80b347e31f294e8",
+          "size": 924
+        },
+        {
+          "path": "keystrokes.js",
+          "sha256": "7502580bd145d58a09aa08ca7adf8baaa220ce30797cec55659c1639cae5b188",
+          "size": 31033
+        },
+        {
+          "path": "plugin.json",
+          "sha256": "e1b25f04e8f6cd45fa80aeec885634e397970a3f6358111f2a114e5aff85b513",
+          "size": 547
+        }
+      ]
+    },
+    {
       "id": "party",
       "name": "Music Jam",
       "description": "Shows what is playing in the top bar, from Spotify, YouTube Music and other music players. Start a jam and friends who type your code hear your music live, straight from your PC to theirs.",
@@ -19,8 +46,8 @@
         },
         {
           "path": "party.js",
-          "sha256": "2e6faf92af4b87ffca566ae4c8ef8684d05f098b41c5d7250622449577ff9276",
-          "size": 62811
+          "sha256": "6f42ad9ddda8c55d4a979ddf48523d66fa51540ed4581f558bd8f8e8a9b32282",
+          "size": 63443
         },
         {
           "path": "plugin.json",
@@ -32,27 +59,27 @@
     {
       "id": "stream",
       "name": "Stream",
-      "description": "Go live from Glint to Twitch, YouTube or any RTMP server. Build scenes from your screen, a game or a window, cameras, pictures and text, switch them in the Studio, and read and moderate your Twitch chat. Adds a Stream page under Tools, its settings, and keybinds.",
+      "description": "Go live from Glint to Twitch, YouTube, Kick, TikTok or any RTMP server, several at once, and record with settings of its own (encoder, quality, up to 144 fps, MP4 or MKV, separate audio tracks, chapter markers). Sound filters (noise suppression, gate, compressor, limiter, sync offset), monitoring on your headphones, push to talk. Video filters on a source: color correction, LUT files and chroma key. Build scenes from your screen, a game or a window, cameras, pictures, videos and text, with a vertical layout for TikTok, switch them in the Studio with live sound meters, and read and moderate your Twitch and Kick chat with alerts, chat commands and channel points. Adds Stream and Record pages under Tools, its settings, and keybinds.",
       "author": "Glint developers",
-      "version": "0.6.0",
-      "min_glint": "0.1.55",
+      "version": "0.9.0",
+      "min_glint": "2.3.0",
       "icon": "M12 9.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 19A10 10 0 0 1 5 5M19 5a10 10 0 0 1 0 14",
       "tag": "Preview",
       "files": [
         {
           "path": "plugin.json",
-          "sha256": "70c8cc301b0a545500f4f295099d1bf57fdbe77c2604d42fe15bf8e9a36d0302",
-          "size": 1531
+          "sha256": "f9c09cb85d2d9bed1fce9a02893d7264b71e2a732b923f8bc32ee6a406ad2188",
+          "size": 2538
         },
         {
           "path": "stream.css",
-          "sha256": "9398aea31e3ecd5a56a68b7182e0f9a48286793ca5391de9c40853324422cd7d",
-          "size": 17185
+          "sha256": "d34e70eacecd055dd6c0cb5286ccd4e99df0a3ac74db2eb3fe13c135566607b7",
+          "size": 30647
         },
         {
           "path": "stream.js",
-          "sha256": "7b7e24fca7b7ce2c9731cfd0e4540ad42689a0d16172fa623f7b48c2b6017c74",
-          "size": 200016
+          "sha256": "44ee94b3666eab63e57c44b1d8493474c3731b5cc4a78c7ce9428a0894f460d5",
+          "size": 340389
         }
       ]
     },

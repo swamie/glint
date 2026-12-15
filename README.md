@@ -72,8 +72,10 @@ It also has compress for Discord, GIF export, upscale for YouTube, and import fr
 ## Install
 
 1. Download [GlintSetup.exe](https://github.com/swamie/glint/releases/latest/download/GlintSetup.exe).
-2. Run it. If Windows shows "Windows protected your PC", choose More info, then Run anyway. Windows flags it because Glint is [unsigned](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation).
+2. Run it. If Windows shows "Windows protected your PC", choose More info, then Run anyway. Windows flags it because Glint is [unsigned](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation). If Microsoft Defender blocks Glint, the installer's optional Windows Security page can add the Glint folder to Defender's exclusions ([details](docs/guide.md)).
 3. Press `F8` in a game.
+
+Each [release](https://github.com/swamie/glint/releases/latest) lists the SHA-256 of its files. To compare your download: `Get-FileHash GlintSetup.exe` in PowerShell.
 
 Glint updates itself.
 

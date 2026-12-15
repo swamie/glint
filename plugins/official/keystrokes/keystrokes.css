@@ -1,0 +1,10 @@
+/* Keystrokes: its page under Tools. Colors are Glint's own variables, so it follows the theme. */
+.ks-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ks-state { color: var(--muted); font-size: 12.500px; }
+.ks-state.on { color: var(--ok); }
+.ks-shown { display: flex; flex-wrap: wrap; gap: 5px; max-width: 420px; justify-content: flex-end; }
+.ks-shown span { padding: 2px 7px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--raised); color: var(--text); font-size: 11.500px; line-height: 1.5; white-space: nowrap; }
+.ks-facts { margin: 0; padding: 12px 18px 13px 34px; color: var(--muted); font-size: 12.500px; line-height: 1.6; max-width: 860px; }
+.ks-credit { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; }
+.ks-credit b { font-weight: 600; }
+.ks-credit span { display: block; color: var(--muted); font-size: 12.500px; }

@@ -216,3 +216,19 @@ On Linux the window (WebKitGTK) has no `RTCPeerConnection`. `c.rtc.peer({ iceSer
 ## Cameras
 
 Glint's window never shows the browser's own "wants to use your cameras" prompt. A plugin that opens a camera in the window (`navigator.mediaDevices.getUserMedia`) asks first with `c.confirm`, saves the answer as `camera_access` (`"allow"` or `"deny"`) in its settings with `c.saveNow()`, and only then opens the camera. Glint's backend answers the window's camera request from that setting: allowed when an installed plugin that is switched on has `camera_access: "allow"`, refused otherwise. The microphone is always refused.
+
+## Key and mouse overlay
+
+`c.invoke("inputview_start", { plugin: c.id, spec })` (Glint 2.3.0, Windows) opens an overlay window that shows a web page fed with the user's key presses and mouse buttons, the way the Keystrokes plugin does. The window is see-through, stays on top, never takes the keyboard and lets every click through to what is under it.
+
+`spec` is `{ url, keys, buttons, moves, wheel, x, y, width, height, zoom, opacity }`. `url` is an https page on a host from your manifest's `hosts`. `keys` are Windows virtual-key codes, `buttons` are 1 (left) to 5, `moves` and `wheel` say whether the page gets mouse movement and the wheel. Glint adds `ws=127.0.0.1:<port>` and `wsauth=<token>` to the page's query: the page opens that WebSocket, sends `{"type":"auth","token":…}` and then gets `key_pressed`, `key_released` (`rawcode`), `mouse_pressed`, `mouse_released` (`button`), `mouse_moved` (`dx`, `dy`) and `mouse_wheel` (`rotation`), the protocol of girlglock's input overlay.
+
+These are the user's key presses, so the rules are strict:
+
+- Glint reads and sends only the keys and buttons in `spec`. List what the page draws and nothing more, so that a password typed with other keys never leaves Glint.
+- The feed is on this PC only (127.0.0.1), wants this run's token, and answers only a page from the overlay's own address. The page cannot leave its host, open windows, or use the camera, microphone or anything else that asks for permission.
+- Say on your page what is shown and that it lands in desktop clips and streams.
+
+`inputview_stop`, `inputview_status` (`{ on, plugin, connected, editing, x, y, width, height }`) and `inputview_edit({ on })` (a normal window frame to move and size it with, then back) complete it. To bring the overlay back when Glint starts, keep `inputview: { on, spec }` in your settings: Glint reads it at start. Switching the plugin off or uninstalling it closes the overlay.
+
+`node tools/keystrokes-test.js` checks the Keystrokes plugin's link reading, and `ONLY=keystrokes node tools/plugins-test.js` its page.
