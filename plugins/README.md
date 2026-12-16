@@ -159,7 +159,7 @@ A plugin with `editor` gets a section in the editor's side pane whenever a clip 
 
 The picture's shape is the model's `canvas` (`ui/canvas.js`): `null` for the clip's own, else `{ width, height, background: "blur" | "black" | "#rrggbb", pieces: [{ id, sx, sy, sw, sh, x, y, w, h }] }`, where each piece shows a box of the clip's picture (`s*`, fractions of it) in a box of the canvas. The Vertical plugin sets it inside `ed.change`.
 
-Things on the picture are the model's `overlays`. A text item is `{ id, kind: "text", from, to, x, y, text, color, size, outline }` with positions and sizes as fractions of the picture; `align: "center"` makes `x` the middle of its lines, and `tag` (the plugin's id) marks the items a plugin made so it can find them again. Items added this way are on the timeline, can be moved and retyped by the user, and are part of the export like any other.
+Things on the picture are the model's `overlays`. A text item is `{ id, kind: "text", from, to, x, y, text, color, size, outline }` with positions and sizes as fractions of the picture; `align: "center"` makes `x` the middle of its lines and `align: "right"` their right edge (left is the default), and `tag` (the plugin's id) marks the items a plugin made so it can find them again. Items added this way are on the timeline, can be moved and retyped by the user, and are part of the export like any other.
 
 ### Live streams
 
