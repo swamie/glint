@@ -174,6 +174,18 @@ A stream made of one ffmpeg ends whenever its capture does, and a screen capture
 
 For the keybind, save the stream as `c.s.procs = { live: { live: spec } }`.
 
+## Glint's own parts (built in)
+
+`plugins/builtin/<id>/` holds parts of Glint written on this same API and carried inside the program
+(`BUILTIN` in src-tauri/src/plugins.rs): always loaded first and always on, never listed in the
+marketplace, updated, switched off or removed. Their pages sit in the sidebar with Glint's own tools.
+They change with a Glint release, not with `plugin-release.ps1`.
+
+- `recording` (2.5): the Recording page. Scenes, sources, the mixer with filters and monitoring, its
+  own recording, and the top bar's Record button and keybinds. It gives `window.GlintStudio`; the
+  Stream plugin (0.11.0) calls `GlintStudio.join({...})` with what going live adds, and the one run
+  (owned by `recording`) sends to every site while it records or not.
+
 ## Trying a plugin without publishing it
 
 - **In Glint:** copy the plugin's folder to `%APPDATA%\Glint\plugins\<id>\` and restart Glint. The Plugins page lists it under "Installed by hand".

@@ -1,0 +1,71 @@
+{
+  "id": "recording",
+  "name": "Recording",
+  "version": "1.0.1",
+  "description": "Glint's Recording page: scenes from your screen, a game or a window, cameras, pictures, videos and text, the sound mixer with filters and monitoring, and recording with settings of its own. Part of Glint.",
+  "author": "Glint developers",
+  "min_glint": "2.5.0",
+  "ui": "recording.js",
+  "css": "recording.css",
+  "actions": [
+    {
+      "id": "record",
+      "label": "Recording: start / stop recording",
+      "unlisted": true
+    },
+    {
+      "id": "marker",
+      "label": "Recording: add a marker",
+      "unlisted": true
+    },
+    {
+      "id": "mute-mic",
+      "label": "Mute / unmute the microphone"
+    },
+    {
+      "id": "mute-desktop",
+      "label": "Mute / unmute desktop audio"
+    },
+    {
+      "id": "ptt",
+      "label": "Push to talk (hold)",
+      "hold": true
+    },
+    {
+      "id": "scene-1",
+      "label": "Switch to scene 1"
+    },
+    {
+      "id": "scene-2",
+      "label": "Switch to scene 2"
+    },
+    {
+      "id": "scene-3",
+      "label": "Switch to scene 3"
+    },
+    {
+      "id": "scene-4",
+      "label": "Switch to scene 4"
+    },
+    {
+      "id": "scene-5",
+      "label": "Switch to scene 5"
+    },
+    {
+      "id": "scene-6",
+      "label": "Switch to scene 6"
+    },
+    {
+      "id": "scene-7",
+      "label": "Switch to scene 7"
+    },
+    {
+      "id": "scene-8",
+      "label": "Switch to scene 8"
+    },
+    {
+      "id": "scene-9",
+      "label": "Switch to scene 9"
+    }
+  ]
+}

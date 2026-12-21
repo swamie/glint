@@ -1,10 +1,10 @@
 {
   "id": "stream",
   "name": "Stream",
-  "version": "0.9.0",
-  "description": "Go live from Glint to Twitch, YouTube, Kick, TikTok or any RTMP server, several at once, and record with settings of its own (encoder, quality, up to 144 fps, MP4 or MKV, separate audio tracks, chapter markers). Sound filters (noise suppression, gate, compressor, limiter, sync offset), monitoring on your headphones, push to talk. Video filters on a source: color correction, LUT files and chroma key. Build scenes from your screen, a game or a window, cameras, pictures, videos and text, with a vertical layout for TikTok, switch them in the Studio with live sound meters, and read and moderate your Twitch and Kick chat with alerts, chat commands and channel points. Adds Stream and Record pages under Tools, its settings, and keybinds.",
+  "version": "0.11.1",
+  "description": "Go live from Glint on Twitch, YouTube, Kick, TikTok or any RTMP server, several at once, with a vertical picture for TikTok. Read and moderate your Twitch, Kick and YouTube chat, with alerts, chat commands, timed messages and channel points. Streams the scene of Glint's Recording page, so a recording and the stream share one capture. Adds a Stream page under Tools and a keybind to start and stop.",
   "author": "Glint developers",
-  "min_glint": "2.3.0",
+  "min_glint": "2.5.0",
   "ui": "stream.js",
   "hosts": [
     "id.twitch.tv",
@@ -23,67 +23,7 @@
   "actions": [
     {
       "id": "toggle",
-      "label": "Start / stop streaming",
-      "process": "live",
-      "started": "Stream started",
-      "stopped": "Stream stopped"
-    },
-    {
-      "id": "record",
-      "label": "Stream: start / stop recording"
-    },
-    {
-      "id": "marker",
-      "label": "Stream: add a recording marker"
-    },
-    {
-      "id": "mute-mic",
-      "label": "Stream: mute / unmute the microphone"
-    },
-    {
-      "id": "mute-desktop",
-      "label": "Stream: mute / unmute desktop audio"
-    },
-    {
-      "id": "ptt",
-      "label": "Stream: push to talk (hold)",
-      "hold": true
-    },
-    {
-      "id": "scene-1",
-      "label": "Stream: switch to scene 1"
-    },
-    {
-      "id": "scene-2",
-      "label": "Stream: switch to scene 2"
-    },
-    {
-      "id": "scene-3",
-      "label": "Stream: switch to scene 3"
-    },
-    {
-      "id": "scene-4",
-      "label": "Stream: switch to scene 4"
-    },
-    {
-      "id": "scene-5",
-      "label": "Stream: switch to scene 5"
-    },
-    {
-      "id": "scene-6",
-      "label": "Stream: switch to scene 6"
-    },
-    {
-      "id": "scene-7",
-      "label": "Stream: switch to scene 7"
-    },
-    {
-      "id": "scene-8",
-      "label": "Stream: switch to scene 8"
-    },
-    {
-      "id": "scene-9",
-      "label": "Stream: switch to scene 9"
+      "label": "Start / stop streaming"
     }
   ]
 }

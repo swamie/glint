@@ -59,27 +59,27 @@
     {
       "id": "stream",
       "name": "Stream",
-      "description": "Go live from Glint to Twitch, YouTube, Kick, TikTok or any RTMP server, several at once, and record with settings of its own (encoder, quality, up to 144 fps, MP4 or MKV, separate audio tracks, chapter markers). Sound filters (noise suppression, gate, compressor, limiter, sync offset), monitoring on your headphones, push to talk. Video filters on a source: color correction, LUT files and chroma key. Build scenes from your screen, a game or a window, cameras, pictures, videos and text, with a vertical layout for TikTok, switch them in the Studio with live sound meters, and read and moderate your Twitch and Kick chat with alerts, chat commands and channel points. Adds Stream and Record pages under Tools, its settings, and keybinds.",
+      "description": "Go live from Glint on Twitch, YouTube, Kick, TikTok or any RTMP server, several at once, with a vertical picture for TikTok. Read and moderate your Twitch, Kick and YouTube chat, with alerts, chat commands, timed messages and channel points. Streams the scene of Glint's Recording page, so a recording and the stream share one capture. Adds a Stream page under Tools and a keybind to start and stop.",
       "author": "Glint developers",
-      "version": "0.9.0",
-      "min_glint": "2.3.0",
+      "version": "0.11.1",
+      "min_glint": "2.5.0",
       "icon": "M12 9.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 19A10 10 0 0 1 5 5M19 5a10 10 0 0 1 0 14",
       "tag": "Preview",
       "files": [
         {
           "path": "plugin.json",
-          "sha256": "f9c09cb85d2d9bed1fce9a02893d7264b71e2a732b923f8bc32ee6a406ad2188",
-          "size": 2538
+          "sha256": "2e053fc8900c3e37a7481426d063fbff888801747ec7dc30089f6f49177b5aeb",
+          "size": 945
         },
         {
           "path": "stream.css",
-          "sha256": "d34e70eacecd055dd6c0cb5286ccd4e99df0a3ac74db2eb3fe13c135566607b7",
-          "size": 30647
+          "sha256": "baaa218f0f05ef77b3cb6b8191d17df61bf3642e512bcb626846f8ba573f3429",
+          "size": 13025
         },
         {
           "path": "stream.js",
-          "sha256": "44ee94b3666eab63e57c44b1d8493474c3731b5cc4a78c7ce9428a0894f460d5",
-          "size": 340389
+          "sha256": "706fa7ae1d7d8f64d60df33fbdb321910cbedacea961dd816297c6930a1a132d",
+          "size": 196136
         }
       ]
     },
