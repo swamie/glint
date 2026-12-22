@@ -758,6 +758,8 @@ Glint.register({
       "Open as vertical in the editor": "편집기에서 세로로 열기",
       "The subtitles fit the vertical picture now": "자막을 세로 화면에 맞췄어요",
       "There are no subtitles to fit": "맞출 자막이 없어요",
+      "60 fps": "60 fps",
+      "30 fps": "30 fps",
     },
     el: {
       "Turns a clip into a 9:16 video for TikTok, YouTube Shorts and Instagram Reels in one click. Fill the screen, keep the whole picture over a blurred background, or let the crop follow the action. Works from a clip's right-click menu and in the editor, where subtitles are fitted too.": "Μετατρέπει ένα κλιπ σε βίντεο 9:16 για TikTok, YouTube Shorts και Instagram Reels με ένα κλικ. Γεμίστε την οθόνη, κρατήστε ολόκληρη την εικόνα πάνω σε θολό φόντο ή αφήστε την περικοπή να ακολουθεί τη δράση. Λειτουργεί από το μενού δεξιού κλικ ενός κλιπ και στον επεξεργαστή, όπου προσαρμόζονται και οι υπότιτλοι.",

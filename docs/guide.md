@@ -2,7 +2,7 @@
 
 The full reference. For the short version see the [README](../README.md).
 
-Offline instant-replay clipper for Windows. Glint keeps the last few minutes of your screen in a replay buffer (in RAM, in temporary files, or both) and saves a clip only when you press a key. No account, no upload. Your clips never leave your PC; the only things Glint does online are asking GitHub once a day whether a newer version exists (it can be switched off) and, only when you press Send in the bug-report dialog, sending that report to the developers.
+Instant-replay clipper for Windows. Glint keeps the last few minutes of your screen in a replay buffer (in RAM, in temporary files, or both) and saves a clip only when you press a key. There is no account, and your clips stay on your PC unless you send them somewhere. [What Glint does online](#what-glint-does-online) lists everything that uses the internet.
 
 ## Install
 
@@ -21,9 +21,9 @@ The first page has a Language list (English, 한국어, Ελληνικά); Glint
 
 **If Microsoft Defender blocks or removes Glint.** Glint is not code signed yet, and it records the screen, listens for its keyboard shortcuts and downloads ffmpeg, so Defender sometimes flags it by mistake. The installer's "Windows Security" page can add the Glint folder to Defender's exclusions. It is optional and not ticked by default, it adds only that one folder, Windows asks for administrator permission, and removing Glint takes the exclusion away again. To do it yourself: open Windows Security, go to Virus & threat protection, Manage settings, Exclusions, Add or remove exclusions, then Add an exclusion, Folder, and choose the Glint folder (normally `%LOCALAPPDATA%\Programs\Glint`). Defender then no longer scans files in that folder, so only do this if you trust Glint. Other antivirus programs have their own exclusion settings.
 
-**Updates.** The update button in the top bar (an arrow down into a tray) checks GitHub for a newer release about once a day; click it to check right away. When there is one, the button fills with the theme color and reads "Update x.y.z"; a click downloads it, swaps it in and restarts Glint. The download's SHA-256 is checked against the release's checksum file. Switch the daily check off under Settings → Updates.
+**Updates.** Glint checks GitHub for a newer release about once a day. When there is one, the logo in the top bar gets a dot. Click the logo to open What's new: "Check for updates" checks right away, and "Update to vx.y.z" downloads the new version, swaps it in and restarts Glint. The download's SHA-256 is checked against the release's checksum file. Switch the daily check off under Settings → Updates.
 
-**Automatic install.** With Settings → Updates → "Install updates automatically" on (the default), Glint does that click itself: it downloads the new version, swaps it in and restarts in the tray, with clipping on or off as it was. It only does so after three minutes in a row in which its window is closed, no render, compression, export, import or component install is running, and no game is running. Never while a game is running: Glint looks at the game being played and at every running program (games it knows, games it has seen you play, programs inside a game store's folder). If a game starts during the download, the new files are in place but Glint keeps running and restarts once the game is gone. With the window open, the update button waits for your click as before.
+**Automatic install.** With Settings → Updates → "Install updates automatically" on (the default), Glint does that click itself: it downloads the new version, swaps it in and restarts in the tray, with clipping on or off as it was. It only does so after three minutes in a row in which its window is closed, no render, compression, export, import or component install is running, and no game is running. Never while a game is running: Glint looks at the game being played and at every running program (games it knows, games it has seen you play, programs inside a game store's folder). If a game starts during the download, the new files are in place but Glint keeps running and restarts once the game is gone. With the window open, the update waits for your click.
 
 - **Stack:** Rust + Tauri 2 (WebView2 UI, plain HTML/CSS/JS, no Node build step).
 - **Capture:** one `ffmpeg` process: Windows Graphics Capture → GPU scaler → hardware H.264 (NVENC / AMF / Quick Sync, x264 fallback) → MPEG-TS on a pipe.
@@ -43,7 +43,6 @@ Run `dist\Glint.exe`. Keep `WebView2Loader.dll` beside it; the exe will not star
 | Key | Action |
 | --- | --- |
 | `F8` | Save the last 30 s |
-| `Shift` + `F8` | Save the last 10 min |
 
 Add, remove and rebind under **Settings → Keybinds**. Besides saving a clip, a keybind can pause or resume clipping, open Glint, minimise Glint to the tray (the same keys bring the window back, and it works from inside a game), open the library, the editor or Settings, edit or favorite the last clip, open the clips folder, or switch the capture monitor. Keys that another keybind already has are asked about before they are moved, and keys that Windows or Glint's own window already use get a warning under the row. One key can carry several bindings; the one with the most matching modifiers wins, an unbound extra modifier (for example `Ctrl` held to crouch) falls back to the plain key, and key presses are never swallowed from the game. The buffer length follows the longest clip binding.
 
@@ -155,7 +154,7 @@ A stretched resolution (4:3, 5:4, 3:2 or 16:10 shown full-screen on a wider disp
 
 ## Themes
 
-Settings → Appearance has thirteen color themes. Custom CSS, applied after the theme, can restyle anything; the colors are CSS variables (`--bg`, `--panel`, `--raised`, `--raised-2`, `--line`, `--line-2`, `--text`, `--muted`, `--dim`, `--accent`, `--accent-2`, `--accent-ink`), so `:root { --accent: #ff4fd8; }` is a one-line recolor.
+Settings → Appearance has thirteen color themes. Custom CSS, applied after the theme, can restyle anything; the colors are CSS variables (`--bg`, `--panel`, `--raised`, `--raised-2`, `--line`, `--line-2`, `--text`, `--muted`, `--dim`, `--accent`, `--accent-2`, `--accent-ink`), so `:root { --accent: #ff4fd8; }` is a one-line recolor. Text that a theme makes too hard to read is corrected on each part of the window (`ui/readable.js`), and the corners stay Glint's own unless "Theme changes the corners" is on.
 
 **Custom colors.** Settings → Appearance → Custom colors changes single colors on top of the picked theme: accent, background, panels, buttons and cards, lines, text, secondary text. Each has a round swatch that opens Glint's color picker: drag in the square and on the hue strip, or type a hex or R G B value. The whole window shows the color while you pick; Enter or a click outside keeps it, Esc cancels. Colors you did not set follow the ones you did (a readable text color on the accent, panels and lines from the background). Custom CSS still wins over them.
 
@@ -233,7 +232,7 @@ Open a clip and press **Edit** (or right-click → Open in editor). Under the vi
 
 **What's new and "New" tags.** The changelog is written in plain words with links to the new things. A new feature wears a small "New" tag during the first run after an update only.
 
-**Polls from the developer.** Now and then the developer asks a short question in a small card. Answering sends only your answer and a random number made for this install. Turn it off under Settings → Updates; then Glint asks nothing. The server is in `server/polls` (one Python file and a setup script for Ubuntu); Glint reads its address from `server/polls/address.txt` in this repository, and shows no polls while that file is empty.
+**Polls from the developer.** Now and then the developer asks a short question in a small card. Asking for polls sends a random number made for this install, a few times a day. Answering sends that number, your answer and a comment if you wrote one. Turn it off under Settings → Updates; then Glint asks nothing. The server is in `server/polls` (one Python file and a setup script for Ubuntu); Glint reads its address from `server/polls/address.txt` in this repository, and shows no polls while that file is empty.
 
 <!-- Held back from public builds until the server side is released (ui/share.js, SHARE_PUBLIC). Put this back then:
 **Share links (optional).** Right-click a clip → Share link uploads it through a Worker that you host on your own Cloudflare account and copies a link that plays inside Discord as an embed. Off until you enter your Worker's address and token under Settings → Share links. Glint does not provide a hosted service for this.
@@ -277,11 +276,33 @@ Settings → Interface sounds switches on soft sounds for clicks, switches, menu
 
 Clicking the logo, or Settings → Updates → What's new, lists what each release added, improved and fixed. It opens by itself once after an update.
 
+## What Glint does online
+
+The [privacy policy](https://glintclip.com/privacy.html) has the details. Every server Glint contacts sees your IP address, as with any website.
+
+| What | When | Where | What is sent |
+|---|---|---|---|
+| Update check and updates | Once a day, or when you press the button. Settings → Updates turns it off | GitHub | Nothing about you or the PC |
+| Plugin list, plugins and their updates | When you open the Plugins page; with plugins installed, also after a start and every 6 hours | GitHub | Nothing about you or the PC |
+| A plugin with a code | When you type the code, and when that plugin updates | Glint's server | The code |
+| ffmpeg, Blur, the Subtitles speech program and model | When they are installed | GitHub | Nothing about you or the PC |
+| WebView2, which draws Glint's window | When the installer finds it missing; Windows keeps it up to date | Microsoft | An ordinary download |
+| Bug report, feedback, suggestion | Only when you press Send | Glint's server, then the developer's private Discord channel | What the dialog shows |
+| Polls | A few times a day, and when you vote. Settings → Updates turns it off | The poll server, whose address Glint reads from GitHub | A random install number; with a vote, your answer and comment |
+| Music Jam | While you start, join or host a jam | Glint's server, Cloudflare, Google, and the PCs in the jam | Your name in the jam, connection details with your IP address (the others in the jam can see it), and from the host the music and track details, encrypted |
+| Stream | While you are live, signed in or reading chat | Twitch, YouTube, Kick (its chat runs on Pusher), TikTok or your own server. YouTube and Kick sign-ins also pass through Glint's server, which does not save the tokens | Your stream, sign-in, chat messages and the changes you make |
+| Browser source | While a scene has one | The page you added | What a browser sends to that page |
+| Keystrokes | While the plugin draws its keys | overlay.girlglock.com | Your key layout. The page then gets the keys you press from Glint on this PC, to draw them |
+| Custom CSS theme | When a theme loads fonts or pictures from the web | The sites the theme names | An ordinary download |
+| Share links (off, and hidden in the public version) | When you share a clip | The server set in Settings | The clip, a preview picture, its title, game, length and size, and the name you set |
+
 ## Reporting a bug
 
-The bug button in the top bar opens a dialog: what happened, optionally how to reach you, and whether to include the end of Glint's log. "What will be sent" shows everything first: your text, a few lines about this PC and Glint (version, Windows build, graphics card, capture setup) and the log's last 150 lines, with your Windows user folder replaced by `~`. Nothing is sent until you press Send; it then goes to the developers' Discord. One report per 30 seconds.
+The bug button in the top bar opens a dialog: what happened, optionally how to reach you, and whether to include the end of Glint's log. "What will be sent" shows everything first: your text, details about this PC and Glint (Glint and Windows version, graphics card and driver, processor, monitors, ffmpeg version, capture and replay buffer state, recent capture errors, memory use, language) and, if you tick the box, the log's last 150 lines, with your Windows user name removed. Nothing is sent until you press Send; it then goes through Glint's server to the developer's private Discord channel. One report per 30 seconds.
 
 **Feedback.** The heart button beside it asks "How do you like Glint?": one to five stars, a text and, if you want, how to reach you. Like a bug report it shows exactly what will be sent, nothing leaves the PC until you press Send, and it goes to the same place as the bug reports (no log file, only the Glint version and the language).
+
+**Suggestions.** The light bulb button next to it takes an idea for Glint, your name if you want to be credited when the idea is added, and up to 3 screenshots. Add them from a file, paste them with Ctrl+V or drop them on the dialog. Glint shows what will be sent, and nothing leaves the PC until you press Send.
 
 ## Recommended settings, interface size, language
 
@@ -298,11 +319,11 @@ The bug button in the top bar opens a dialog: what happened, optionally how to r
 
 Glint can take optional add-ons that are not part of its own build, so a feature only a few people need does not have to sit in everyone's Glint. **Tools → Plugins** is the marketplace: it lists the official plugins, each with what it does and who made it. Install puts one in `%APPDATA%\Glint\plugins\`, and after a restart of Glint it is part of the program: it can add its own page under Tools, sections on the Settings page (found by the settings search like any other), and actions to the Keybinds page. Each plugin has a switch on the Plugins page to turn it off without removing it, and Remove takes it away again. With no plugin installed, nothing plugin-related runs and the marketplace is only asked for when its page is opened.
 
-Only official plugins can be installed from the marketplace for now. The list is `plugins/index.json` in this repository and the plugins are the folders in `plugins/official/`; Glint downloads a plugin's files from there over HTTPS and installs them only if every file matches the size and SHA-256 the list gives. Nothing about you or the PC is sent. A plugin folder put in `%APPDATA%\Glint\plugins\` by hand still loads, and the Plugins page marks it as not from the marketplace. Plugins from the marketplace update themselves: Glint looks for newer versions a little after it starts and every 6 hours, checks them the same way, and never replaces a plugin while it is in use, for example during a party or a live stream. The new version loads the next time Glint's window opens. Switch it off with **Update plugins automatically** on the Plugins page; the Update button on a plugin's card then still works.
+Only official plugins can be installed from the marketplace for now. The list is `plugins/index.json` in this repository and the plugins are the folders in `plugins/official/`; Glint downloads a plugin's files from there over HTTPS and installs them only if every file matches the size and SHA-256 the list gives. These downloads send nothing about you or the PC beyond your IP address, which any download shows. A plugin that asks for a code is different: the code goes to Glint's server, which checks it and sends the files. A plugin folder put in `%APPDATA%\Glint\plugins\` by hand still loads, and the Plugins page marks it as not from the marketplace. Plugins from the marketplace update themselves: Glint looks for newer versions a little after it starts and every 6 hours, checks them the same way, and never replaces a plugin while it is in use, for example during a party or a live stream. The new version loads the next time Glint's window opens. Switch it off with **Update plugins automatically** on the Plugins page; the Update button on a plugin's card then still works.
 
 **Stream (preview).** The first official plugin: go live to Twitch, YouTube or any RTMP server from a Stream page under Tools, with a "Start / stop streaming" keybind that also works while the window is closed. It streams a scene with Glint's desktop and microphone sound: the screen plus any cameras, pictures (PNG, JPEG or GIF, dropped on the preview) and blur boxes, each moved, sized, cropped, turned and stacked on the page's preview.
 
-**Subtitles (preview).** Turns what is said in a clip into subtitles on your PC. It adds a Subtitles section to the editor's Overlays tab: "Make subtitles" listens to the clips on the timeline and puts each line on the picture as a centred text. Retype a line in the list, change the size, place and color of all of them, or move and retime one like any text, on the picture or on the timeline. The lines are part of the exported clip, and "Save .srt file" writes them as a subtitle file timed for the finished clip. Speech is read by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) with a model you pick (fast, better or best); both are downloaded the first time (about 150 MB with the fast model), checked against a SHA-256, and then work without internet. The sound never leaves the PC. `node tools/subtitles-test.js` checks its arithmetic.
+**Subtitles (preview).** Turns what is said in a clip into subtitles on your PC. It adds a Subtitles section to the editor's Overlays tab: "Make subtitles" listens to the clips on the timeline and puts each line on the picture as a centred text. Retype a line in the list, change the size, place and color of all of them, or move and retime one like any text, on the picture or on the timeline. The lines are part of the exported clip, and "Save .srt file" writes them as a subtitle file timed for the finished clip. Speech is read by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) with one of two models: Parakeet for English and European languages, or Whisper turbo for Korean, Japanese and others. They are downloaded from GitHub the first time (about 28 MB for the program, then about 490 MB for Parakeet or 560 MB for Whisper), checked against a SHA-256, and then work without internet. The sound never leaves the PC. `node tools/subtitles-test.js` checks its arithmetic.
 
 For plugin authors and for publishing one: [plugins/README.md](../plugins/README.md).
 

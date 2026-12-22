@@ -1009,15 +1009,20 @@ const ALERT_ANIMS = ["fade", "slide", "pop", "none"];
 const ALERT_VARS = { follow: ["{name}"], sub: ["{name}", "{months}", "{message}"], gift: ["{name}", "{count}"], bits: ["{name}", "{amount}", "{message}"], raid: ["{name}", "{count}"] };
 const ALERT_MIN = { gift: "count", bits: "value", raid: "count" };
 const ALERT_SAMPLE = { name: "Glint", months: 3, count: 5, amount: "100 bits", value: 100, message: "GG" };
+const ALERT_FADE = 0.5;
 function alertsOf(c) {
-  const a = (c.s.alerts = { secs: 6, ...(c.s.alerts && typeof c.s.alerts === "object" ? c.s.alerts : {}) });
+  const a = (c.s.alerts = { ...(c.s.alerts && typeof c.s.alerts === "object" ? c.s.alerts : {}) });
   const str = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
+  const secs = (v, d, lo, hi) => clamp(Math.round(num(v, d) * 10) / 10, lo, hi);
+  const oldSecs = num(a.secs, 6);
   for (const k of ALERT_KINDS) {
     const v = a[k], o = v && typeof v === "object" ? v : { on: v !== false };
     a[k] = { on: o.on !== false, text: str(o.text, 200), image: str(o.image, 600), image_name: str(o.image_name, 120), sound: str(o.sound, 600), sound_name: str(o.sound_name, 120),
-      vol: clamp(Math.round(num(o.vol, 80)), 0, 100), anim: ALERT_ANIMS.includes(o.anim) ? o.anim : "fade", min: ALERT_MIN[k] ? clamp(num(o.min, 0), 0, 1e6) : 0 };
+      vol: clamp(Math.round(num(o.vol, 80)), 0, 100), anim: ALERT_ANIMS.includes(o.anim) ? o.anim : "fade", min: ALERT_MIN[k] ? clamp(num(o.min, 0), 0, 1e6) : 0,
+      secs: secs(o.secs, oldSecs, 1, 60), fade_in: secs(o.fade_in, ALERT_FADE, 0, 5), fade_out: secs(o.fade_out, ALERT_FADE, 0, 5) };
   }
-  a.secs = clamp(Math.round(num(a.secs, 6)), 2, 30);
+  delete a.secs;
+  a.delay = secs(a.delay, 0, 0, 30);
   return a;
 }
 const alertText = (tpl, v) => tpl.replace(/\{(name|months|count|amount|message)\}/g, (_, k) => String(v[k] ?? "")).replace(/\s+/g, " ").trim();
@@ -1031,8 +1036,8 @@ function alert(c, kind, site, text, v = {}, test = false) {
   }
   if (!k.on && !test) return;
   if (!test && k.min && ALERT_MIN[kind] && +(v[ALERT_MIN[kind]] || 0) < k.min) return;
-  chat.alerts.push({ kind, site, text: k.text ? alertText(k.text, v) || text : text, image: k.image, sound: k.sound, vol: k.vol, anim: k.anim, secs: a.secs });
-  if (!chat.alertTimer) nextAlert(c);
+  const queue = () => { chat.alerts.push({ kind, site, text: k.text ? alertText(k.text, v) || text : text, image: k.image, sound: k.sound, vol: k.vol, anim: k.anim, secs: k.secs, fade_in: k.fade_in, fade_out: k.fade_out }); if (!chat.alertTimer) nextAlert(c); };
+  if (a.delay && !test) setTimeout(queue, a.delay * 1000); else queue();
 }
 function nextAlert(c) {
   const cur = chat.alerts.shift() || null;
@@ -1600,7 +1605,7 @@ function chatAct(name, el, c) {
 
 /* ---------- Interactions: alerts, chat commands, timed messages, channel points ---------- */
 const ALERT_NAMES = { follow: "Follows", sub: "Subs and members", gift: "Gifted subs", bits: "Bits and Super Chats", raid: "Raids" };
-const field = (c, path, value, opts = {}) => `<input class="field" type="${opts.num ? "number" : "text"}" data-set="${c.key(path)}"${opts.num ? ` data-num min="${opts.min}" max="${opts.max}"` : ""} value="${esc(value)}" placeholder="${esc(opts.placeholder || "")}" spellcheck="false" autocomplete="off" style="width:${opts.width || 200}px"${opts.max && !opts.num ? ` maxlength="${opts.max}"` : ""}>`;
+const field = (c, path, value, opts = {}) => `<input class="field" type="${opts.num ? "number" : "text"}" data-set="${c.key(path)}"${opts.num ? ` data-num min="${opts.min}" max="${opts.max}" step="${opts.step || 1}"` : ""} value="${esc(value)}" placeholder="${esc(opts.placeholder || "")}" spellcheck="false" autocomplete="off" style="width:${opts.width || 200}px"${opts.max && !opts.num ? ` maxlength="${opts.max}"` : ""}>`;
 const binBtn = (act, i) => `<button class="st-ib" data-pact="${act}" data-i="${i}" title="${esc(t("Remove"))}">${ICON.bin}</button>`;
 function interactionsHtml(c) {
   const d = destsOf(c);
@@ -1616,8 +1621,7 @@ function interactionsHtml(c) {
     ${binBtn("reward-del", i)}</div>`;
   return `<div class="section st-inter"><h2>${t("Interactions")}</h2>
     ${reconnect}
-    ${alertsHtml(c, a)}
-    ${c.row(t("Alert length"), "", `${field(c, "alerts.secs", a.secs, { num: true, min: 2, max: 30, width: 70 })} <span class="st-dim">${t("seconds")}</span>`)}
+    ${c.row(t("Alerts"), alertsSummary(a), `<button class="btn sm" data-pact="x-open" data-id="alerts" data-back="1">${t("Edit alerts")}</button>`)}
     ${c.row(t("!clip in chat"), t("You and your moderators type !clip and Glint saves a clip"), c.toggle("clip_cmd"))}
     <div class="st-ilist"><div class="st-ihead"><b>${t("Chat commands")}</b><span class="st-dim" title="${esc(t("$(user) who asked, $(touser) who they named, $(query) what they wrote after it, $(1) to $(9) its words, $(count) how many times it was used, $(uptime), $(channel), $(game), $(title), $(randnum 1,100), $(time Europe/London). Moderators can type !commands add, edit or delete in chat."))}">${t("Written as for Nightbot: $(user), $(touser), $(query), $(count), $(uptime) and more")}</span></div>
       ${cmds.map((x, i) => `<div class="st-irow st-cmd-row">${field(c, `commands.${i}.cmd`, x.cmd === "!" ? "" : x.cmd, { placeholder: "!discord", width: 120, max: 25 })}${field(c, `commands.${i}.reply`, x.reply, { placeholder: t("Glint's answer in chat"), width: 300, max: 400 })}
@@ -1634,25 +1638,41 @@ function interactionsHtml(c) {
       <button class="btn sm" data-pact="reward-add">${ICON.plus}${t("Add reward")}</button></div>` : ""}
   </div>`;
 }
-let alertTab = "follow";
-function alertsHtml(c, a) {
-  const k = ALERT_KINDS.includes(alertTab) ? alertTab : "follow", x = a[k], at = (f) => `alerts.${k}.${f}`;
-  const tabs = ALERT_KINDS.map((id) => `<button class="${id === k ? "on" : ""}" data-pact="alert-tab" data-kind="${id}" role="tab" aria-selected="${id === k}"><i class="st-al-dot${a[id].on ? " on" : ""}"></i>${t(ALERT_NAMES[id])}</button>`).join("");
+let alertTab = "general";
+const alertsSummary = (a) => {
+  const on = ALERT_KINDS.filter((k) => a[k].on).map((k) => t(ALERT_NAMES[k]));
+  return on.length ? t("Shows {list}", { list: on.join(", ") }) : t("All alerts are off");
+};
+const secsField = (c, path, value, min, max) => `${field(c, path, value, { num: true, min, max, step: 0.1, width: 90 })}<span class="st-dim">${t("seconds")}</span>`;
+function alertWinHtml(c) {
+  const a = alertsOf(c), k = ALERT_KINDS.includes(alertTab) ? alertTab : "general";
+  const nav = `<button class="st-set-tab${k === "general" ? " on" : ""}" data-pact="alert-tab" data-kind="general">${t("General Settings")}</button>`
+    + ALERT_KINDS.map((id) => `<div class="st-al-navi${id === k ? " on" : ""}"><label class="st-al-chk" title="${esc(t("Show this alert"))}"><input type="checkbox" data-set="${c.key(`alerts.${id}.on`)}"${a[id].on ? " checked" : ""}></label><button class="st-set-tab${id === k ? " on" : ""}" data-pact="alert-tab" data-kind="${id}">${t(ALERT_NAMES[id])}</button></div>`).join("");
+  const body = k === "general" ? alertGeneralHtml(c, a) : alertKindHtml(c, a, k);
+  return `<div class="st-set-body"><nav class="st-set-nav st-al-nav">${nav}</nav><div class="st-set-pane st-al-pane" data-pane="alert-${k}">${body}</div></div>`;
+}
+function alertGeneralHtml(c, a) {
+  return `${c.row(t("Alert delay"), t("Waits this long before an alert shows, so it lines up with a stream that runs behind"), secsField(c, "alerts.delay", a.delay, 0, 30))}
+    <div class="st-al-note st-dim">${G.hasAlertBox() ? t("Alerts show in the chat, and on the stream in the scene's Alerts box. Pick an event on the left to set what it shows.") : t("Alerts show in the chat. Add an Alerts box to a scene to show them on the stream too.")}</div>`;
+}
+function alertKindHtml(c, a, k) {
+  const x = a[k], at = (f) => `alerts.${k}.${f}`;
   const file = (kind, name, path) => (path
     ? `<span class="st-al-file" title="${esc(name || path)}">${esc(name || path.split(/[\\/]/).pop())}</span><button class="st-ib" data-pact="alert-${kind}-drop" title="${esc(t("Remove"))}">${ICON.bin}</button>`
     : `<button class="btn sm" data-pact="alert-${kind}">${t("Choose…")}</button>`);
   const minWord = { gift: t("gifts"), bits: t("bits, or money for a Super Chat"), raid: t("viewers") }[k];
-  return `<div class="st-ilist st-al"><div class="st-ihead"><b>${t("Alerts")}</b><span class="st-dim">${t("Shown in the chat, and on the stream in a scene's Alerts box")}</span></div>
-    <div class="st-seg st-al-tabs" role="tablist">${tabs}</div>
-    <div class="st-al-ed">
-      ${c.row(t("Show this alert"), "", c.toggle(at("on")))}
-      ${c.row(t("Text"), t("Words it can use: {list}. Empty: Glint's own wording.", { list: ALERT_VARS[k].join(" ") }), field(c, at("text"), x.text, { placeholder: t(k === "follow" ? "{name} followed" : k === "sub" ? "{name} subscribed" : k === "gift" ? "{name} gifted {n} subs" : k === "bits" ? "{name} cheered {n} bits" : "{name} is raiding with {n} viewers").replace("{n}", k === "bits" ? "{amount}" : "{count}"), width: 300, max: 200 }))}
-      ${c.row(t("Picture or GIF"), "", `<span class="st-al-pick">${file("img", x.image_name, x.image)}</span>`)}
-      ${c.row(t("Sound"), "", `<span class="st-al-pick">${file("snd", x.sound_name, x.sound)}${x.sound ? `<input class="range" type="range" min="0" max="100" step="5" data-set="${c.key(at("vol"))}" data-num value="${x.vol}" title="${esc(t("Volume"))}"><span class="st-dim">${x.vol}%</span>` : ""}</span>`)}
-      ${c.row(t("Animation"), "", `<select class="field" data-set="${c.key(at("anim"))}">${[["fade", t("Fade")], ["slide", t("Slide in")], ["pop", t("Pop")], ["none", t("None")]].map(([v, l]) => `<option value="${v}"${x.anim === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`)}
-      ${ALERT_MIN[k] ? c.row(t("Smallest"), t("Smaller ones show in the chat and the Mini Feed only"), `${field(c, at("min"), x.min, { num: true, min: 0, max: 1000000, width: 90 })} <span class="st-dim">${esc(minWord)}</span>`) : ""}
-      <div class="st-al-test"><button class="btn sm" data-pact="alert-test" data-kind="${k}">${t("Test alert")}</button><span class="st-dim">${G.hasAlertBox() ? t("Plays on the preview, and on the stream while live") : t("Add an Alerts box to a scene to see it on the stream")}</span></div>
-    </div></div>`;
+  const placeholder = t(k === "follow" ? "{name} followed" : k === "sub" ? "{name} subscribed" : k === "gift" ? "{name} gifted {n} subs" : k === "bits" ? "{name} cheered {n} bits" : "{name} is raiding with {n} viewers").replace("{n}", k === "bits" ? "{amount}" : "{count}");
+  return `${c.row(t("Show this alert"), "", c.toggle(at("on")))}
+    ${ALERT_MIN[k] ? c.row(t("Smallest"), t("Smaller ones show in the chat and the Mini Feed only"), `${field(c, at("min"), x.min, { num: true, min: 0, max: 1000000, width: 90 })} <span class="st-dim">${esc(minWord)}</span>`) : ""}
+    <h4 class="st-al-h">${t("Message")}</h4>
+    ${c.row(t("Text"), t("Words it can use: {list}. Empty: Glint's own wording.", { list: ALERT_VARS[k].join(" ") }), field(c, at("text"), x.text, { placeholder, width: 300, max: 200 }))}
+    ${c.row(t("Picture or GIF"), t("Shown above the text"), `<span class="st-al-pick">${file("img", x.image_name, x.image)}</span>`)}
+    ${c.row(t("Sound"), "", `<span class="st-al-pick">${file("snd", x.sound_name, x.sound)}${x.sound ? `<input class="range" type="range" min="0" max="100" step="5" data-set="${c.key(at("vol"))}" data-num value="${x.vol}" title="${esc(t("Volume"))}"><span class="st-dim">${x.vol}%</span>` : ""}</span>`)}
+    <h4 class="st-al-h">${t("Timing")}</h4>
+    ${c.row(t("Animation"), "", `<select class="field" data-set="${c.key(at("anim"))}">${[["fade", t("Fade")], ["slide", t("Slide in")], ["pop", t("Pop")], ["none", t("None")]].map(([v, l]) => `<option value="${v}"${x.anim === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`)}
+    ${c.row(t("Alert duration"), t("How long it stays on screen, fades included"), secsField(c, at("secs"), x.secs, 1, 60))}
+    ${x.anim === "none" ? "" : c.row(t("Fade in"), "", secsField(c, at("fade_in"), x.fade_in, 0, 5)) + c.row(t("Fade out"), "", secsField(c, at("fade_out"), x.fade_out, 0, 5))}
+    <div class="st-al-test"><button class="btn sm" data-pact="alert-test" data-kind="${k}">${t("Test alert")}</button><span class="st-dim">${G.hasAlertBox() ? t("Plays on the preview, and on the stream while live") : t("Add an Alerts box to a scene to see it on the stream")}</span></div>`;
 }
 const FEED_ICON = { follow: "M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z", sub: "M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.5 6.7 19.4l1.2-6L3.4 9.3l6-.7z", gift: "M4 10h16v10H4zM3 7h18v3H3zM12 7v13M12 7c-2-4-6-3-5 0M12 7c2-4 6-3 5 0", bits: "M12 3l7 7-7 11-7-11z", raid: "M4 12h12M12 6l6 6-6 6M4 6v12" };
 let feedShow = "all";
@@ -1715,7 +1735,7 @@ function alertDrop(c, path) {
 /** The Interactions section's buttons. True when the click was one of them. */
 function interAct(name, el, c) {
   const i = +el.dataset.i, done = () => { c.save(); c.render(); return true; };
-  if (name === "alert-tab") { if (ALERT_KINDS.includes(el.dataset.kind)) alertTab = el.dataset.kind; return done(); }
+  if (name === "alert-tab") { if (el.dataset.kind === "general" || ALERT_KINDS.includes(el.dataset.kind)) alertTab = el.dataset.kind; return done(); }
   if (name === "alert-img" || name === "alert-snd") { alertPick(c, name.slice(6)).catch(c.fail); return true; }
   if (name === "alert-img-drop" || name === "alert-snd-drop") {
     const x = alertsOf(c)[alertTab], f = name === "alert-img-drop" ? "image" : "sound", old = x[f];
@@ -2070,6 +2090,151 @@ const LANG = {
     "Whole screen": "화면 전체",
     "The stream is set to show your whole screen, with everything on it: your desktop, your other windows, your messages. Glint can show only the game instead.": "지금은 화면 전체가 방송되도록 되어 있어요. 바탕 화면, 다른 창, 메시지까지 모두 나가요. 대신 게임만 보여 줄 수도 있어요.",
     "A game in a window that cannot be captured by itself is not shown either: set it to fullscreen or borderless.": "단독으로 캡처할 수 없는 창 모드 게임도 나가지 않아요. 전체 화면이나 테두리 없는 창으로 바꿔 주세요.",
+    "Connecting again…": "다시 연결 중…",
+    "Connecting": "연결 중",
+    "Copy your {site} link": "{site} 링크 복사",
+    "Copy link": "링크 복사",
+    "Sign in to Kick again": "Kick에 다시 로그인해 주세요",
+    "Kick did not say whose account this is": "Kick이 누구의 계정인지 알려 주지 않았어요",
+    "The sign-in ran out before it was approved. Try again.": "승인하기 전에 로그인 시간이 만료됐어요. 다시 시도해 주세요.",
+    "Kick refused the sign-in": "Kick이 로그인을 거부했어요",
+    "Approve Glint on Kick": "Kick에서 Glint 승인하기",
+    "Your browser opened kick.com. Press Allow there, then come back": "브라우저에 kick.com이 열렸어요. 거기서 허용을 누른 다음 돌아오세요",
+    "Open Kick": "Kick 열기",
+    "Kick account": "Kick 계정",
+    "Kick asks you to sign in again": "Kick에 다시 로그인해야 해요",
+    "Sign in to send chat messages, moderate, and set the title from Glint": "로그인하면 Glint에서 채팅을 보내고, 채팅을 관리하고, 제목을 정할 수 있어요",
+    "Connect Kick": "Kick 연결",
+    "Kick did not take the change:": "Kick에 변경 사항이 반영되지 않았어요:",
+    "Updated on Kick": "Kick에 반영됐어요",
+    "Update on Kick": "Kick에 반영",
+    "Kick has no category called {name}": "Kick에 {name}(이)라는 카테고리가 없어요",
+    "Going live on {n} sites at once needs about {mbps} Mbps of steady upload.": "사이트 {n}곳에 동시에 방송하려면 업로드 속도가 약 {mbps} Mbps로 꾸준히 나와야 해요.",
+    "TikTok gets its own tall picture, which your graphics card encodes beside the other one.": "TikTok에는 별도의 세로 화면을 보내요. 그래픽 카드가 다른 화면과 함께 인코딩해요.",
+    "Signed in as {name}": "{name}(으)로 로그인됨",
+    "Ready": "준비됨",
+    "Add the server address": "서버 주소를 추가하세요",
+    "Add the server address and stream key": "서버 주소와 스트림 키를 추가하세요",
+    "Add your stream key, or sign in": "스트림 키를 추가하거나 로그인하세요",
+    "From your Twitch dashboard, under Settings, Stream. Anyone who has it can stream as you. It is saved on this PC, in Glint's settings file": "Twitch 대시보드의 설정, 스트림에 있어요. 이 키를 아는 사람은 누구나 내 이름으로 방송할 수 있어요. 이 PC의 Glint 설정 파일에 저장돼요",
+    "From YouTube Studio, under Go live, Stream. Anyone who has it can stream as you. It is saved on this PC, in Glint's settings file": "YouTube 스튜디오의 라이브 스트리밍 시작, 스트림에 있어요. 이 키를 아는 사람은 누구나 내 이름으로 방송할 수 있어요. 이 PC의 Glint 설정 파일에 저장돼요",
+    "Chat in Glint": "Glint에서 채팅 보기",
+    "Off by default. An hour of chat uses about 1,800 of the 10,000 YouTube units Glint has each day, shared by everyone": "기본으로 꺼져 있어요. 채팅을 한 시간 쓰면 모든 사용자가 함께 쓰는 Glint의 하루 YouTube 사용량 10,000 중 약 1,800을 써요",
+    "Stream URL on your Kick dashboard, under Settings, Stream URL and Key. Glint fills in Kick's usual one when this is empty": "Kick 대시보드의 설정, 스트림 URL 및 키에 있는 스트림 URL이에요. 비워 두면 Glint가 Kick의 기본 주소를 사용해요",
+    "From the same page. Anyone who has it can stream as you": "같은 페이지에 있어요. 이 키를 아는 사람은 누구나 내 이름으로 방송할 수 있어요",
+    "Channel name": "채널 이름",
+    "Your name on kick.com: for your link and to read your chat": "kick.com에서 쓰는 이름이에요. 내 링크를 만들고 채팅을 읽는 데 써요",
+    "Get your key": "키 받기",
+    "TikTok gives a stream key to accounts it lets go live from a computer. On TikTok LIVE Center, set a title and press Go LIVE, then copy the Server URL and Stream Key here. The key changes when you log out of TikTok": "TikTok은 컴퓨터 방송이 허용된 계정에 스트림 키를 줘요. TikTok LIVE Center에서 제목을 정하고 Go LIVE를 누른 다음, 서버 URL과 스트림 키를 여기에 복사하세요. TikTok에서 로그아웃하면 키가 바뀌어요",
+    "Open LIVE Center": "LIVE Center 열기",
+    "Server URL, as TikTok shows it": "TikTok에 표시된 서버 URL",
+    "Stream Key, as TikTok shows it": "TikTok에 표시된 스트림 키",
+    "For the tall picture. TikTok suggests about 2500 to 4000 kbps": "세로 화면에 적용돼요. TikTok은 약 2500~4000 kbps를 권장해요",
+    "Vertical layout": "세로 배치",
+    "TikTok shows the tall picture. Arrange each scene's sources for it in the Studio or on the preview below, under Vertical": "TikTok에는 세로 화면이 나가요. 스튜디오나 아래 미리 보기의 세로에서 장면마다 소스를 배치하세요",
+    "Edit vertical layout": "세로 배치 편집",
+    "TikTok user name": "TikTok 사용자 이름",
+    "Optional. For your link while you are live": "선택 사항. 방송 중에 내 링크를 만드는 데 써요",
+    "Optional. How this server is called in Glint": "선택 사항. Glint에서 이 서버를 부르는 이름이에요",
+    "If the server asks for one": "서버가 요구하는 경우에만 필요해요",
+    "{name} followed": "{name} 님이 팔로우했어요",
+    "{name} subscribed": "{name} 님이 구독했어요",
+    "{name} subscribed for {n} months": "{name} 님이 {n}개월째 구독 중이에요",
+    "{name} gifted {n} subs": "{name} 님이 구독권 {n}개를 선물했어요",
+    "Someone": "익명의 시청자",
+    "{name} cheered {n} bits": "{name} 님이 {n}비트를 응원했어요",
+    "{n} bits": "{n}비트",
+    "{name} is raiding with {n} viewers": "{name} 님이 시청자 {n}명과 함께 레이드했어요",
+    "Glint's YouTube allowance for today is used up. YouTube chat comes back after midnight Pacific time.": "오늘 Glint가 쓸 수 있는 YouTube 사용량을 모두 썼어요. YouTube 채팅은 태평양 시간으로 자정이 지나면 다시 돼요.",
+    "This stream's YouTube chat has ended.": "이 방송의 YouTube 채팅이 끝났어요.",
+    "Chat is switched off for this stream on YouTube.": "YouTube에서 이 방송의 채팅이 꺼져 있어요.",
+    "{name} sent a Super Chat ({amount})": "{name} 님이 Super Chat을 보냈어요 ({amount})",
+    "{name} sent a Super Sticker ({amount})": "{name} 님이 Super Sticker를 보냈어요 ({amount})",
+    "{name} became a member": "{name} 님이 회원이 됐어요",
+    "{name} has been a member for {n} months": "{name} 님이 {n}개월째 회원이에요",
+    "{name} gifted {n} memberships": "{name} 님이 멤버십 {n}개를 선물했어요",
+    "Kick has no channel called {name}": "Kick에 {name}(이)라는 채널이 없어요",
+    "Kick did not let Glint read the chat ({status})": "Kick에서 채팅을 읽을 수 없었어요 ({status})",
+    "Connect your Twitch account": "Twitch 계정을 연결하세요",
+    "YouTube's chat is not open yet": "YouTube 채팅이 아직 열리지 않았어요",
+    "Connect your Kick account": "Kick 계정을 연결하세요",
+    "Clip saved from chat by {name}": "{name} 님이 채팅으로 클립을 저장했어요",
+    "Clip saved": "클립을 저장했어요",
+    "Could not save the clip:": "클립을 저장할 수 없어요:",
+    "{name} redeemed {reward}": "{name} 님이 {reward} 보상을 사용했어요",
+    "Clip saved for {name}'s reward": "{name} 님의 보상으로 클립을 저장했어요",
+    "Reply, delete, timeout or ban": "답장, 삭제, 타임아웃, 차단",
+    "Sign in on the Stream page to answer and moderate": "답장하고 채팅을 관리하려면 방송 페이지에서 로그인하세요",
+    "Add your Kick channel name on the Stream page to see your chat here.": "여기에서 채팅을 보려면 방송 페이지에 Kick 채널 이름을 추가하세요.",
+    "YouTube chat is off. Switch on Chat in Glint under YouTube on the Stream page.": "YouTube 채팅이 꺼져 있어요. 방송 페이지의 YouTube에서 Glint에서 채팅 보기를 켜세요.",
+    "Chat works with Twitch, Kick and YouTube. TikTok chat is not in Glint yet.": "채팅은 Twitch, Kick, YouTube에서 쓸 수 있어요. TikTok 채팅은 아직 지원하지 않아요.",
+    "Chat works with Twitch, Kick and YouTube.": "채팅은 Twitch, Kick, YouTube에서 쓸 수 있어요.",
+    "Your YouTube chat shows here once you are live on YouTube.": "YouTube 방송을 시작하면 여기에 YouTube 채팅이 나와요.",
+    "Send to {site}": "{site}에 보내기",
+    "Sign in to Kick to send messages": "메시지를 보내려면 Kick에 로그인하세요",
+    "{site} did not send it:": "{site}에서 메시지를 보내지 못했어요:",
+    "{site} said no:": "{site}에서 거부했어요:",
+    "Reward name on Twitch": "Twitch의 보상 이름",
+    "Switch scene": "장면 전환",
+    "Show a source": "소스 표시",
+    "Pick a scene": "장면 선택",
+    "Pick a source": "소스 선택",
+    "Interactions": "상호작용",
+    "Edit alerts": "알림 편집",
+    "!clip in chat": "채팅에서 !clip",
+    "You and your moderators type !clip and Glint saves a clip": "나와 모더레이터가 !clip을 입력하면 Glint가 클립을 저장해요",
+    "Add command": "명령어 추가",
+    "Timed messages": "예약 메시지",
+    "Sent while you are live, in every chat Glint can write to": "방송하는 동안 Glint가 쓸 수 있는 모든 채팅에 보내요",
+    "Follow me on…": "여기에서 팔로우해 주세요…",
+    "every": "간격",
+    "min": "분",
+    "Add message": "메시지 추가",
+    "Channel points": "채널 포인트",
+    "When a reward with this name is redeemed on Twitch": "Twitch에서 이 이름의 보상을 사용했을 때",
+    "Add reward": "보상 추가",
+    "Shows {list}": "표시: {list}",
+    "All alerts are off": "모든 알림이 꺼져 있어요",
+    "General Settings": "일반 설정",
+    "Show this alert": "이 알림 표시",
+    "Alert delay": "알림 지연",
+    "Waits this long before an alert shows, so it lines up with a stream that runs behind": "알림을 이만큼 늦게 보여 줘서 지연되는 방송 화면과 맞춰요",
+    "Alerts show in the chat, and on the stream in the scene's Alerts box. Pick an event on the left to set what it shows.": "알림은 채팅과, 방송 장면의 알림 상자에 표시돼요. 왼쪽에서 항목을 골라 보여 줄 내용을 정하세요.",
+    "Alerts show in the chat. Add an Alerts box to a scene to show them on the stream too.": "알림은 채팅에 표시돼요. 방송에도 보여 주려면 장면에 알림 상자를 추가하세요.",
+    "Choose…": "선택…",
+    "gifts": "개",
+    "bits, or money for a Super Chat": "비트 또는 Super Chat 금액",
+    "viewers": "명",
+    "Smallest": "최소 기준",
+    "Smaller ones show in the chat and the Mini Feed only": "기준보다 작으면 채팅과 미니 피드에만 표시돼요",
+    "Message": "메시지",
+    "Words it can use: {list}. Empty: Glint's own wording.": "쓸 수 있는 단어: {list}. 비워 두면 Glint의 기본 문구를 사용해요.",
+    "Picture or GIF": "사진 또는 GIF",
+    "Shown above the text": "텍스트 위에 표시돼요",
+    "Slide in": "밀려 들어오기",
+    "Pop": "톡 튀어나오기",
+    "Alert duration": "알림 표시 시간",
+    "How long it stays on screen, fades included": "페이드를 포함해 화면에 머무는 시간",
+    "Test alert": "알림 테스트",
+    "Plays on the preview, and on the stream while live": "미리 보기에서 재생되고, 방송 중이면 방송에도 나와요",
+    "Add an Alerts box to a scene to see it on the stream": "방송에서 보려면 장면에 알림 상자를 추가하세요",
+    "now": "방금",
+    "{n} h": "{n}시간",
+    "Play the alert again": "알림 다시 재생",
+    "Follows, subs, gifts, bits and raids show here.": "팔로우, 구독, 구독 선물, 비트, 레이드가 여기에 표시돼요.",
+    "Shows while the chat is read: when you are live or the Chat dock is open.": "채팅을 읽는 동안 표시돼요. 방송 중이거나 채팅 도크가 열려 있을 때예요.",
+    "Follows": "팔로우",
+    "Subs and members": "구독자와 회원",
+    "Gifted subs": "구독 선물",
+    "Bits and Super Chats": "비트와 Super Chat",
+    "Raids": "레이드",
+    "Only PNG, JPEG, GIF and WebP pictures can be used": "PNG, JPEG, GIF, WebP 사진만 사용할 수 있어요",
+    "Switch on where to stream and add its stream key first": "먼저 방송할 곳을 켜고 스트림 키를 추가하세요",
+    "Go live on {sites}": "{sites}에서 방송 시작",
+    "Go live from Glint on Twitch, YouTube, Kick, TikTok or any RTMP server, several at once, with a vertical picture for TikTok. Read and moderate your Twitch, Kick and YouTube chat, with alerts, chat commands, timed messages and channel points. Streams the scene of Glint's Recording page, so a recording and the stream share one capture. Adds a Stream page under Tools and a keybind to start and stop.": "Glint에서 Twitch, YouTube, Kick, TikTok이나 RTMP 서버로 방송하세요. 여러 곳에 동시에 방송할 수 있고, TikTok에는 세로 화면을 보내요. Twitch, Kick, YouTube 채팅을 읽고 관리하고, 알림, 채팅 명령어, 예약 메시지, 채널 포인트를 쓸 수 있어요. Glint 녹화 페이지의 장면을 방송하므로 녹화와 방송이 캡처 하나를 함께 써요. 도구에 방송 페이지와 시작/종료 단축키를 추가해요.",
+    "Member": "회원",
+    "OG": "OG",
+    "Founder": "창립 구독자",
   },
   el: {
     "offline": "εκτός σύνδεσης",
@@ -2379,6 +2544,7 @@ Glint.register({
         : `<button class="btn st-obs-c" data-pact="go" title="${esc(goTitle(c))}">${t("Start Streaming")}</button>`),
       statusBar: () => streamStatusHtml(c),
       act: (name, el) => streamAct(name, el, c),
+      modal: (id) => (id === "alerts" ? { title: t("Alerts"), cls: "st-al-dlg", body: alertWinHtml(c) } : null),
     });
     G.refresh().then(() => { if (G.status().running) chatStart(c); });
     twRenew(c);

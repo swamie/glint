@@ -35,7 +35,8 @@ const num = (v, d) => (Number.isFinite(+v) ? +v : d);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const f4 = (v) => String(+(+v).toFixed(4));
 const newScreen = () => ({ id: "screen", type: "screen", x: 0, y: 0, w: 1, h: 1, crop: [0, 0, 0, 0], rot: 0, flip: false, opacity: 100, visible: true });
-const TYPES = ["screen", "camera", "image", "video", "color", "blur", "text", "chat", "alert"];
+const TYPES = ["screen", "camera", "image", "video", "color", "blur", "text", "chat", "alert", "web"];
+const WEB_CSS = "body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }";
 const VIDEO_RE = /\.(mp4|m4v|mkv|mov|webm|avi)$/i;
 const rid = (p) => `${p}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 
@@ -81,12 +82,13 @@ function sources(c, sc = workScene(c)) {
     if (x.crop[1] + x.crop[3] > 0.95) x.crop[3] = 0.95 - x.crop[1];
     x.rot = clamp(Math.round(num(x.rot, 0)), -180, 180);
     x.opacity = clamp(Math.round(num(x.opacity, 100)), 5, 100);
-    x.flip = !!x.flip; x.visible = x.visible !== false; x.locked = !!x.locked;
+    x.flip = !!x.flip; x.vflip = !!x.vflip; x.visible = x.visible !== false; x.locked = !!x.locked;
     x.label = String(x.label || "").slice(0, 40);
     if (x.type === "screen") x.kind = KINDS.includes(x.kind) ? x.kind : "";
     if (x.type === "camera") x.device = String(x.device || "");
     if (x.type === "image") { x.file = String(x.file || ""); x.name = String(x.name || ""); }
     if (x.type === "video") { x.file = String(x.file || ""); x.name = String(x.name || ""); x.loop = x.loop !== false; x.sound = !!x.sound && x.audio !== false; x.vol = clamp(Math.round(num(x.vol, 100)), 0, 150); }
+    if (x.type === "web") { x.url = String(x.url || "").trim().slice(0, 2000); x.pw = clamp(Math.round(num(x.pw, 800)), 16, 3840); x.ph = clamp(Math.round(num(x.ph, 600)), 16, 2160); x.css = typeof x.css === "string" ? x.css.slice(0, 4000) : WEB_CSS; }
     if (x.type === "color") { x.color = /^#[0-9a-f]{6}$/i.test(x.color) ? x.color.toLowerCase() : "#1f6feb"; x.crop = [0, 0, 0, 0]; }
     if (x.type === "blur") Object.assign(x, { strength: clamp(Math.round(num(x.strength, 40)), 1, 100), crop: [0, 0, 0, 0], rot: 0, flip: false, opacity: 100 });
     if (x.type === "text") textFit(c, x);
@@ -110,7 +112,7 @@ function sources(c, sc = workScene(c)) {
   return list;
 }
 
-const VF_TYPES = ["screen", "camera", "image", "video"];
+const VF_TYPES = ["screen", "camera", "image", "video", "web"];
 const VF_DEF = { cc: false, bright: 0, contrast: 100, sat: 100, gamma: 100, hue: 0, lut: "", lut_name: "", lut_mix: 100, key: false, key_color: "#00ff00", key_sim: 15, key_blend: 5 };
 function vfOf(v) {
   const o = { ...VF_DEF, ...(v && typeof v === "object" ? v : {}) }, r = (k, lo, hi) => { o[k] = clamp(Math.round(num(o[k], VF_DEF[k])), lo, hi); };
@@ -170,10 +172,43 @@ function textFit(c, x) {
 const escOpt = (s) => String(s).replace(/[\\':]/g, "\\$&");
 const escGraph = (s) => String(s).replace(/[\\'[\],;]/g, "\\$&");
 
-const shown = (c, sc = liveScene(c), tall = false) => sources(c, sc).filter((x) => x.visible && !(tall && x.v && x.v.hide) && (["screen", "blur", "color", "chat", "alert"].includes(x.type) || (x.type === "text" && x.text.trim()) || (x.device && !ON_LINUX) || x.file));
+const shown = (c, sc = liveScene(c), tall = false) => sources(c, sc).filter((x) => x.visible && !(tall && x.v && x.v.hide) && (["screen", "blur", "color", "chat", "alert"].includes(x.type) || (x.type === "text" && x.text.trim()) || (x.type === "web" && webOk(x.url)) || (x.device && !ON_LINUX) || x.file));
+const webOk = (url) => /^https?:\/\/\S+$/i.test(url || "");
+const webKey = (x) => [x.url, x.pw, x.ph, x.css].join("\n");
+const webOpen = new Map();
+let webBusy = null, webSyncedAt = 0;
+async function webSync(c) {
+  if (ON_LINUX) return;
+  const want = [...new Map([...shown(c), ...shown(c, liveScene(c), true)].filter((x) => x.type === "web").map((x) => [x.id, x])).values()];
+  const run1 = async () => {
+    for (const x of want) {
+      const had = webOpen.get(x.id);
+      if (had && had.key === webKey(x)) continue;
+      try { webOpen.set(x.id, { key: webKey(x), hwnd: await c.invoke("web_source_open", { id: x.id, url: x.url, width: x.pw, height: x.ph, css: x.css }) }); }
+      catch (e) { webOpen.set(x.id, { key: webKey(x), hwnd: 0 }); c.flash(`${nameOf(x)}: ${e && e.message ? e.message : e}`, true); }
+    }
+    const keep = want.map((x) => x.id);
+    if ([...webOpen.keys()].some((id) => !keep.includes(id))) {
+      for (const id of [...webOpen.keys()]) if (!keep.includes(id)) webOpen.delete(id);
+      await c.invoke("web_source_close", { keep }).catch(() => {});
+    }
+  };
+  webSyncedAt = Date.now();
+  webBusy = (webBusy || Promise.resolve()).then(run1, run1);
+  return webBusy;
+}
+function webCloseAll(c) {
+  if (!webOpen.size || Date.now() - webSyncedAt < 15000) return;
+  webOpen.clear();
+  c.invoke("web_source_close", { keep: [] }).catch(() => {});
+}
+const webNeedsSync = (c) => {
+  const want = [...shown(c), ...shown(c, liveScene(c), true)].filter((x) => x.type === "web");
+  return want.some((x) => (webOpen.get(x.id) || {}).key !== webKey(x)) || [...webOpen.keys()].some((id) => !want.some((x) => x.id === id));
+};
 const isGif = (x) => /\.gif$/i.test(x.file || "");
 const sigmaOf = (x) => 2 + x.strength * 0.4;
-const untouched = (x) => !vfCount(x) && x.x === 0 && x.y === 0 && x.w === 1 && x.h === 1 && !x.rot && !x.flip && x.opacity === 100 && x.crop.every((v) => !v);
+const untouched = (x) => !vfCount(x) && x.x === 0 && x.y === 0 && x.w === 1 && x.h === 1 && !x.rot && !x.flip && !x.vflip && x.opacity === 100 && x.crop.every((v) => !v);
 const plain = (c) => { const v = shown(c); return c.s.transition !== "fade" && v.length === 1 && v[0].type === "screen" && untouched(v[0]); };
 const fillsCanvas = (x, b) => b.x === 0 && b.y === 0 && b.w === 1 && b.h === 1 && !x.rot && x.opacity === 100 && x.crop.every((v) => !v) && !(x.vf && x.vf.key);
 function shapeOf(c, x) {
@@ -224,6 +259,11 @@ function sceneGraph(c, fps, w, h, T = null) {
       // ffmpeg rebuilds the whole graph, the capture too, when an input's frame size changes unless told not to: the idle alert is 1x1.
       inputs.push("-re", "-stream_loop", "-1", "-framerate", String(ALERT_FPS), "-reinit_filter", "0", "-f", "image2", "-i", `{textpath}/${ALERT_FILE}.png`);
       src = `[${cam++}:v]`;
+    } else if (x.type === "web") {
+      const open = webOpen.get(x.id);
+      if (!open || !open.hwnd) continue;
+      inputs.push("-thread_queue_size", "512", "-f", "lavfi", "-i", `gfxcapture=hwnd=${open.hwnd}:max_framerate=${Math.min(fps, 60)}:capture_cursor=0:width=${x.pw}:height=${x.ph}:resize_mode=scale_aspect,hwdownload,format=bgra`);
+      src = `[${cam++}:v]`;
     } else {
       if (x.type === "camera") inputs.push("-f", "dshow", "-rtbufsize", "256M", "-thread_queue_size", "512", "-i", `video=${x.device}`);
       else if (x.type === "video") inputs.push(...(x.loop ? ["-stream_loop", "-1"] : []), "-re", "-i", x.file);
@@ -241,6 +281,7 @@ function sceneGraph(c, fps, w, h, T = null) {
     let last = `${tag}bg`, n = 0;
     const unit = Math.min(W, H);
     for (const x of list) {
+      if (x.type === "web" && !from.has(x.id)) continue;
       const b = isTall ? tallBox(x, A) : x, out = `${tag}o${n}`;
       if (x.type === "text" || x.type === "chat") {
         const px = Math.max(4, Math.round(unit * x.size)), f = FONTS[x.font], pad = x.bg ? Math.round(px * 0.25) : 0;
@@ -279,7 +320,8 @@ function sceneGraph(c, fps, w, h, T = null) {
       const vf = vfChain(x, `${tag}v${n}`);
       chain.push(...vf);
       if (x.flip) chain.push("hflip");
-      if (x.rot || x.opacity < 100 || x.type === "image" || x.type === "video" || x.type === "alert" || (x.vf && x.vf.key) || vf.length) chain.push("format=rgba");
+      if (x.vflip) chain.push("vflip");
+      if (x.rot || x.opacity < 100 || x.type === "image" || x.type === "video" || x.type === "alert" || x.type === "web" || (x.vf && x.vf.key) || vf.length) chain.push("format=rgba");
       // The scaler ffmpeg puts in front of overlay keeps the first frame's size: the alert's own follows it.
       if (x.type === "alert") chain.push("scale=eval=frame", "format=yuva420p");
       if (x.rot) { const a = f4((x.rot * Math.PI) / 180); chain.push(`rotate=${a}:c=none:ow=rotw(${a}):oh=roth(${a})`); }
@@ -400,7 +442,6 @@ const recFolder = (c) => String(c.glint.settings.record_folder || "").trim() || 
 const REC_DEF = { video: "own", encoder: "auto", codec: "h264", rc: "cqp", cq: 20, kbps: 40000, height: 0, fps: 0, format: "mp4", audio_kbps: 192, tracks: "separate", auto: false };
 const REC_FPS = [0, 30, 60, 120, 144];
 const REC_CQ = [14, 16, 18, 20, 23, 26];
-const REC_KBPS = [10000, 20000, 30000, 40000, 50000, 80000, 120000];
 function recOpts(c) {
   const r = c.s.rec && typeof c.s.rec === "object" ? c.s.rec : (c.s.rec = {});
   for (const [k, v] of Object.entries(REC_DEF)) if (r[k] === undefined || r[k] === null) r[k] = v;
@@ -541,7 +582,7 @@ function pushTexts(c, texts) {
   textSent = key;
   c.proc.update(PROC, { texts }).catch(() => {});
 }
-const ALERT_FPS = 24, ALERT_IN = 0.45, ALERT_OUT = 0.35;
+const ALERT_FPS = 24;
 let alertNow = null;
 let alertLoop = 0, alertBusy = false, alertClear = true, alertSent = { cur: null, drawn: "" };
 const alertSounds = [];
@@ -584,7 +625,8 @@ const backOut = (k) => 1 + 2.7 * (k - 1) ** 3 + 1.7 * (k - 1) ** 2;
 function alertDraw(g, W, H, x, obj, el, pic, unit) {
   g.clearRect(0, 0, W, H);
   if (!obj) return "";
-  const k = obj.anim === "none" ? 1 : Math.max(0, Math.min(1, el / ALERT_IN, (obj.secs - el) / ALERT_OUT));
+  const fadeIn = obj.fade_in ?? 0.5, fadeOut = obj.fade_out ?? 0.5;
+  const k = obj.anim === "none" ? 1 : Math.max(0, Math.min(1, fadeIn > 0 ? el / fadeIn : 1, fadeOut > 0 ? (obj.secs - el) / fadeOut : 1));
   const e = 1 - (1 - k) ** 3;
   const f = FONTS[x.font] || FONTS.segoeb, px = Math.max(8, unit * x.size), lh = px * LINE;
   g.save();
@@ -662,6 +704,7 @@ function alertSound(c, obj) {
 }
 function pushLive(c) {
   if (!run.running || typeof c.proc.update !== "function") return;
+  if (webNeedsSync(c)) { webSync(c).then(() => pushLive(c)); return; }
   const sites = status.running ? X("ready") || [] : [];
   if (status.running && !sites.length) { stopStream(c); return; }
   const spec = specOf(c, sites);
@@ -680,8 +723,31 @@ function stopStream(c) {
   asked.then((st) => { if (was) X("ended", started); take(st); if (!recording()) status = { ...status, running: false, error: "" }; c.render(); }).catch(c.fail);
 }
 
+let clipsPausedByUs = false;
+async function askPauseClips(c, what) {
+  const g = c.glint.status || {};
+  if (clipsPausedByUs || !g.recording) return;
+  let pause = c.s.pause_clips === "pause";
+  if (c.s.pause_clips !== "pause" && c.s.pause_clips !== "keep") {
+    const a = await c.confirm({ title: t("Pause clipping?"), text: what === "stream" ? t("Clipping keeps the last minutes in memory while you stream. Pausing it frees your PC for the stream. It resumes when the stream ends. You can set this for good in Settings, Output.") : t("Clipping keeps the last minutes in memory while you record. Pausing it frees your PC for the recording. It resumes when the recording ends. You can set this for good in Settings, Output."), ok: t("Pause clipping"), cancel: t("Keep clipping") });
+    pause = a === "yes";
+  }
+  if (!pause) return;
+  try { clipsToggled(c, await c.invoke("toggle_recording")); clipsPausedByUs = true; } catch (e) { c.fail(e); }
+}
+function clipsToggled(c, st) {
+  if (st && typeof st === "object" && c.glint.status) Object.assign(c.glint.status, st);
+  c.chrome();
+}
+function resumeClipsIfPaused(c) {
+  if (!clipsPausedByUs || run.running) return;
+  clipsPausedByUs = false;
+  if (!(c.glint.status || {}).recording) c.invoke("toggle_recording").then((st) => clipsToggled(c, st)).catch(c.fail);
+}
 function take(st) {
   run = st && typeof st === "object" ? st : { running: false, started: 0, error: "", log: [] };
+  resumeClipsIfPaused(ctx);
+  if (!run.running) webCloseAll(ctx);
   const idle = !!(run.running && run.live && run.live.idle);
   if (idle) { idleRun = run.started; if (liveSince.run === run.started) liveSince = { run: 0, at: 0 }; }
   let started = run.started;
@@ -717,14 +783,17 @@ async function recStart(c) {
     try { lrecTake(await c.invoke("record_toggle")); } catch (e) { c.fail(e); }
     return;
   }
+  if (!run.running) await askPauseClips(c, "record");
   try {
     if (run.running) {
+      await webSync(c);
       const change = recordSpec(c);
       if (ownPic(c)) { recPic = true; const spec = specOf(c, status.running ? X("ready") || [] : [], true); change.feed = spec.feed; change.source = spec.source; }
       take(await c.proc.update(PROC, change));
     } else {
       if (liveKind(c) === "window" && !+c.s.window_hwnd && !c.s.window_exe) return c.flash(t("Pick the window to show first, under Video"), true);
       await freeCams();
+      await webSync(c);
       recPic = ownPic(c);
       take(await c.proc.live(PROC, { ...specOf(c, [], recPic), ...recordSpec(c) }));
       liveKey = shapeKey(c);
@@ -808,12 +877,24 @@ function videoRows(c, part = "") {
     + (kind === "window" ? c.row(t("Window"), t("A window that stands still sends no new picture. Minimized, it shows black"), `${c.select("window_hwnd", winOpts, true)}<button class="btn sm" data-pact="wins">${t("Refresh")}</button>`) : "")
     + (kind === "monitor" ? c.row(t("Monitor"), t("The screen that is shown"), c.select("monitor", [[-1, t("Capture monitor ({name})", { name: cap.name })], ...(g.monitors || []).map((m) => [m.index, `${m.name} · ${m.width}×${m.height}`])], true)) : "")
     + c.row(t("Resolution"), t("The canvas is {size}", { size: `${w}×${h}` }), c.select("height", [...heights.map((x) => [x, `${x}p`]), [0, t("Native")]], true))
-    + c.row(t("Frame rate"), "", c.select("fps", [[30, "30 fps"], [60, "60 fps"]], true));
-  const out = () => c.row(t("Bitrate"), t("Twitch takes up to about 6000 kbps. Stay under your upload speed"), c.select("bitrate", [2500, 3500, 4500, 6000, 8000, 12000, 20000].map((b) => [b, `${b} kbps`]), true))
+    + frameRateRow(c, obsMode);
+  const out = () => pauseClipsRow(c) + c.row(t("Bitrate"), t("Twitch takes up to about 6000 kbps. Stay under your upload speed"), `${c.number("bitrate", 500, 51000, 100)}<span class="st-unit">kbps</span>`)
     + c.row(t("Encoder"), t("Auto uses your graphics card: {name}", { name: encName[encoderOf({ s: { encoder: "auto" }, glint: g })] }), c.select("encoder", [["auto", t("Auto")], ["nvenc", encName.nvenc], ["amf", encName.amf], ["qsv", encName.qsv], ["x264", t("x264 (CPU, heavy)")]]));
   return part === "base" ? base() : part === "out" ? out() : base() + out();
 }
-function recRows(c) {
+const pauseClipsRow = (c) => c.row(t("Clipping while recording or streaming"), t("Clipping resumes when the recording or stream ends"),
+  c.select("pause_clips", [["ask", t("Ask me")], ["pause", t("Pause it")], ["keep", t("Keep it running")]]));
+function frameRateRow(c, mode) {
+  const streamRow = () => c.row(t("Frame rate"), "", c.select("fps", [[30, "30 fps"], [60, "60 fps"]], true));
+  if (mode === "stream") return streamRow();
+  const r = recOpts(c);
+  if (r.video === "clips") return "";
+  if (r.video === "stream") return streamRow();
+  r.fps = recFps(c);
+  return c.row(t("Frame rate"), r.fps > 60 && ext ? t("Above 60 fps only the recording has it: the stream stays at {fps} fps. The screen is captured at {rate} fps", { fps: streamFps(c), rate: r.fps }) : "",
+    c.select("rec.fps", REC_FPS.filter(Boolean).map((f) => [f, `${f} fps`]), true));
+}
+function recRows(c, withFrameRate = false) {
   const r = recOpts(c);
   const encName = { nvenc: "NVIDIA NVENC", amf: "AMD AMF", qsv: "Intel Quick Sync", x264: t("CPU") };
   const { h } = sizeOf(c);
@@ -832,16 +913,16 @@ function recRows(c) {
       + c.row(t("Rate control"), "", c.select("rec.rc", [["cqp", t("Constant quality (CQP)")], ["cbr", t("Constant bitrate (CBR)")]]))
       + (r.rc === "cqp"
         ? c.row(t("Quality level"), t("Lower is better and larger. 20 is a good start"), c.select("rec.cq", REC_CQ.map((q) => [q, String(q)]), true))
-        : c.row(t("Bitrate"), "", c.select("rec.kbps", REC_KBPS.map((k) => [k, `${k / 1000} Mbps`]), true)))
+        : c.row(t("Bitrate"), "", `${c.number("rec.kbps", 1000, 200000, 500)}<span class="st-unit">kbps</span>`))
       + c.row(t("Resolution"), "", c.select("rec.height", [[0, `${t("Same as canvas")} (${sizeOf(c).w}×${h})`], ...heights.map((x) => [x, `${x}p`])], true))
-      + c.row(t("Frame rate"), r.fps > 60 && ext ? t("Above 60 fps only the recording has it: the stream stays at {fps} fps. The screen is captured at {rate} fps", { fps: streamFps(c), rate: r.fps }) : "",
-        c.select("rec.fps", REC_FPS.map((f) => [f, f ? `${f} fps` : `${t("Same as canvas")} (${streamFps(c)} fps)`]), true));
+      + (withFrameRate ? frameRateRow(c, "record") : "");
   }
   rows += c.row(t("Format"), r.format === "mkv" ? t("MKV. Both formats stay playable if the PC stops in the middle") : t("MP4 plays everywhere. Both formats stay playable if the PC stops in the middle"), c.select("rec.format", [["mp4", "MP4"], ["mkv", "MKV"]]))
     + c.row(t("Audio tracks"), r.tracks === "separate" ? t("The mix first, then each sound source on its own track, as in Glint's clips") : t("Everything mixed into one track"),
       c.select("rec.tracks", [["separate", t("Separate tracks")], ["mixed", t("One mixed track")]]))
     + (r.video === "clips" ? "" : c.row(t("Audio bitrate"), "", c.select("rec.audio_kbps", [128, 160, 192, 256, 320].map((k) => [k, `${k} kbps`]), true)))
-    + (ext && r.video !== "clips" ? c.row(t("Start recording when going live"), "", c.toggle("rec.auto")) : "");
+    + (ext && r.video !== "clips" ? c.row(t("Start recording when going live"), "", c.toggle("rec.auto")) : "")
+    + (r.video !== "clips" ? pauseClipsRow(c) : "");
   return rows;
 }
 function cameraRows(c) {
@@ -916,6 +997,7 @@ const ICON = {
   mute: '<svg viewBox="0 0 24 24"><path d="M4 9.500h3.500L12 5.500v13l-4.500-4H4zM16 9.500l5 5M21 9.500l-5 5"/></svg>',
   vol: '<svg viewBox="0 0 24 24"><path d="M4 9.500h3.500L12 5.500v13l-4.500-4H4zM15.500 9a4 4 0 0 1 0 6M18 6.500a7.500 7.500 0 0 1 0 11"/></svg>',
   screen: '<svg viewBox="0 0 24 24"><rect x="3" y="4.500" width="18" height="12" rx="1.500"/><path d="M8.500 20h7M12 16.500V20"/></svg>',
+  web: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.300 3.500 5.300 3.500 8.500s-1 6.200-3.500 8.500c-2.500-2.300-3.500-5.300-3.500-8.500s1-6.200 3.500-8.500z"/></svg>',
   camera: '<svg viewBox="0 0 24 24"><rect x="3" y="6.500" width="12.500" height="11" rx="2"/><path d="M15.500 10.500 21 7.500v9l-5.500-3"/></svg>',
   eye: '<svg viewBox="0 0 24 24"><path d="M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12z"/><circle cx="12" cy="12" r="2.800"/></svg>',
   eyeOff: '<svg viewBox="0 0 24 24"><path d="M4 4l16 16M9.900 5.800A9 9 0 0 1 12 5.500c6 0 9.500 6.500 9.500 6.500a17 17 0 0 1-2.800 3.600M6.300 7.400A17 17 0 0 0 2.500 12S6 18.500 12 18.500a9 9 0 0 0 3.900-.9"/></svg>',
@@ -933,7 +1015,8 @@ const ICON = {
   mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3.500" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v2.500"/></svg>',
 };
 const pct = (v) => `${+(v * 100).toFixed(3)}%`;
-const nameOf = (x) => x.label || (x.type === "screen" ? { monitor: t("Screen"), game: t("Game"), window: t("Window") }[x.kind || kindOf(ctx)] : x.type === "blur" ? t("Blur") : x.type === "text" ? x.text || t("Text") : x.type === "image" ? x.name || t("Picture") : x.type === "video" ? x.name || t("Video") : x.type === "color" ? t("Colour") : x.type === "chat" ? t("Chat") : x.type === "alert" ? t("Alerts") : x.device || t("Camera"));
+const nameOf = (x) => x.label || (x.type === "screen" ? { monitor: t("Screen"), game: t("Game"), window: t("Window") }[x.kind || kindOf(ctx)] : x.type === "blur" ? t("Blur") : x.type === "text" ? x.text || t("Text") : x.type === "image" ? x.name || t("Picture") : x.type === "video" ? x.name || t("Video") : x.type === "color" ? t("Colour") : x.type === "chat" ? t("Chat") : x.type === "alert" ? t("Alerts") : x.type === "web" ? webName(x) || t("Browser") : x.device || t("Camera"));
+const webName = (x) => { try { return new URL(x.url).hostname.replace(/^www\./, ""); } catch { return ""; } };
 const boxStyle = (x) => `left:${pct(x.x)};top:${pct(x.y)};width:${pct(x.w)};height:${pct(x.h)};transform:rotate(${x.rot}deg);opacity:${x.opacity / 100}`;
 function picStyle(x) {
   const [l, tp, r, b] = x.crop, kw = 1 - l - r, kh = 1 - tp - b;
@@ -1056,8 +1139,13 @@ function previewFps(c) {
   if (clipsMode(c)) return clamp(Math.round(+((c.glint.status || {}).fps) || +c.glint.settings.fps || 60), 1, 240);
   return recOpts(c).video === "stream" ? streamFps(c) : recFps(c);
 }
+function previewWidth(c) {
+  const stage = document.querySelector(".st-stage"), shown = stage ? stage.clientWidth * (window.devicePixelRatio || 1) : 0;
+  const outW = obsMode === "stream" || recOpts(c).video === "stream" ? sizeOf(c).w : recSize(c).w;
+  return clamp(Math.ceil(shown / 320) * 320, 640, Math.max(640, Math.min(outW, 1920)));
+}
 function movStart(c) {
-  const index = monitorOf(c).index, fps = previewFps(c), key = `${index}/${fps}`;
+  const index = monitorOf(c).index, fps = previewFps(c), width = previewWidth(c), key = `${index}/${fps}/${width}`;
   if (mov && mov.key === key) return;
   movStop(c);
   if (typeof T !== "object" || !T || !T.core || typeof T.core.Channel !== "function") return;
@@ -1068,7 +1156,7 @@ function movStart(c) {
     me.next = data instanceof ArrayBuffer ? data : ArrayBuffer.isView(data) ? data : new Uint8Array(data || []);
     if (!me.busy) movShow(me);
   };
-  c.invoke("live_preview_start", { index, fps, width: 640, onFrame: ch })
+  c.invoke("live_preview_start", { index, fps, width, onFrame: ch })
     .then((id) => { if (mov === me) me.id = id; else c.invoke("live_preview_stop", { id }).catch(() => {}); })
     .catch(() => { me.failed = true; });
 }
@@ -1098,7 +1186,7 @@ function feed(c) {
     if (mov && !mov.failed && (mov.got || Date.now() - mov.t0 < 3000)) return;
     if (shotBusy) return;
     shotBusy = true;
-    c.invoke("monitor_preview", { index: monitorOf(c).index, width: 640 }).then((url) => {
+    c.invoke("monitor_preview", { index: monitorOf(c).index, width: previewWidth(c) }).then((url) => {
       if (!url) return;
       shot = url;
       for (const img of document.querySelectorAll(".st-stage img[data-shot]")) img.src = url;
@@ -1146,10 +1234,11 @@ function stageHtml(c, sc = workScene(c), edit = true) {
       : x.type === "image" ? `<img alt="" draggable="false" style="${picStyle(x)}" src="${esc(c.fileSrc(x.file))}">`
       : x.type === "video" ? `<video data-vid muted autoplay playsinline${x.loop ? " loop" : ""} style="${picStyle(x)}" src="${esc(c.fileSrc(x.file))}"></video>`
       : x.type === "color" ? `<i class="st-fill" style="background:${x.color}"></i>`
+      : x.type === "web" ? (webOk(x.url) && on ? `<iframe class="st-webpg" data-pw="${x.pw}" data-ph="${x.ph}" style="width:${x.pw}px;height:${x.ph}px" src="${esc(x.url)}" tabindex="-1" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin"></iframe>` : `<span class="st-msg">${esc(webOk(x.url) ? nameOf(x) : t("Type the page's address in Properties"))}</span>`)
       : `<video data-cam="${esc(x.id)}" muted autoplay playsinline style="${picStyle(x)}"></video><span class="st-msg">${esc(camMsg(x, c))}</span>`;
     const handles = edit && !x.locked ? [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]].map(([hx, hy]) => `<i class="st-h" data-h="${hx},${hy}" style="left:${50 + hx * 50}%;top:${50 + hy * 50}%"></i>`).join("") : "";
     const picked = edit && x.id === sel;
-    return `<div class="st-src st-${({ color: "fillbox", chat: "chatsrc", alert: "alertsrc" })[x.type] || x.type}${picked ? " sel" : ""}${x.locked ? " locked" : ""}" data-src="${esc(x.id)}" style="${boxStyle(x)}"><div class="st-pic${x.flip ? " flip" : ""}"${vfCss(x) ? ` style="${vfCss(x)}"` : ""}>${pic}${!on && !["image", "video", "color", "blur", "text", "chat", "alert"].includes(x.type) ? `<span class="st-msg">${esc(nameOf(x))}</span>` : ""}</div>${handles}</div>`;
+    return `<div class="st-src st-${({ color: "fillbox", chat: "chatsrc", alert: "alertsrc" })[x.type] || x.type}${picked ? " sel" : ""}${x.locked ? " locked" : ""}" data-src="${esc(x.id)}" style="${boxStyle(x)}"><div class="st-pic${x.flip ? " flip" : ""}${x.vflip ? " vflip" : ""}"${vfCss(x) ? ` style="${vfCss(x)}"` : ""}>${pic}${!on && !["image", "video", "color", "blur", "text", "chat", "alert", "web"].includes(x.type) ? `<span class="st-msg">${esc(nameOf(x))}</span>` : ""}</div>${handles}</div>`;
   }).join("");
   return `<div class="st-stage${on ? "" : " off"}${edit ? "" : " view"}${edit && tallEdit() ? " tall" : ""}" data-scene="${esc(sc.id)}" data-role="${edit ? "edit" : "live"}" style="aspect-ratio:${w}/${h};--ar:${f4(w / h)}">${boxes}</div>`;
 }
@@ -1162,7 +1251,7 @@ function listHtml(c, sc = workScene(c)) {
     const i = list.indexOf(x);
     return `<div class="st-item${x.id === sel ? " sel" : ""}${x.visible ? "" : " hid"}">
       <button class="st-ib" data-pact="src-eye" data-id="${esc(x.id)}" title="${esc(x.visible ? t("Hide") : t("Show"))}">${x.visible ? ICON.eye : ICON.eyeOff}</button>
-      <button class="st-name" data-pact="src-sel" data-id="${esc(x.id)}">${ICON[x.type]}<span>${esc(nameOf(x))}</span></button>
+      ${renaming === x.id ? `<input class="field st-rename" data-id="${esc(x.id)}" value="${esc(nameOf(x))}" maxlength="40" spellcheck="false">` : `<button class="st-name" data-pact="src-sel" data-id="${esc(x.id)}" data-src-row="${esc(x.id)}">${ICON[x.type]}<span>${esc(nameOf(x))}</span></button>`}
       <button class="st-ib${x.locked ? " on" : ""}" data-pact="src-lock" data-id="${esc(x.id)}" title="${esc(x.locked ? t("Unlock") : t("Lock"))}">${x.locked ? LOCK : UNLOCK}</button>
       <button class="st-ib" data-pact="src-up" data-id="${esc(x.id)}" title="${esc(t("Bring forward"))}"${i === list.length - 1 ? " disabled" : ""}>${ICON.up}</button>
       <button class="st-ib" data-pact="src-down" data-id="${esc(x.id)}" title="${esc(t("Send back"))}"${i === 0 ? " disabled" : ""}>${ICON.down}</button>
@@ -1172,7 +1261,7 @@ function listHtml(c, sc = workScene(c)) {
 }
 function addHtml(c, sc = workScene(c)) {
   const b = (pact, icon, label) => `<button class="btn sm" data-pact="${pact}">${icon}${label}</button>`;
-  return [sources(c, sc).some((x) => x.type === "screen") ? "" : b("scr-add", ICON.screen, t("Screen")), ON_LINUX ? "" : b("cam-add", ICON.camera, t("Camera")), b("img-add", ICON.image, t("Picture")), b("vid-add", ICON.video, t("Video")), b("txt-add", ICON.text, t("Text")), b("color-add", ICON.color, t("Colour")), b("blur-add", ICON.blur, t("Blur")),
+  return [sources(c, sc).some((x) => x.type === "screen") ? "" : b("scr-add", ICON.screen, t("Screen")), ON_LINUX ? "" : b("cam-add", ICON.camera, t("Camera")), b("img-add", ICON.image, t("Picture")), b("vid-add", ICON.video, t("Video")), b("txt-add", ICON.text, t("Text")), b("color-add", ICON.color, t("Colour")), b("blur-add", ICON.blur, t("Blur")), ON_LINUX ? "" : b("web-add", ICON.web, t("Browser")),
     !ext || sources(c, sc).some((x) => x.type === "chat") ? "" : b("chatbox-add", ICON.chat, t("Chat")), !ext || sources(c, sc).some((x) => x.type === "alert") ? "" : b("alertbox-add", ICON.alert, t("Alerts"))].join("");
 }
 function propsHtml(c, sc = workScene(c), withVf = true) {
@@ -1186,6 +1275,14 @@ function propsHtml(c, sc = workScene(c), withVf = true) {
   const place = row(t("Position"), `${n("x", Math.round(x.x * w), -w * 4, w * 4, "X")}${n("y", Math.round(x.y * h), -h * 4, h * 4, "Y")}`);
   const size = row(t("Size"), `${n("w", Math.round(x.w * w), 8, w * 4, "W")}${n("h", Math.round(x.h * h), 8, h * 4, "H")}`);
   if (x.type === "blur") return `${name}${locked}${place}${size}${row(t("Strength"), n("strength", x.strength, 1, 100, "%"))}`;
+  if (x.type === "web") return `${name}${locked}
+    ${row(t("URL"), `<input class="field st-tx" data-native data-st="url" value="${esc(x.url)}" placeholder="https://streamlabs.com/alert-box/…" spellcheck="false" autocomplete="off">`)}
+    ${row(t("Page size"), `${n("pw", x.pw, 16, 3840, "W")}${n("ph", x.ph, 16, 2160, "H")}`)}
+    ${row(t("Custom CSS"), `<textarea class="field st-css" data-native data-st="css" rows="3" spellcheck="false">${esc(x.css)}</textarea>`)}
+    ${place}${size}
+    ${row(t("Opacity"), n("opacity", x.opacity, 5, 100, "%"))}
+    ${row("", `<button class="btn sm" data-pact="web-reload">${t("Refresh page")}</button><button class="btn sm" data-pact="fit">${t("Fit")}</button><button class="btn sm" data-pact="reset">${t("Reset")}</button>`)}
+    <div class="st-none">${t("Shows a web page, such as a Streamlabs or StreamElements widget. A see-through page background stays see-through on the stream. Use Filters, Colour key, if a page has a solid background.")}</div>`;
   if (x.type === "color") return `${name}${locked}${row(t("Colour"), `<input type="color" class="st-color" data-native data-st="color" value="${x.color}" title="${esc(t("Colour"))}">`)}${place}${size}
     ${row(t("Turn"), n("rot", x.rot, -180, 180, "°"))}${row(t("Opacity"), n("opacity", x.opacity, 5, 100, "%"))}`;
   const media = x.type !== "video" ? "" : row(t("Playback"), `<button class="btn sm${x.loop ? " on" : ""}" data-pact="vid-loop">${t("Loop")}</button>${x.audio === false ? `<span class="st-dim">${t("No sound in this file")}</span>` : `<button class="btn sm${x.sound ? " on" : ""}" data-pact="vid-sound">${t("Sound")}</button>${n("vol", x.vol, 0, 150, "%")}`}`)
@@ -1206,7 +1303,8 @@ function propsHtml(c, sc = workScene(c), withVf = true) {
       ${place}${size}
       ${row(t("Opacity"), n("opacity", x.opacity, 5, 100, "%"))}
       ${row("", `<button class="btn sm${x.shadow ? " on" : ""}" data-pact="txt-shadow">${t("Shadow")}</button><button class="btn sm${x.bg ? " on" : ""}" data-pact="txt-bg">${t("Background")}</button>`)}
-      <div class="st-none">${x.type === "chat" ? t("Shows your Twitch and Kick chat on the stream, newest at the bottom.") : t("Shows follows, subs, gifts, bits and raids for a few seconds. Set which under Interactions in the Stream page's Settings.")}</div>`;
+      ${x.type === "alert" && ext ? row("", `<button class="btn sm" data-pact="x-open" data-id="alerts">${ICON.alert}${t("Alert settings")}</button>`) : ""}
+      <div class="st-none">${x.type === "chat" ? t("Shows your Twitch and Kick chat on the stream, newest at the bottom.") : t("Shows follows, subs, gifts, bits and raids. Alert settings sets which, and how each one looks.")}</div>`;
   }
   const names = [...new Set([...(devices || []), ...(x.device ? [x.device] : [])])];
   const device = x.type !== "camera" ? "" : row(t("Camera"), `<select class="field" data-st="device"><option value="">${esc(devices ? (names.length ? t("Pick a camera") : t("No camera found")) : t("Looking for cameras…"))}</option>${names.map((d) => `<option${d === x.device ? " selected" : ""}>${esc(d)}</option>`).join("")}</select><button class="btn sm" data-pact="devices">${t("Refresh")}</button>`);
@@ -1260,6 +1358,9 @@ function setProp(c, el) {
   if (key === "device") { x.device = el.value; closeCam(x.id); }
   else if (key === "label") x.label = el.value.trim();
   else if (key === "text") x.text = el.value;
+  else if (key === "url") { const u = el.value.trim(); x.url = !u || /^https?:\/\//i.test(u) ? u : `https://${u}`; }
+  else if (key === "css") x.css = el.value;
+  else if (key === "pw" || key === "ph") x[key] = v;
   else if (key === "font" || key === "color" || key === "kind") x[key] = el.value;
   else if (key === "size") x.size = v / Math.min(w, h);
   else if (key === "x") x.x = v / w; else if (key === "y") x.y = v / h;
@@ -1327,6 +1428,7 @@ function pointerDown(e, c, stage) {
     if (pic) pic.style.cssText = picStyle(x);
     const txt = box.querySelector(".st-tval");
     if (txt) txt.style.cssText = textStyle(c, x, dims);
+    webFit(box);
   };
   const up = () => {
     window.removeEventListener("pointermove", move);
@@ -1339,7 +1441,15 @@ function pointerDown(e, c, stage) {
   window.addEventListener("pointerup", up);
   window.addEventListener("pointercancel", up);
 }
+function webFit(root) {
+  for (const f of root.querySelectorAll("iframe.st-webpg")) {
+    const box = f.parentNode, k = box.clientWidth / +f.dataset.pw;
+    f.style.transform = `scale(${k}, ${box.clientHeight / +f.dataset.ph})`;
+  }
+}
 function after(c, root) {
+  srcMenuAfter(c, root);
+  webFit(root);
   root.addEventListener("change", (e) => {
     const el = e.target;
     if (el.closest("[data-st]") && el.closest(".st-studio, .st-obs")) { e.stopPropagation(); return setProp(c, el.closest("[data-st]")); }
@@ -1416,6 +1526,7 @@ function sceneAct(name, el, c) {
     const box = type === "chat" ? { id: rid("chat"), type, x: 0.7, y: 0.2, w: 0.28, h: 0.55, size: 0.028, font: "segoe", color: "#ffffff", bg: true, shadow: true, opacity: 100, visible: true }
       : { id: rid("alert"), type, x: 0.25, y: 0.06, w: 0.5, h: 0.14, size: 0.05, font: "segoeb", color: "#ffffff", bg: true, shadow: true, opacity: 100, visible: true };
     list.push(box); sel = box.id;
+    if (type === "alert" && obsPage && !studio && X("modal", "alerts")) { paneBack = ""; rpPane = "x:alerts"; }
     return done();
   }
   if (name === "vid-add") { c.invoke("pick_media_file").then((path) => { if (path) addImages(c, [path], null, sc); }).catch(c.fail); return true; }
@@ -1431,11 +1542,23 @@ function sceneAct(name, el, c) {
     list.push(txt); sel = txt.id;
     return done();
   }
+  if (name === "web-add") {
+    const box = { id: rid("web"), type: "web", url: "", pw: 800, ph: 600, css: WEB_CSS, x: 0.6, y: 0.05, w: 0.35, h: 0.35 * (600 / 800) * (canvasOf(c).w / canvasOf(c).h), crop: [0, 0, 0, 0], rot: 0, flip: false, opacity: 100, visible: true };
+    list.push(box); sel = box.id;
+    if (obsPage && !studio) { paneBack = ""; rpPane = "props"; }
+    return done();
+  }
+  if (name === "web-reload" && x && x.type === "web") {
+    if (webOpen.has(x.id)) c.invoke("web_source_reload", { id: x.id }).catch(c.fail);
+    for (const f of document.querySelectorAll(`.st-src[data-src="${CSS.escape(x.id)}"] iframe.st-webpg`)) f.src = x.url;
+    return true;
+  }
   if (name === "blur-add") {
     const box = { id: rid("blur"), type: "blur", strength: 40, x: 0.35, y: 0.4, w: 0.3, h: 0.2, crop: [0, 0, 0, 0], rot: 0, flip: false, opacity: 100, visible: true };
     list.push(box); sel = box.id;
     return done();
   }
+  if (name === "src-paste" && clipboard.source && clipboard.source.type !== "screen") { const copy = { ...JSON.parse(JSON.stringify(clipboard.source)), id: rid("src") }; list.push(copy); sel = copy.id; menuClose(); return done(); }
   if (!x) return false;
   const i = list.indexOf(x);
   if (name === "src-sel") { sel = sel === x.id ? "" : x.id; c.render(); return true; }
@@ -1452,6 +1575,12 @@ function sceneAct(name, el, c) {
     return done();
   }
   if (name === "flip") { x.flip = !x.flip; return done(); }
+  if (name.startsWith("tf-")) { transform(c, x, name.slice(3)); menuClose(); return done(); }
+  if (name === "src-rename") { renaming = x.id; menuClose(); c.render(); return true; }
+  if (name === "src-copy") { clipboard = { source: JSON.parse(JSON.stringify(x)) }; menuClose(); return true; }
+  if (name === "src-dup" && x.type !== "screen") { const copy = { ...JSON.parse(JSON.stringify(x)), id: rid("src"), x: x.x + 0.02, y: x.y + 0.02 }; list.splice(i + 1, 0, copy); sel = copy.id; menuClose(); return done(); }
+  if (name === "fx-copy") { clipboard = { ...clipboard, vf: x.vf ? JSON.parse(JSON.stringify(x.vf)) : null }; menuClose(); return true; }
+  if (name === "fx-paste" && clipboard.vf && x.vf) { x.vf = JSON.parse(JSON.stringify(clipboard.vf)); menuClose(); return done(); }
   if ((name === "vf-cc" || name === "vf-key") && x && x.vf) { const k = name.slice(3); x.vf[k] = !x.vf[k]; return done(); }
   if (name === "vf-lut-drop" && x && x.vf) { const f = x.vf.lut; x.vf.lut = ""; x.vf.lut_name = ""; sources(c, sc); dropUnused(c, f); return done(); }
   if (name === "vf-lut-pick" && x && x.vf) {
@@ -1563,7 +1692,7 @@ function mixerHtml(c) {
   };
   const si = scenesOf(c).indexOf(liveScene(c));
   const videos = sources(c, liveScene(c)).map((x, j) => [x, j]).filter(([x]) => x.type === "video" && x.visible && x.audio !== false);
-  return `<div class="st-strip st-master"><div class="st-strip-top"><span>${t("Output")}</span><b>${run.running ? "" : esc(t("Meters show while live or recording"))}</b></div>${meterHtml("master")}</div>`
+  return `<div class="st-strip st-master"><div class="st-strip-top"><span>${t("Output")}</span><b></b></div>${meterHtml("master")}</div>`
     + strip("desktop", t("Desktop audio"), t("Everything this PC plays"), false)
     + strip("mic", t("Microphone"), "", false)
     + strip("game", game || t("Game audio"), split ? "" : t("Part of desktop audio"), !split)
@@ -1591,17 +1720,28 @@ function fxPanelHtml(c, key, label = partLabel(c, key)) {
     ${c.row(t("Sync offset"), t("Delays the sound to match the picture"), rng("delay_ms", 0, 2000, 10, "ms"))}
   </div>`;
 }
-const meterHtml = (key) => `<div class="st-meter" data-meter="${esc(key)}"><b></b></div>`;
+const meterHtml = (key) => `<div class="st-meter" data-meter="${esc(key)}"><b></b><i></i></div>`;
 let meterTimer = 0;
 function meters(c) {
-  const want = (studio || obsPage || pops.size > 0) && run.running && typeof c.proc.status === "function";
+  const want = studio || obsPage || pops.size > 0;
   if (!want) { clearInterval(meterTimer); meterTimer = 0; return; }
   if (meterTimer) return;
+  let busy = false;
   meterTimer = setInterval(() => {
-    if (!(studio || obsPage || pops.size) || !run.running || !qsAll(".st-studio, .st-obs").length) { clearInterval(meterTimer); meterTimer = 0; return paintMeters(c, {}); }
-    if (document.hidden && !pops.size) return;
-    levelsOf(c).then((lv) => paintMeters(c, lv)).catch(() => {});
-  }, 120);
+    if (!(studio || obsPage || pops.size) || !qsAll(".st-studio, .st-obs").length) { clearInterval(meterTimer); meterTimer = 0; return paintMeters(c, {}); }
+    if ((document.hidden && !pops.size) || busy) return;
+    busy = true;
+    (run.running && typeof c.proc.status === "function" ? levelsOf(c) : idleLevels(c)).then((lv) => paintMeters(c, lv)).catch(() => {}).finally(() => { busy = false; });
+  }, 60);
+}
+const linear = (db) => (Number.isFinite(db) && db > -100 ? 10 ** (db / 20) : 0);
+const louder = (x) => (x ? linear(Math.max(+x.left, +x.right)) : 0);
+function idleLevels(c) {
+  return c.invoke("audio_levels").then((lv) => {
+    if (!lv) return {};
+    const apps = lv.apps || {}, desktop = louder(lv.desktop), mic = louder(lv.mic);
+    return { desktop, mic, game: louder(lv.game), discord: louder(apps.discord), master: Math.max(desktop, mic) };
+  });
 }
 let leanLevels = true;
 const meterShown = new WeakMap();
@@ -1614,17 +1754,21 @@ function levelsOf(c) {
     return full();
   }, () => { leanLevels = false; return full(); });
 }
+const METER_FALL_DB = 1.5, METER_HOLD_MS = 1000;
 function paintMeters(c, lv) {
   const peak = (keys) => Math.max(0, ...keys.map((k) => +lv[k] || 0));
   for (const el of qsAll(".st-meter[data-meter]")) {
     const k = el.dataset.meter;
-    const v = k === "discord" ? peak(DISCORD.map((x) => x.toLowerCase())) : k.startsWith("app:") ? peak([k.slice(4)]) : peak([k]);
-    const db = v > 0 ? 20 * Math.log10(v) : -99;
-    const off = `${100 - Math.round(Math.max(0, Math.min(100, ((db + 60) / 60) * 100)))}%`, clip = db > -1;
-    const was = meterShown.get(el);
-    if (was && was.off === off && was.clip === clip) continue;
-    meterShown.set(el, { off, clip });
-    el.firstElementChild.style.setProperty("--off", off);
+    const v = k === "discord" ? Math.max(+lv.discord || 0, peak(DISCORD.map((x) => x.toLowerCase()))) : k.startsWith("app:") ? peak([k.slice(4)]) : peak([k]);
+    const was = meterShown.get(el), now = performance.now();
+    const db = Math.max(v > 0 ? 20 * Math.log10(v) : -99, was ? was.db - METER_FALL_DB : -99);
+    const hold = !was || db >= was.hold || now - was.holdAt > METER_HOLD_MS ? { hold: db, holdAt: now } : { hold: was.hold, holdAt: was.holdAt };
+    const pct = (x) => `${(100 - Math.max(0, Math.min(100, ((x + 60) / 60) * 100))).toFixed(1)}%`;
+    const off = pct(db), holdOff = pct(hold.hold), clip = db > -1;
+    meterShown.set(el, { db, off, clip, holdOff, ...hold });
+    if (was && was.off === off && was.clip === clip && was.holdOff === holdOff) continue;
+    el.style.setProperty("--off", off);
+    el.style.setProperty("--hold", holdOff);
     el.classList.toggle("clip", clip);
   }
 }
@@ -1668,7 +1812,10 @@ function renameDone(c, el) {
   const sc = scenesOf(c).find((x) => x.id === el.dataset.id);
   if (renaming !== el.dataset.id) return;
   renaming = "";
-  if (sc && el.value.trim()) sc.name = el.value.trim().slice(0, 40);
+  const name = el.value.trim().slice(0, 40);
+  if (sc && name) sc.name = name;
+  const src = !sc && sources(c, workScene(c)).find((x) => x.id === el.dataset.id);
+  if (src) src.label = name;
   c.save(); c.render();
 }
 function studioAfter(c, root) {
@@ -1676,6 +1823,84 @@ function studioAfter(c, root) {
   for (const row of root.querySelectorAll("[data-scene-row]")) row.addEventListener("dblclick", () => switchLive(c, row.dataset.sceneRow));
   X("studioAfter", root);
   meters(c);
+}
+let clipboard = {};
+function naturalAspect(c, x) {
+  const el = document.querySelector(`.st-stage[data-role="edit"] .st-src[data-src="${CSS.escape(x.id)}"] :is(img, video)`);
+  const w = el && (el.naturalWidth || el.videoWidth), h = el && (el.naturalHeight || el.videoHeight);
+  if (w && h && x.type !== "screen") return w / h;
+  const m = monitorOf(c);
+  return x.type === "screen" && m.width && m.height ? m.width / m.height : null;
+}
+function transform(c, x, how) {
+  const { w: W, h: H } = canvasOf(c), A = W / H;
+  const turn = (d) => { x.rot = ((((x.rot || 0) + d + 180) % 360) + 360) % 360 - 180; };
+  if (how === "reset") Object.assign(x, { x: 0, y: 0, w: 1, h: 1, rot: 0, flip: false, vflip: false, crop: [0, 0, 0, 0] });
+  else if (how === "stretch") Object.assign(x, { x: 0, y: 0, w: 1, h: 1 });
+  else if (how === "fit") {
+    const a = naturalAspect(c, x) || (x.w * A) / x.h;
+    const [w, h] = a > A ? [1, A / a] : [a / A, 1];
+    Object.assign(x, { w, h, x: (1 - w) / 2, y: (1 - h) / 2 });
+  } else if (how === "center") Object.assign(x, { x: (1 - x.w) / 2, y: (1 - x.h) / 2 });
+  else if (how === "center-h") x.x = (1 - x.w) / 2;
+  else if (how === "center-v") x.y = (1 - x.h) / 2;
+  else if (how === "flip-h") x.flip = !x.flip;
+  else if (how === "flip-v") x.vflip = !x.vflip;
+  else if (how === "rot-cw") turn(90);
+  else if (how === "rot-ccw") turn(-90);
+  else if (how === "rot-180") turn(180);
+}
+function menuClose() { for (const m of document.querySelectorAll(".st-srcmenu")) m.remove(); }
+function srcMenuHtml(c, x) {
+  const it = (act, label, { off = false, on = false, danger = false } = {}) => `<button data-pact="${act}" data-id="${esc(x.id)}" class="${on ? "on" : ""}${danger ? " danger" : ""}"${off ? " disabled" : ""}><svg></svg><span>${esc(label)}</span></button>`;
+  const sub = (label, inner) => `<div class="has-sub"><button tabindex="-1"><svg></svg><span>${esc(label)}</span><b class="chev">›</b></button><div class="submenu">${inner}</div></div>`;
+  const screen = x.type === "screen", fixed = x.type === "blur" || x.type === "text" || x.type === "chat" || x.type === "alert";
+  return it("src-paste", t("Paste"), { off: !clipboard.source || clipboard.source.type === "screen" })
+    + it("src-copy", t("Copy"), { off: screen })
+    + it("src-dup", t("Duplicate"), { off: screen })
+    + "<hr>"
+    + sub(t("Transform"), it("rp-props", t("Edit Transform")) + it("tf-reset", t("Reset Transform"))
+      + "<hr>" + it("tf-stretch", t("Stretch to Screen")) + it("tf-fit", t("Fit to Screen"))
+      + "<hr>" + it("tf-center", t("Center on Screen")) + it("tf-center-h", t("Center Horizontal")) + it("tf-center-v", t("Center Vertical"))
+      + (fixed ? "" : "<hr>" + it("tf-flip-v", t("Flip Vertical"), { on: x.vflip }) + it("tf-flip-h", t("Flip Horizontal"), { on: x.flip })
+        + "<hr>" + it("tf-rot-cw", t("Rotate 90 Degrees CW")) + it("tf-rot-ccw", t("Rotate 90 Degrees CCW")) + it("tf-rot-180", t("Rotate 180 Degrees"))))
+    + sub(t("Order"), it("src-up", t("Move Up")) + it("src-down", t("Move Down")))
+    + "<hr>"
+    + it("src-eye", x.visible ? t("Hide") : t("Show"))
+    + it("src-lock", x.locked ? t("Unlock") : t("Lock"))
+    + it("src-rename", t("Rename"))
+    + it("src-del", t("Remove"), { danger: true })
+    + "<hr>"
+    + (x.vf ? sub(t("Filters"), it("rp-filters", t("Edit Filters")) + it("fx-copy", t("Copy Filters")) + it("fx-paste", t("Paste Filters"), { off: !clipboard.vf })) : "")
+    + it("rp-props", t("Properties"));
+}
+function openSrcMenu(c, id, at, host) {
+  menuClose();
+  const x = editList(c, workScene(c)).find((v) => v.id === id);
+  if (!x) return;
+  if (sel !== id) { sel = id; c.render(); host = document.querySelector(".plug-page") || host; }
+  const m = document.createElement("div");
+  m.className = "menu ctx st-srcmenu";
+  m.innerHTML = srcMenuHtml(c, x);
+  host.append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = `${clamp(at.x, 8, window.innerWidth - r.width - 8)}px`;
+  m.style.top = `${clamp(at.y, 8, window.innerHeight - r.height - 8)}px`;
+  m.classList.toggle("flip", at.x + r.width + 240 > window.innerWidth);
+  m.classList.toggle("up", at.y > window.innerHeight * 0.55);
+  const off = (e) => { if (!m.contains(e.target)) { menuClose(); window.removeEventListener("pointerdown", off, true); } };
+  const esc_ = (e) => { if (e.key === "Escape") { menuClose(); window.removeEventListener("keydown", esc_, true); } };
+  window.addEventListener("pointerdown", off, true);
+  window.addEventListener("keydown", esc_, true);
+}
+function srcMenuAfter(c, root) {
+  root.addEventListener("contextmenu", (e) => {
+    const box = e.target.closest('.st-stage[data-role="edit"] .st-src'), row = e.target.closest("[data-src-row]");
+    const id = box ? box.dataset.src : row ? row.dataset.srcRow : "";
+    if (!id) return;
+    e.preventDefault();
+    openSrcMenu(c, id, { x: e.clientX, y: e.clientY }, root.closest(".plug-page") || root);
+  });
 }
 function renameAfter(c, root) {
   const rn = root.querySelector(".st-rename");
@@ -1750,7 +1975,7 @@ function studioAct(name, el, c) {
 
 const REC_ICON = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><circle cx="12" cy="12" r="3.600" style="fill:currentColor;stroke:none"/></svg>';
 let rpTimer = 0;
-let rpPane = "";
+let rpPane = "", paneBack = "";
 let modalCtx = null, escBound = false;
 const setTab = { stream: "stream", record: "output" };
 function setTabs(c, mode) {
@@ -1779,13 +2004,23 @@ function setPaneHtml(c, mode, tab) {
 }
 let dlgAt = { x: 0, y: 0 };
 const modalHtml = (cls, title, body, foot = "") => `<div class="st-modal"><div class="st-dlg ${cls}" role="dialog" aria-label="${esc(title)}" style="translate:${dlgAt.x}px ${dlgAt.y}px"><div class="st-obs-win-h st-dlg-drag"><b>${esc(title)}</b><button class="st-ib" data-pact="rp-close" title="${esc(t("Close"))}">${ICON.close}</button></div>${body}${foot}</div></div>`;
+function extWinHtml(id) {
+  const win = X("modal", id);
+  return win ? modalHtml(`st-x-dlg ${win.cls || ""}`, win.title, win.body, `<div class="st-dlg-f"><button class="btn" data-pact="rp-close">${t(paneBack ? "Back" : "Close")}</button></div>`) : "";
+}
+function openExtWin(c, id, back) {
+  if (!X("modal", id)) return;
+  paneBack = back && rpPane && !rpPane.startsWith("x:") ? rpPane : "";
+  rpPane = `x:${id}`; fxOpen = "";
+  c.render();
+}
 function settingsHtml(c, mode) {
   const tabs = setTabs(c, mode);
   if (!tabs.some(([id]) => id === setTab[mode])) setTab[mode] = tabs[0][0];
   const tab = setTab[mode];
   return modalHtml("st-set-dlg", t("Settings"),
-    `<div class="st-set-body"><nav class="st-set-nav">${tabs.map(([id, label]) => `<button class="st-set-tab${id === tab ? " on" : ""}" data-pact="rp-tab" data-tab="${id}">${esc(label)}</button>`).join("")}</nav>
-      <div class="st-set-pane" data-tab="${tab}">${setPaneHtml(c, mode, tab)}</div></div>`,
+    `<div class="st-set-body"><nav class="st-set-nav">${tabs.map(([id, label]) => `<button class="st-set-tab${id === tab ? " on" : ""}" data-pact="rp-tab" data-pane="${id}">${esc(label)}</button>`).join("")}</nav>
+      <div class="st-set-pane" data-pane="${tab}">${setPaneHtml(c, mode, tab)}</div></div>`,
     `<div class="st-dlg-f"><button class="btn" data-pact="rp-close">${t("Close")}</button></div>`);
 }
 function addWinHtml(c, sc) {
@@ -1944,7 +2179,7 @@ function popSetup(c, p) {
       if (type !== "input") setTimeout(() => popDraw(c), 0);
     });
   }
-  d.addEventListener("keydown", (e) => { if (e.key === "Escape" && (docksMenu || rpPane)) { docksMenu = false; rpPane = ""; c.render(); popDraw(c); } });
+  d.addEventListener("keydown", (e) => { if (e.key === "Escape" && (docksMenu || rpPane)) { docksMenu = false; rpPane = ""; paneBack = ""; c.render(); popDraw(c); } });
   p.win.addEventListener("beforeunload", () => {
     const L = dockLay(c, p.mode);
     try { L.at[p.id] = { x: p.win.screenX, y: p.win.screenY, w: p.win.innerWidth, h: p.win.innerHeight }; c.save(); } catch {}
@@ -2017,11 +2252,11 @@ function dockMove(c, mode, id, area, near = "", after = false) {
   L.order = put(dockOrder(c, mode, defs).map((v) => v.id));
 }
 let layDrag = "";
-const LAY_TPL = {
+const layTemplates = (mode) => ({
   row: { name: "Docks below", desc: "Everything in one row under the preview, as in OBS" },
-  side: { name: "Chat on the right", desc: "A column on the right for the chat and the feed" },
+  side: mode === "stream" ? { name: "Chat on the right", desc: "A column on the right for the chat and the feed" } : { name: "Controls on the right", desc: "A column on the right for the controls and stats" },
   col: { name: "Docks on the right", desc: "The largest preview, every dock in one column" },
-};
+});
 function layTemplate(c, mode, id) {
   const L = dockLay(c, mode), defs = dockDefs(c, mode);
   const on = defs.filter((d) => dockOn(L, d)).map((d) => d.id);
@@ -2042,10 +2277,10 @@ function layoutWinHtml(c, mode) {
   const rowDocks = dockOrder(c, mode, defs).filter((d) => dockOn(L, d) && !L.side.includes(d.id));
   const off = defs.filter((d) => !dockOn(L, d));
   const desc = { scenes: t("Pick the scene that goes out"), sources: t("What the scene is made of"), mixer: t("Volume and meters for each sound"), transitions: t("Cut or fade between scenes"), controls: t("Start, stop, markers and settings"),
-    chat: t("Read and write in every chat at once"), feed: t("The newest follows, subs, gifts, bits and raids"), session: t("Live time, viewers and this stream's follows and subs"), stats: t("Frame rate, dropped frames, bitrate, CPU and memory"), notes: t("Your own notes for the stream") };
+    chat: t("Read and write in every chat at once"), feed: t("The newest follows, subs, gifts, bits and raids"), session: t("Live time, viewers and this stream's follows and subs"), stats: t("Frame rate, dropped frames, bitrate, CPU and memory"), notes: mode === "stream" ? t("Your own notes for the stream") : t("Your own notes for the recording") };
   const now = layNow(c, mode);
   const slot = (d, area) => `<div class="st-lay-chip" draggable="true" data-lay="${esc(d.id)}" data-area="${area}" title="${esc(desc[d.id] || d.title)}">${LAY_GRIP}<span class="st-lay-name">${esc(d.title)}</span><span class="st-lay-acts"><button class="st-ib" data-pact="lay-swap" data-dock="${esc(d.id)}" title="${esc(area === "side" ? t("Move to the row below") : t("Move to the column on the right"))}">${area === "side" ? LAY_DOWNLEFT : LAY_UPRIGHT}</button><button class="st-ib" data-pact="lay-off" data-dock="${esc(d.id)}" title="${esc(t("Remove"))}">${ICON.close}</button></span></div>`;
-  const tpl = Object.entries(LAY_TPL).map(([id, x]) => `<button class="st-lay-tpl${now === id ? " on" : ""}" data-pact="lay-tpl" data-tpl="${id}" title="${esc(t(x.desc))}"><span class="st-lay-pic st-lay-pic-${id}"><i></i><b></b><em></em></span><span>${esc(t(x.name))}</span></button>`).join("");
+  const tpl = Object.entries(layTemplates(mode)).map(([id, x]) => `<button class="st-lay-tpl${now === id ? " on" : ""}" data-pact="lay-tpl" data-tpl="${id}" title="${esc(t(x.desc))}"><span class="st-lay-pic st-lay-pic-${id}"><i></i><b></b><em></em></span><span>${esc(t(x.name))}</span></button>`).join("");
   const body = `<div class="st-lay">
     <section class="st-lay-sec"><h4>${t("Start from")}</h4><div class="st-lay-tpls">${tpl}</div></section>
     <section class="st-lay-sec"><h4>${t("Your page")}<span>${t("Drag a dock to move it, or onto the other area")}</span></h4>
@@ -2249,7 +2484,7 @@ function obsHtml(c, mode) {
     : null;
   const win = !pane ? "" : pane[0] === "fx" ? `<div class="st-obs-win st-obs-fxwin">${pane[1]}</div>`
     : `<div class="st-obs-win"><div class="st-obs-win-h"><b>${esc(pane[0])}</b><button class="st-ib" data-pact="rp-close" title="${esc(t("Close"))}">${ICON.close}</button></div><div class="st-obs-win-b st-props">${pane[1]}</div></div>`;
-  const modal = rpPane === "settings" ? settingsHtml(c, mode) : rpPane === "add" ? addWinHtml(c, sc) : rpPane === "audio" ? audioWinHtml(c) : rpPane === "layout" ? layoutWinHtml(c, mode) : "";
+  const modal = rpPane === "settings" ? settingsHtml(c, mode) : rpPane === "add" ? addWinHtml(c, sc) : rpPane === "audio" ? audioWinHtml(c) : rpPane === "layout" ? layoutWinHtml(c, mode) : rpPane.startsWith("x:") ? extWinHtml(rpPane.slice(2)) : "";
   const L = dockLay(c, mode), side = dockColHtml(c, mode), rowHtml = dockRowHtml(c, mode);
   return `<div class="st-obs${side ? " st-obs-side" : ""}${rowHtml ? "" : " st-obs-norow"}" data-mode="${mode}" style="--dock-h:${rowHtml ? L.h : 0}px;--side-w:${L.sw}px">
     <div class="st-obs-preview" title="${esc(t("Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop. Drop a picture or video here to add it."))}">${stageHtml(c, sc, true)}${camNoteHtml(c, sc)}${win}</div>
@@ -2271,7 +2506,7 @@ function afterRec(c, root, mode = obsMode) {
   layBind(c, root);
   if (root.querySelector("canvas.st-alertcv")) alertTick(c);
   const modal = root.querySelector(".st-modal");
-  if (modal) modal.addEventListener("pointerdown", (e) => { if (e.target === modal) { rpPane = ""; c.render(); } });
+  if (modal) modal.addEventListener("pointerdown", (e) => { if (e.target === modal) { rpPane = ""; paneBack = ""; c.render(); } });
   const dlg = modal && modal.querySelector(".st-dlg"), bar = dlg && dlg.querySelector(".st-dlg-drag");
   if (bar) bar.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || e.target.closest("button")) return;
@@ -2291,7 +2526,7 @@ function afterRec(c, root, mode = obsMode) {
     escBound = true;
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || !document.querySelector(".st-modal") || !modalCtx) return;
-      e.stopPropagation(); e.preventDefault(); rpPane = ""; modalCtx.render();
+      e.stopPropagation(); e.preventDefault(); rpPane = ""; paneBack = ""; modalCtx.render();
     }, true);
   }
   clearInterval(rpTimer); rpTimer = 0;
@@ -2345,11 +2580,12 @@ function moveIn(c) {
 function act(name, el, c) {
   if (dockAct(name, el, c)) return true;
   if (name.startsWith("rp-")) {
-    if (name === "rp-close") { rpPane = ""; fxOpen = ""; }
-    else if (name === "rp-tab") setTab[obsMode] = el.dataset.tab;
+    if (name === "rp-close") { rpPane = paneBack; paneBack = ""; fxOpen = ""; }
+    else if (name === "rp-tab") setTab[obsMode] = el.dataset.pane;
     else { const k = name.slice(3); rpPane = rpPane === k ? "" : k; fxOpen = ""; }
     c.render(); return true;
   }
+  if (name === "x-open") { openExtWin(c, el.dataset.id, !!el.dataset.back); return true; }
   if (obsPage && rpPane === "add" && name !== "sc-add" && /-add$/.test(name)) rpPane = "";
   if (name === "layout-tall" && rpPane === "settings") rpPane = "";
   if (obsPage && !studio && name === "sc-edit") { switchLive(c, el.dataset.id); return true; }
@@ -2376,7 +2612,9 @@ function act(name, el, c) {
 
 async function startStream(c, sites) {
   if (liveKind(c) === "window" && !+c.s.window_hwnd && !c.s.window_exe) throw new Error(t("Pick the window to show first, under Video"));
+  if (!run.running) await askPauseClips(c, "stream");
   if (!run.running) await freeCams();
+  await webSync(c);
   let spec = specOf(c, sites);
   const r = recOpts(c), autoRec = r.auto && !run.running && !clipsMode(c) && !recording();
   if (autoRec) { recPic = ownPic(c); spec = { ...specOf(c, sites, recPic), ...recordSpec(c) }; recWas = "starting"; }
@@ -2717,6 +2955,102 @@ const LANG = {
     "Switch to scene 7": "장면 7(으)로 전환",
     "Switch to scene 8": "장면 8(으)로 전환",
     "Switch to scene 9": "장면 9(으)로 전환",
+    "Pause clipping?": "클리핑을 일시 정지할까요?",
+    "Clipping keeps the last minutes in memory while you stream. Pausing it frees your PC for the stream. It resumes when the stream ends. You can set this for good in Settings, Output.": "클리핑은 방송하는 동안에도 최근 몇 분을 메모리에 담아 둬요. 일시 정지하면 PC가 방송에 집중할 수 있어요. 방송이 끝나면 다시 시작돼요. 설정의 출력에서 항상 이렇게 하도록 정할 수 있어요.",
+    "Clipping keeps the last minutes in memory while you record. Pausing it frees your PC for the recording. It resumes when the recording ends. You can set this for good in Settings, Output.": "클리핑은 녹화하는 동안에도 최근 몇 분을 메모리에 담아 둬요. 일시 정지하면 PC가 녹화에 집중할 수 있어요. 녹화가 끝나면 다시 시작돼요. 설정의 출력에서 항상 이렇게 하도록 정할 수 있어요.",
+    "Pause clipping": "클리핑 일시 정지",
+    "Keep clipping": "클리핑 계속하기",
+    "Clipping while recording or streaming": "녹화나 방송 중 클리핑",
+    "Clipping resumes when the recording or stream ends": "녹화나 방송이 끝나면 클리핑이 다시 시작돼요",
+    "Pause it": "일시 정지",
+    "Keep it running": "계속하기",
+    "Audio output capture": "오디오 출력 캡처",
+    "Audio input capture": "오디오 입력 캡처",
+    "What plays on this output": "이 출력 장치에서 나는 소리",
+    "Another microphone, a virtual mic or cable, a capture card's sound or an audio interface": "다른 마이크, 가상 마이크나 케이블, 캡처 카드의 소리, 오디오 인터페이스",
+    "Add an output": "출력 추가",
+    "Twitch, YouTube, Kick and the recording": "Twitch, YouTube, Kick과 녹화",
+    "Widescreen": "가로 화면",
+    "TikTok": "TikTok",
+    "Vertical": "세로",
+    "Horizontal": "가로",
+    "Alerts": "알림",
+    "Browser": "브라우저",
+    "Hello!": "안녕하세요!",
+    "Nice play": "나이스 플레이",
+    "Alerts show here": "알림이 여기에 표시돼요",
+    "Type the page's address in Properties": "속성에서 페이지 주소를 입력하세요",
+    "URL": "URL",
+    "Page size": "페이지 크기",
+    "Custom CSS": "사용자 지정 CSS",
+    "Refresh page": "페이지 새로 고침",
+    "Shows a web page, such as a Streamlabs or StreamElements widget. A see-through page background stays see-through on the stream. Use Filters, Colour key, if a page has a solid background.": "Streamlabs나 StreamElements 위젯 같은 웹 페이지를 보여 줘요. 페이지 배경이 투명하면 방송에서도 투명해요. 배경에 색이 있으면 필터의 색상 키를 사용하세요.",
+    "Text size": "글자 크기",
+    "Alert settings": "알림 설정",
+    "Shows your Twitch and Kick chat on the stream, newest at the bottom.": "Twitch와 Kick 채팅을 방송에 보여 줘요. 최신 채팅이 맨 아래에 나와요.",
+    "Shows follows, subs, gifts, bits and raids. Alert settings sets which, and how each one looks.": "팔로우, 구독, 구독 선물, 비트, 레이드를 보여 줘요. 무엇을 어떤 모양으로 보여 줄지는 알림 설정에서 정해요.",
+    "Edit Transform": "변형 편집",
+    "Reset Transform": "변형 초기화",
+    "Stretch to Screen": "화면에 맞게 늘리기",
+    "Fit to Screen": "화면에 맞추기",
+    "Center on Screen": "화면 가운데로",
+    "Center Horizontal": "가로 가운데로",
+    "Center Vertical": "세로 가운데로",
+    "Flip Vertical": "상하 반전",
+    "Flip Horizontal": "좌우 반전",
+    "Rotate 90 Degrees CW": "시계 방향으로 90도 회전",
+    "Rotate 90 Degrees CCW": "시계 반대 방향으로 90도 회전",
+    "Rotate 180 Degrees": "180도 회전",
+    "Order": "순서",
+    "Move Up": "위로 이동",
+    "Move Down": "아래로 이동",
+    "Edit Filters": "필터 편집",
+    "Copy Filters": "필터 복사",
+    "Paste Filters": "필터 붙여넣기",
+    "In the mixer": "믹서에 있음",
+    "Looking for devices…": "장치를 찾는 중…",
+    "Add Audio Source": "오디오 소스 추가",
+    "Microphones, virtual mics and cables, capture cards": "마이크, 가상 마이크와 케이블, 캡처 카드",
+    "What plays on a device, such as a virtual cable or a second headset": "가상 케이블이나 두 번째 헤드셋 같은 장치에서 나는 소리",
+    "The mixer holds up to {n} extra devices. Remove one in Settings, under Audio.": "믹서에는 장치를 {n}개까지 더 추가할 수 있어요. 설정의 오디오에서 하나를 제거하세요.",
+    "Stats": "통계",
+    "Notes": "메모",
+    "Notes for this stream: talking points, a checklist, links": "이 방송의 메모: 할 이야기, 체크리스트, 링크",
+    "Edit layout…": "배치 편집…",
+    "Pick the scene that goes out": "내보낼 장면 선택",
+    "What the scene is made of": "장면을 이루는 소스",
+    "Volume and meters for each sound": "소리별 볼륨과 미터",
+    "Cut or fade between scenes": "장면을 바로 바꾸거나 페이드로 전환",
+    "Start, stop, markers and settings": "시작, 종료, 마커, 설정",
+    "Read and write in every chat at once": "모든 채팅을 한곳에서 읽고 쓰기",
+    "The newest follows, subs, gifts, bits and raids": "최근 팔로우, 구독, 구독 선물, 비트, 레이드",
+    "Live time, viewers and this stream's follows and subs": "방송 시간, 시청자 수, 이번 방송의 팔로우와 구독",
+    "Frame rate, dropped frames, bitrate, CPU and memory": "프레임 속도, 드롭된 프레임, 비트레이트, CPU, 메모리",
+    "Your own notes for the stream": "방송용 개인 메모",
+    "Your own notes for the recording": "녹화용 개인 메모",
+    "Move to the row below": "아래 줄로 이동",
+    "Move to the column on the right": "오른쪽 열로 이동",
+    "Start from": "기본 배치 선택",
+    "Your page": "내 페이지",
+    "Drag a dock to move it, or onto the other area": "도크를 끌어서 옮기거나 다른 영역에 놓으세요",
+    "Drop docks here": "여기에 도크를 놓으세요",
+    "Drop docks here for a column on the right": "오른쪽 열을 만들려면 여기에 도크를 놓으세요",
+    "Add docks": "도크 추가",
+    "Every dock is on the page": "모든 도크가 페이지에 있어요",
+    "Docks below": "아래쪽 도크",
+    "Everything in one row under the preview, as in OBS": "OBS처럼 미리 보기 아래 한 줄에 모두 배치",
+    "Chat on the right": "오른쪽에 채팅",
+    "A column on the right for the chat and the feed": "오른쪽 열에 채팅과 피드 배치",
+    "Controls on the right": "오른쪽에 제어",
+    "A column on the right for the controls and stats": "오른쪽 열에 제어와 통계 배치",
+    "Docks on the right": "오른쪽 도크",
+    "The largest preview, every dock in one column": "미리 보기를 가장 크게, 도크는 모두 한 열에 배치",
+    "Dropped frames": "드롭된 프레임",
+    "Stopped": "중지됨",
+    "CPU (Glint)": "CPU (Glint)",
+    "Memory (Glint)": "메모리 (Glint)",
+    "Choose the docks and where they go": "도크와 위치 선택",
+    "Glint's Recording page: scenes from your screen, a game or a window, cameras, pictures, videos and text, the sound mixer with filters and monitoring, and recording with settings of its own. Part of Glint.": "Glint의 녹화 페이지예요. 화면, 게임, 창, 카메라, 사진, 영상, 텍스트로 장면을 만들고, 필터와 모니터링이 있는 사운드 믹서를 쓰고, 별도 설정으로 녹화할 수 있어요. Glint에 기본으로 들어 있어요.",
   },
   el: {
     "Pop out": "Σε δικό του παράθυρο",
@@ -3010,10 +3344,10 @@ const LANG = {
 };
 
 Glint.register({
-  defaults: { source: "monitor", source_picked: false, window_hwnd: 0, window_exe: "", window_title: "", monitor: -1, height: 1080, fps: 60, bitrate: 6000, encoder: "auto", audio: true, mix: null, preview: true, camera_access: "ask", scene: null, scenes: null, scene_live: "", scene_edit: "", transition: "cut", rec: null, moved: 0 },
+  defaults: { pause_clips: "ask", source: "monitor", source_picked: false, window_hwnd: 0, window_exe: "", window_title: "", monitor: -1, height: 1080, fps: 60, bitrate: 6000, encoder: "auto", audio: true, mix: null, preview: true, camera_access: "ask", scene: null, scenes: null, scene_live: "", scene_edit: "", transition: "cut", rec: null, moved: 0 },
   pages: [{
     id: "record",
-    title: "Recording",
+    title: "Record",
     icon: REC_ICON,
     render: (c) => obsHtml(c, "record"),
     after: (c, root) => afterRec(c, root, "record"),
@@ -3021,7 +3355,7 @@ Glint.register({
   settings: [{
     title: "Recording",
     cat: "general",
-    render: (c) => recRows(c)
+    render: (c) => recRows(c, true)
       + c.row(t("Recordings folder"), t("A folder in your clips folder. Recordings show in the library there"), `<input class="field" type="text" data-set="record_folder" value="${esc(c.glint.settings.record_folder || "Recordings")}" spellcheck="false" style="width:200px">`)
       + c.row(t("Record button"), t("The Record button in the top bar. The record keybind works without it"), `<label class="switch"><input type="checkbox" data-set="rec_button"${c.glint.settings.rec_button === true ? " checked" : ""}><i></i></label>`),
   }],
