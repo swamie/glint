@@ -340,7 +340,6 @@ function sceneGraph(c, fps, w, h, T = null) {
   };
   const W = one(wide, w, h, "", false), Tl = T ? one(tall, T.w, T.h, "t", true) : null;
   const parts = [...pre, ...W.parts, ...(Tl ? Tl.parts : [])];
-  if (!screen) parts.push("{source},nullsink");
   return { inputs, parts, last: W.last, tlast: Tl ? Tl.last : "" };
 }
 
@@ -723,30 +722,17 @@ function stopStream(c) {
   asked.then((st) => { if (was) X("ended", started); take(st); if (!recording()) status = { ...status, running: false, error: "" }; c.render(); }).catch(c.fail);
 }
 
-let clipsPausedByUs = false;
+// Nobody sees a question while Glint is in the tray or behind a game.
+const inSight = () => document.visibilityState !== "hidden" && dockDocs().some((d) => d.hasFocus());
+/** Whether clipping pauses while the run that starts now goes on. Glint itself (clippause.rs) pauses it, and resumes it when the run ends. */
 async function askPauseClips(c, what) {
-  const g = c.glint.status || {};
-  if (clipsPausedByUs || !g.recording) return;
-  let pause = c.s.pause_clips === "pause";
-  if (c.s.pause_clips !== "pause" && c.s.pause_clips !== "keep") {
-    const a = await c.confirm({ title: t("Pause clipping?"), text: what === "stream" ? t("Clipping keeps the last minutes in memory while you stream. Pausing it frees your PC for the stream. It resumes when the stream ends. You can set this for good in Settings, Output.") : t("Clipping keeps the last minutes in memory while you record. Pausing it frees your PC for the recording. It resumes when the recording ends. You can set this for good in Settings, Output."), ok: t("Pause clipping"), cancel: t("Keep clipping") });
-    pause = a === "yes";
-  }
-  if (!pause) return;
-  try { clipsToggled(c, await c.invoke("toggle_recording")); clipsPausedByUs = true; } catch (e) { c.fail(e); }
-}
-function clipsToggled(c, st) {
-  if (st && typeof st === "object" && c.glint.status) Object.assign(c.glint.status, st);
-  c.chrome();
-}
-function resumeClipsIfPaused(c) {
-  if (!clipsPausedByUs || run.running) return;
-  clipsPausedByUs = false;
-  if (!(c.glint.status || {}).recording) c.invoke("toggle_recording").then((st) => clipsToggled(c, st)).catch(c.fail);
+  if (c.s.pause_clips === "pause") return true;
+  if (c.s.pause_clips === "keep" || !(c.glint.status || {}).recording || lrecOn() || !inSight()) return false;
+  const a = await c.confirm({ title: t("Pause clipping?"), text: what === "stream" ? t("Clipping keeps the last minutes in memory while you stream. Pausing it frees your PC for the stream. It resumes when the stream ends. You can set this for good in Settings, Output.") : t("Clipping keeps the last minutes in memory while you record. Pausing it frees your PC for the recording. It resumes when the recording ends. You can set this for good in Settings, Output."), ok: t("Pause clipping"), cancel: t("Keep clipping") });
+  return a === "yes";
 }
 function take(st) {
   run = st && typeof st === "object" ? st : { running: false, started: 0, error: "", log: [] };
-  resumeClipsIfPaused(ctx);
   if (!run.running) webCloseAll(ctx);
   const idle = !!(run.running && run.live && run.live.idle);
   if (idle) { idleRun = run.started; if (liveSince.run === run.started) liveSince = { run: 0, at: 0 }; }
@@ -760,9 +746,16 @@ function take(st) {
   if (rec.state !== recWas) {
     if (["starting", "on"].includes(recWas) && rec.state === "done" && rec.file) ctx.flash(t("Recording saved in {folder}", { folder: recFolder(ctx) }));
     if (rec.state === "failed") ctx.flash(`${t("The recording stopped:")} ${rec.note || ""}`, true);
+    // A page that opens while Glint records: the feeds it sends have to keep the recording's picture.
+    if (!recWas && run.running && ["starting", "on"].includes(rec.state)) recPic = ownPic(ctx);
     recWas = rec.state || "";
   }
+  // The recording's end, not a stream's.
+  if (!run.running && run.live && run.live.idle && rec.state === "failed") status.error = "";
+  const forNobody = recPic && status.running && rec.state === "failed";
   if (!run.running || ["done", "failed"].includes(rec.state)) recPic = false;
+  if (forNobody) pushLive(ctx);
+  holdWindow(ctx);
   barTell();
   return status;
 }
@@ -783,7 +776,7 @@ async function recStart(c) {
     try { lrecTake(await c.invoke("record_toggle")); } catch (e) { c.fail(e); }
     return;
   }
-  if (!run.running) await askPauseClips(c, "record");
+  const pause_clips = !run.running && (await askPauseClips(c, "record"));
   try {
     if (run.running) {
       await webSync(c);
@@ -795,7 +788,7 @@ async function recStart(c) {
       await freeCams();
       await webSync(c);
       recPic = ownPic(c);
-      take(await c.proc.live(PROC, { ...specOf(c, [], recPic), ...recordSpec(c) }));
+      take(await c.proc.live(PROC, { ...specOf(c, [], recPic), ...recordSpec(c), pause_clips }));
       liveKey = shapeKey(c);
     }
     recWas = recOf().state || "starting";
@@ -820,7 +813,13 @@ function muteKey(c, key, label) {
 function recStop(c) {
   if (lrecOn()) { c.invoke("record_toggle").then(lrecTake).catch(c.fail); return; }
   if (!run.running) return;
-  (status.running ? c.proc.update(PROC, { record: [] }) : c.proc.stop(PROC)).then((st) => { take(st); c.render(); }).catch(c.fail);
+  const change = { record: [] };
+  // The recording's own picture goes with it: else it is encoded for nobody until the stream ends.
+  if (status.running && ownPic(c)) {
+    recPic = false;
+    if (liveKey === shapeKey(c)) { const spec = specOf(c, X("ready") || []); change.feed = spec.feed; change.source = spec.source; }
+  }
+  (status.running ? c.proc.update(PROC, change) : c.proc.stop(PROC)).then((st) => { take(st); c.render(); }).catch(c.fail);
 }
 
 const uptime = () => {
@@ -1615,8 +1614,10 @@ function switchLive(c, id) {
 const sceneAt = (c, i) => scenesOf(c)[i];
 
 let held = false;
+// The page is needed for a stream's chat, alerts and commands, and for browser sources, which close with it.
 function holdWindow(c) {
-  const want = run.running && (studio || !!c.woken);
+  const web = () => [...shown(c), ...shown(c, liveScene(c), true)].some((x) => x.type === "web");
+  const want = run.running && (studio || !!c.woken || status.running || web());
   if (want === held || typeof c.keepOpen !== "function") return;
   held = want;
   c.keepOpen(want).catch(() => {});
@@ -2612,14 +2613,14 @@ function act(name, el, c) {
 
 async function startStream(c, sites) {
   if (liveKind(c) === "window" && !+c.s.window_hwnd && !c.s.window_exe) throw new Error(t("Pick the window to show first, under Video"));
-  if (!run.running) await askPauseClips(c, "stream");
+  const pause_clips = !run.running && (await askPauseClips(c, "stream"));
   if (!run.running) await freeCams();
   await webSync(c);
   let spec = specOf(c, sites);
   const r = recOpts(c), autoRec = r.auto && !run.running && !clipsMode(c) && !recording();
   if (autoRec) { recPic = ownPic(c); spec = { ...specOf(c, sites, recPic), ...recordSpec(c) }; recWas = "starting"; }
   const same = liveKey === shapeKey(c) || (run.running && recPic && !status.running);
-  take(run.running ? await c.proc.update(PROC, { outs: spec.outs, idle: false, feed: same ? spec.feed : undefined, source: same ? spec.source : undefined }) : await c.proc.live(PROC, spec));
+  take(run.running ? await c.proc.update(PROC, { outs: spec.outs, idle: false, feed: same ? spec.feed : undefined, source: same ? spec.source : undefined }) : await c.proc.live(PROC, { ...spec, pause_clips }));
   liveKey = liveKey || shapeKey(c);
   watch(c);
   c.render();
@@ -3376,7 +3377,6 @@ Glint.register({
     if (was && !status.running && !status.error) X("ended", started);
     X("refreshed", was);
     if (run.running) { liveKey = liveKey || shapeKey(c); watch(c); } else liveKey = "";
-    holdWindow(c);
     c.render();
   },
   onSave: (c) => {

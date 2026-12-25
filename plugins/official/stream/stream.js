@@ -52,11 +52,11 @@ function destsOf(c) {
   return d;
 }
 const siteName = (c, id) => (id === "custom" ? destsOf(c).custom.name || t("Custom server") : SITE[id].name);
-/** A site's stream key: the signed-in account's when it gave one, else the one pasted. */
+/** A site's stream key: the signed-in account's when it gave one, else the one pasted. Twitch's key still works once the sign-in has run out. */
 function siteKey(c, id) {
   const d = destsOf(c)[id];
   const acc = id === "twitch" ? twAccount(c) : id === "youtube" && ytOn(c) ? ytAccount(c) : null;
-  return (acc && acc.key) || d.key;
+  return (acc && acc.key) || d.key || (id === "twitch" && c.s.twitch && c.s.twitch.key) || "";
 }
 /** Where a site's sender sends: the server's address with the stream key. "" while something is missing. */
 function siteUrl(c, id) {
@@ -179,7 +179,10 @@ async function twLoad(c, tokens, pick) {
   const key = got.data.data && got.data.data[0] && got.data.data[0].stream_key;
   if (got.status !== 200 || !key) throw new Error(t("Twitch did not give the stream key"));
   const scope = Array.isArray(tokens.scope) ? tokens.scope.join(" ") : (c.s.twitch && c.s.twitch.id === user.id && c.s.twitch.scope) || "";
-  c.s.twitch = { access: tokens.access_token, refresh: tokens.refresh_token, id: user.id, login: user.login, name: user.display_name || user.login, scope, key };
+  const now = twAccount(c);
+  if (!pick && (!now || now.id !== user.id)) return; // disconnected or signed in anew meanwhile
+  const kept = pick ? { access: tokens.access_token, refresh: tokens.refresh_token } : { access: now.access, refresh: now.refresh };
+  c.s.twitch = { ...kept, id: user.id, login: user.login, name: user.display_name || user.login, scope, key };
   if (pick) destsOf(c).twitch.on = true; // the user just signed in: Twitch is where the stream goes
 }
 function twStop() { if (twSign) clearTimeout(twSign.timer); twSign = null; }
@@ -189,13 +192,29 @@ function twStop() { if (twSign) clearTimeout(twSign.timer); twSign = null; }
    before Glint asked for it is asked to connect once more. */
 const twCanManage = (c) => { const acc = twAccount(c); return !!acc && /channel:manage:broadcast/.test(acc.scope || ""); };
 let twInfo = { busy: false, error: "", done: 0, loaded: false };
+let twFreshing = null;
+/** Renew the account's token. A refresh token works once, so the new one is saved before anything else happens, and calls at the same moment share one renewal. */
+function twFresh(c) {
+  return (twFreshing ||= (async () => {
+    const { refresh } = twAccount(c);
+    const r = await twToken(c, { grant_type: "refresh_token", refresh_token: refresh });
+    const acc = twAccount(c);
+    if (!acc || acc.refresh !== refresh) return { status: 0, data: {} }; // disconnected or signed in anew meanwhile
+    if (r.status === 200 && r.data.access_token) {
+      c.s.twitch = { ...acc, access: r.data.access_token, refresh: r.data.refresh_token || refresh };
+      await c.saveNow().catch(() => {});
+    }
+    return r;
+  })().finally(() => { twFreshing = null; }));
+}
 /** A call to Twitch's API as the account. A token that ran out is renewed once and the call made again. */
 async function twApi(c, method, path, body) {
   const call = () => twCall(c, { method, url: `https://api.twitch.tv/helix/${path}`, headers: [`Authorization: Bearer ${twAccount(c).access}`, `Client-Id: ${twClient(c)}`, ...(body ? ["Content-Type: application/json"] : [])], body: body ? JSON.stringify(body) : undefined });
+  const used = twAccount(c).access;
   let r = await call();
   if (r.status === 401 && twAccount(c)) {
-    const fresh = await twToken(c, { grant_type: "refresh_token", refresh_token: twAccount(c).refresh });
-    if (fresh.status === 200 && fresh.data.access_token) { await twLoad(c, fresh.data); c.save(); r = await call(); }
+    const renewed = twAccount(c).access !== used || (await twFresh(c)).status === 200;
+    if (renewed && twAccount(c)) r = await call();
   }
   return r;
 }
@@ -283,7 +302,7 @@ async function twRenew(c) {
   const acc = twAccount(c);
   if (!acc || !twClient(c)) return;
   try {
-    const r = await twToken(c, { grant_type: "refresh_token", refresh_token: acc.refresh });
+    const r = await twFresh(c);
     if (r.status === 200 && r.data.access_token) { await twLoad(c, r.data); c.save(); }
     else if (r.status === 400 || r.status === 401) { c.s.twitch = { ...acc, refresh: "", access: "", expired: true }; c.save(); }
     else return; // Twitch could not be reached: what is saved stays
@@ -597,13 +616,17 @@ const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).re
 const randomText = (n) => b64url(crypto.getRandomValues(new Uint8Array(n)));
 const kickServer = (c, path, body) => twCall(c, { method: "POST", url: `${KICK_SERVER}/${path}`, headers: ["Content-Type: application/json"], body: JSON.stringify(body) });
 const kickUntil = (tokens) => Date.now() + (Math.max(120, +tokens.expires_in || 3600) - 60) * 1000;
+let kickFreshing = null;
 /** A token that works: renewed through Glint's server once it runs out. False when Kick wants a new sign-in. */
 async function kickFresh(c) {
   const acc = kickAccount(c);
   if (!acc) return false;
   if (acc.access && Date.now() < (+acc.until || 0)) return true;
+  return (kickFreshing ||= kickRenew(c, acc).finally(() => { kickFreshing = null; }));
+}
+async function kickRenew(c, acc) {
   const r = await kickServer(c, "token", { refresh_token: acc.refresh });
-  if (r.status === 200 && r.data.access_token) { c.s.kick = { ...acc, access: r.data.access_token, refresh: r.data.refresh_token || acc.refresh, until: kickUntil(r.data) }; c.save(); return true; }
+  if (r.status === 200 && r.data.access_token) { c.s.kick = { ...acc, access: r.data.access_token, refresh: r.data.refresh_token || acc.refresh, until: kickUntil(r.data) }; await c.saveNow().catch(() => {}); return true; }
   if (r.status === 400 || r.status === 401) { c.s.kick = { ...acc, refresh: "", access: "", expired: true }; c.save(); c.render(); }
   return false;
 }
@@ -763,7 +786,8 @@ const twCanChat = (c) => { const acc = twAccount(c); return !!acc && CHAT_SCOPES
 const twCanAlerts = (c) => { const acc = twAccount(c); return !!acc && ALERT_SCOPES.every((s) => scopesOf(acc).includes(s)); };
 const conn = () => ({ ws: null, state: "off", error: "", seen: 0, keep: 30, retry: 0, tries: 0 });
 const chat = { tw: conn(), kk: conn(), yt: conn(), ytBans: {}, ytMods: {}, timer: 0, msgs: [], open: "", reply: null, mods: new Set(), banned: new Set(), draft: "", focus: false, stick: true, to: null, said: {}, lastTimer: {}, alerts: [], alertTimer: 0, alertNow: "", alertCur: null, feed: [], textTimer: 0, textSent: "" };
-const chatBoxes = () => (typeof G.docs === "function" ? G.docs() : [document]).flatMap((d) => [...d.querySelectorAll(".st-studio .st-chat, .st-chat-dock")]);
+const studioDocs = () => (typeof G.docs === "function" ? G.docs() : [document]);
+const chatBoxes = () => studioDocs().flatMap((d) => [...d.querySelectorAll(".st-studio .st-chat, .st-chat-dock")]);
 const chatWanted = () => G.studio() || G.status().running || chatBoxes().length > 0;
 const twChatOn = (c) => destsOf(c).twitch.on && twCanChat(c);
 const kkChatOn = (c) => destsOf(c).kick.on && !!destsOf(c).kick.channel;
@@ -1751,13 +1775,15 @@ function interAct(name, el, c) {
   return false;
 }
 
+const inSight = () => document.visibilityState !== "hidden" && studioDocs().some((d) => d.hasFocus());
 async function go(c) {
   const sites = readySites(c);
   if (!sites.length) return c.flash(t("Switch on where to stream and add its stream key first"), true);
   if (typeof c.proc.live !== "function") return c.flash(t("Update Glint to go live with this version of Stream"), true);
   // Nobody goes live with a whole screen without having said so.
   if (!G.chosen() && typeof c.confirm === "function") {
-    const a = await c.confirm({ title: t("Sources"), text: t("The stream is set to show your whole screen, with everything on it: your desktop, your other windows, your messages. Glint can show only the game instead."), ok: t("Only the game"), cancel: t("Whole screen") });
+    // By a keybind while Glint is in the tray or behind a game nobody sees the question: only the game then.
+    const a = !inSight() ? "yes" : await c.confirm({ title: t("Sources"), text: t("The stream is set to show your whole screen, with everything on it: your desktop, your other windows, your messages. Glint can show only the game instead."), ok: t("Only the game"), cancel: t("Whole screen") });
     if (!a) return;
     G.setSource(a === "yes" ? "game" : "monitor");
     await (typeof G.ctx.saveNow === "function" ? G.ctx.saveNow() : G.ctx.save());

@@ -33,7 +33,7 @@ The first page has a Language list (English, 한국어, Ελληνικά); Glint
 ## Requirements
 
 - Windows 10/11 with WebView2 (preinstalled on Windows 11).
-- `ffmpeg` 8.0 or newer on `PATH`, or next to `Glint.exe`, or set in Settings. Older builds lack `gfxcapture`; Glint then falls back to Desktop Duplication. If the graphics card's encoder accepts no frames from the capture (seen with AMD's AMF on integrated Radeon graphics), Glint feeds it through system memory instead, and if that fails too it encodes with x264 on the CPU; the log says which.
+- `ffmpeg` 8.0 or newer on `PATH`, or next to `Glint.exe`, or set in Settings. Older builds lack `gfxcapture`; Glint then falls back to Desktop Duplication. If the graphics card's encoder accepts no frames from the capture (seen with AMD's AMF on integrated Radeon graphics), Glint feeds it through system memory instead, and if that fails too it encodes with x264 on the CPU; the log says which. While x264 stands in for the card, Glint tests the card's encoder again after 5 minutes (less often if it keeps failing on the real capture) and goes back to it by itself.
 - Optional: [blur](https://github.com/f0e/blur) v2 for the "Render with Blur" button. Glint looks for `blur-cli.exe` in `%LOCALAPPDATA%\Glint\blur`, then in a `blur` folder beside `Glint.exe`, then on `PATH`.
 
 ## Use
@@ -65,6 +65,8 @@ Add, remove and rebind under **Settings → Keybinds**. Besides saving a clip, a
 **Taskbar icon.** Settings → "Match the taskbar icon to the theme" colors Glint's taskbar and tray icon with the theme's accent (`--accent`, `--accent-2`), a custom theme's included.
 
 Keys are read by a global keyboard hook. Windows does not feed that hook while Glint's own window has focus, so the window matches the same keybinds itself in that case; a press that arrives both ways is counted once. If Medal is still running it also reacts to `F8`: quit it or rebind one of the two.
+
+**Games that run as administrator.** Windows gives Glint no key presses while the window in front belongs to a program that runs as administrator and Glint does not. No keybind works there, although the replay buffer goes on. Genshin Impact, Honkai: Star Rail and Zenless Zone Zero are known to start this way, and so does any game started with "Run as administrator". Glint notices it, writes it to the log and shows a note at the top of Settings → Keybinds. To use keybinds in such a game, quit Glint (right-click its tray icon → Quit Glint), then right-click Glint in the Start menu and choose Run as administrator. "Start with Windows" always starts Glint without administrator rights, so this has to be done again after each sign-in.
 
 Every key press that fires, and every clip saved or failed, is written to `%APPDATA%\Glint\glint.log`. Start Glint with the environment variable `GLINT_DEBUG_KEYS=1` to log every key event the hook sees.
 
@@ -108,7 +110,7 @@ Clips open in Glint's own player. `Space` play/pause, `←` `→` 5 s (`Shift` 1
 
 **Audio mixer.** Settings → Audio starts with a mixer: one strip each for Desktop audio, Microphone and Game audio, with a fader (-40 to +12 dB, double-click for 0 dB), a two-channel level meter and an on / off button. A fader changes how loud that source is in every clip saved from then on (it is applied as the sound is captured); the meters show what is being recorded while the replay buffer is on.
 
-**Clip sound.** Sixteen built-in sounds, all synthesised in code (no audio files), with a volume slider, or your own file: WAV, MP3 or other audio. The volume slider applies to it too (100% is the file's own loudness), and a bar under it shows the file's loudness over time: drag its ends to choose the part that is played (at most 15 seconds), for example to skip silence at the start. Set under Settings. The sound plays the moment the key is pressed.
+**Clip sound.** Sixteen built-in sounds, all synthesised in code (no audio files), with a volume slider, or your own file: WAV, MP3 or other audio. The volume slider applies to it too (100% is the file's own loudness), and a bar under it shows the file's loudness over time: drag its ends to choose the part that is played (at most 15 seconds), for example to skip silence at the start. Set under Settings. The sound plays the moment the key is pressed. If the clip then cannot be saved (the drive is full or unplugged, for example), a low falling tone follows; the log and Glint's window say why.
 
 **Microphone noise suppression.** RNNoise (the `nnnoiseless` crate, model built in), under Recording. It runs when a clip is saved, on that clip's microphone audio, so buffering costs nothing extra; the mix track and the microphone track both get the cleaned voice. The microphone becomes mono. Measured on synthetic speech with pink noise and hum added: noise-only passages fell from -39 dB to -81 dB, speech level changed by 0.3 dB, no added delay, and 10 minutes of audio took 1.3 s.
 
@@ -160,7 +162,7 @@ Settings → Appearance has thirteen color themes. Custom CSS, applied after the
 
 **Presets.** The theme tiles under Settings → Appearance are the built-in themes followed by your own presets. Each tile has its theme's background, accent and text color. Drag a tile to another place to reorder them; the order is kept. "New preset" starts from the picked theme's own colors. "Save as new preset" keeps the look on screen, colors and CSS together. Changes you make to a theme stay with it, also after a restart, but become part of a preset only when you save them: "Save as new preset", or "Save changes" to replace the preset you are on, which asks first. "Reset all" goes back to what is saved. The built-in themes never change. Right-click a preset to rename, duplicate or delete it; right-click a built-in theme to duplicate it.
 
-**Closing the window.** Settings → Startup → "When I close the window (X)": "Keep Glint running in the tray" (the buffer keeps running and the clip keys still work; quit from the tray icon) or "Quit Glint" (everything stops; Glint asks first if a render, compression or export is still running).
+**Closing the window.** Settings → Startup → "When I close the window (X)": "Keep Glint running in the tray" (the buffer keeps running and the clip keys still work; quit from the tray icon) or "Quit Glint" (everything stops; Glint asks first if a render, compression or export is still running). An edit of a clip that is not exported yet is asked about first, also with Alt+F4 and with Quit in the tray menu.
 
 ## Library
 
@@ -232,7 +234,7 @@ Open a clip and press **Edit** (or right-click → Open in editor). Under the vi
 
 **What's new and "New" tags.** The changelog is written in plain words with links to the new things. A new feature wears a small "New" tag during the first run after an update only.
 
-**Polls from the developer.** Now and then the developer asks a short question in a small card. Asking for polls sends a random number made for this install, a few times a day. Answering sends that number, your answer and a comment if you wrote one. Turn it off under Settings → Updates; then Glint asks nothing. The server is in `server/polls` (one Python file and a setup script for Ubuntu); Glint reads its address from `server/polls/address.txt` in this repository, and shows no polls while that file is empty.
+**Polls from the developer.** Now and then the developer asks a short question in a small card. Asking for polls sends a random number made for this install, a few times a day. The server also uses that number to count how many copies of Glint are in use: it keeps it with the last day it asked, and deletes it after 90 days without asking. Answering sends the number, your answer and a comment if you wrote one. Turn it off under Settings → Updates; then Glint asks nothing and is not counted. The server is in `server/polls` (one Python file and a setup script for Ubuntu); Glint reads its address from `server/polls/address.txt` in this repository, and shows no polls while that file is empty.
 
 <!-- Held back from public builds until the server side is released (ui/share.js, SHARE_PUBLIC). Put this back then:
 **Share links (optional).** Right-click a clip → Share link uploads it through a Worker that you host on your own Cloudflare account and copies a link that plays inside Discord as an embed. Off until you enter your Worker's address and token under Settings → Share links. Glint does not provide a hosted service for this.
@@ -254,7 +256,7 @@ Shortcuts in edit mode (also under the Shortcuts button): Space play/pause; S sp
 
 ## Renders
 
-A Blur render is a job. Jobs run in the background whether or not the clip is open: a button appears in the top bar while something is rendering (Settings → Appearance → Renders button can show it always or never), showing overall progress; its list shows each render and each export with progress and Cancel, and Open for finished renders. An export goes on when you close the window; open the window again to cancel it in this list. "At once" (1 to 4) sets how many run together; the rest wait in order. Quitting Glint stops running renders.
+A Blur render is a job. Jobs run in the background whether or not the clip is open: a button appears in the top bar while something is rendering (Settings → Appearance → Renders button can show it always or never), showing overall progress; its list shows each render and each export with progress and Cancel, and Open for finished renders. An export goes on when you close the window, with its Blur render, render rule or "Replace the original clip": the page stays in memory, hidden, until they are done. Open the window again to cancel it in this list. "At once" (1 to 4) sets how many run together; the rest wait in order. Quitting Glint stops running renders.
 
 ## Import
 
