@@ -463,8 +463,8 @@ const layoutOpts = () => [["fill", t("Fill the screen")], ["fit", t("Whole pictu
 const fpsOpts = () => [[60, t("60 fps")], [30, t("30 fps")], [0, t("As recorded")]];
 const qualityOpts = (p) => Object.keys(KBPS).map((k) => [k, `${k === "high" ? t("High") : k === "balanced" ? t("Balanced") : t("Small file")} · ${t("up to {n} Mbps", { n: Math.round(kbpsOf({ ...p, quality: k }) / 100) / 10 })}`]);
 const layoutHint = (k) => (k === "fill" ? t("The picture is cut at the sides so it fills the whole screen.")
-  : k === "fit" ? t("Nothing is cut away. The space above and below is the clip itself, blurred.")
-    : t("Fills the screen, and the cut moves to where things happen. Best when the action is off to one side, such as a face camera or a replay."));
+  : k === "fit" ? t("Nothing is cut away.")
+    : t("The cut moves to where things happen."));
 
 /** The length line: fine, or over what the app takes. */
 function lengthNote(p, len) {
@@ -480,7 +480,7 @@ function renderEditor(ed, c) {
   if (!m) return `<div class="small">${esc(t("Loading the editor…"))}</div>`;
   const p = presetOf(c.s), src = srcOf(ed.clip), on = isVertical(m.canvas);
   if (!on) {
-    return `<div class="small">${esc(t("Makes this clip a {w} × {h} video for TikTok, Shorts and Reels.", { w: p.width, h: p.height }))}</div>
+    return `<div class="small"></div>
       <label class="vx-row"><span>${esc(t("Picture"))}</span>${sel("layout", p.layout, layoutOpts())}</label>
       <div class="vx-btns"><button type="button" class="btn sm primary" data-pact="apply">${ICON_V}<span>${esc(t("Make it vertical"))}</span></button></div>
       ${m.canvas ? `<div class="small vx-warn">${esc(t("This clip already has a canvas layout. Making it vertical replaces it."))}</div>` : ""}`;
@@ -497,7 +497,7 @@ function renderEditor(ed, c) {
       ? `<div class="vx-prog" role="status"><div class="vx-prog-top"><b>${esc(t("Looking for the action…"))}</b></div><div class="progress vx-look"><i style="width:${Math.round(st.follow.pct)}%"></i></div>
           <div class="vx-btns"><button type="button" class="btn sm" data-pact="follow-cancel">${esc(t("Cancel"))}</button></div></div>`
       : `<div class="vx-btns"><button type="button" class="btn sm" data-pact="follow">${esc(moving ? t("Look again") : t("Find the action"))}</button></div>
-          ${st.note ? `<div class="small">${esc(st.note)}</div>` : moving ? "" : `<div class="small">${esc(t("Glint looks through the clip on this PC and moves the cut to where things happen."))}</div>`}`;
+          ${st.note ? `<div class="small">${esc(st.note)}</div>` : moving ? "" : `<div class="small">${esc(t("Glint looks through the clip on this PC."))}</div>`}`;
   }
   html += `<label class="vx-row"><span>${esc(t("Frame rate"))}</span>${sel("fps", p.fps, fpsOpts())}</label>
     <label class="vx-row"><span>${esc(t("Quality"))}</span>${sel("quality", p.quality, qualityOpts(p))}</label>
@@ -540,8 +540,8 @@ function renderPage(c) {
     ${busy}
     <div class="section"><h2>${esc(t("How to use it"))}</h2>
       <div class="vx-how">
-        <div><b>${esc(t("In the library"))}</b><span>${esc(t("Right-click a clip, or a selection of clips, and pick Export vertical. The new clip appears beside the original."))}</span></div>
-        <div><b>${esc(t("In the editor"))}</b><span>${esc(t("Open a clip and press Make it vertical in the Vertical section. You see the result before you export, and can trim it, move the picture and add subtitles."))}</span></div>
+        <div><b>${esc(t("In the library"))}</b><span>${esc(t("Right-click a clip, or a selection of clips, and pick Export vertical."))}</span></div>
+        <div><b>${esc(t("In the editor"))}</b><span>${esc(t("Or open a clip and press Make it vertical in the Vertical section."))}</span></div>
       </div>
     </div>
     <div class="section"><h2>${esc(t("Picture"))}</h2>
@@ -558,7 +558,7 @@ function renderPage(c) {
     </div>
     <div class="section"><h2>${esc(t("File"))}</h2>
       ${c.row(t("Size"), t("1080 × 1920 is what the apps show at their best"), sel("size", p.size, [[1080, "1080 × 1920"], [720, "720 × 1280"]]))}
-      ${c.row(t("Frame rate"), t("A clip recorded faster is brought down to this. The apps do not play more than 60"), sel("fps", p.fps, fpsOpts()))}
+      ${c.row(t("Frame rate"), t("The apps do not play more than 60"), sel("fps", p.fps, fpsOpts()))}
       ${c.row(t("Quality"), t("The apps compress every upload again, so a larger file than High gains nothing"), sel("quality", p.quality, qualityOpts(p)))}
       ${p.limit ? c.row(t("A clip that is too long"), t("From the library. In the editor you trim it yourself"), sel("over", p.over, [["ask", t("Ask me")], ["cut", t("Cut it at {max}", { max: fmtLen(p.limit) })], ["keep", t("Export all of it")]])) : ""}
     </div>
@@ -663,7 +663,7 @@ Glint.register({
   _pure: { fmtLen, presetOf, kbpsOf, extrasOf, pieceFor, canvasFor, isVertical, motionX, followKeys, lookTimes, pieceKeys, trackOf, wrapLines, subFit, isOver, optsFor, lengthNote },
   lang: {
     ko: {
-      "Turns a clip into a 9:16 video for TikTok, YouTube Shorts and Instagram Reels in one click. Fill the screen, keep the whole picture over a blurred background, or let the crop follow the action. Works from a clip's right-click menu and in the editor, where subtitles are fitted too.": "클릭 한 번으로 클립을 TikTok, YouTube Shorts, Instagram Reels용 9:16 영상으로 만들어요. 화면을 가득 채우거나, 흐린 배경 위에 전체 화면을 두거나, 움직임을 따라가게 할 수 있어요. 클립의 오른쪽 클릭 메뉴와 편집기에서 쓸 수 있고, 편집기에서는 자막도 맞춰 줘요.",
+      "Turns a clip into a 9:16 video for TikTok, YouTube Shorts and Instagram Reels, from its right-click menu or the editor.": "우클릭 메뉴나 편집기에서 클립을 TikTok, YouTube Shorts, Instagram Reels용 9:16 영상으로 만들어요.",
       "Vertical": "세로",
       "Glint could not read this clip's picture.": "Glint가 이 클립의 화면을 읽지 못했어요.",
       "Glint could not look at this clip ({reason}).": "Glint가 이 클립을 살펴보지 못했어요 ({reason}).",
@@ -692,13 +692,12 @@ Glint.register({
       "Small file": "작은 파일",
       "up to {n} Mbps": "최대 {n} Mbps",
       "The picture is cut at the sides so it fills the whole screen.": "화면 전체를 채우도록 양옆을 잘라요.",
-      "Nothing is cut away. The space above and below is the clip itself, blurred.": "아무것도 잘리지 않아요. 위아래 빈 곳은 클립을 흐리게 한 화면이에요.",
-      "Fills the screen, and the cut moves to where things happen. Best when the action is off to one side, such as a face camera or a replay.": "화면을 가득 채우고, 움직임이 있는 곳으로 화면이 따라가요. 얼굴 카메라나 리플레이처럼 움직임이 한쪽에 있을 때 가장 좋아요.",
+      "Nothing is cut away.": "아무것도 잘리지 않아요.",
+      "The cut moves to where things happen.": "움직임이 있는 곳으로 자르는 위치가 옮겨 가요.",
       "The result is {len} long.": "결과물 길이는 {len}이에요.",
       "The result is {len} long. {app} takes up to {max}: trim it on the timeline.": "결과물 길이는 {len}이에요. {app}은(는) {max}까지 받으니 타임라인에서 잘라 주세요.",
       "The result is {len} long. {app} takes up to {max}.": "결과물 길이는 {len}이에요. {app}은(는) {max}까지 받아요.",
       "Loading the editor…": "편집기를 불러오는 중…",
-      "Makes this clip a {w} × {h} video for TikTok, Shorts and Reels.": "이 클립을 TikTok, Shorts, Reels용 {w} × {h} 영상으로 만들어요.",
       "Picture": "화면",
       "Make it vertical": "세로로 만들기",
       "This clip already has a canvas layout. Making it vertical replaces it.": "이 클립에는 이미 캔버스 배치가 있어요. 세로로 만들면 그 배치가 바뀌어요.",
@@ -712,7 +711,7 @@ Glint.register({
       "Cancel": "취소",
       "Look again": "다시 찾기",
       "Find the action": "움직임 찾기",
-      "Glint looks through the clip on this PC and moves the cut to where things happen.": "Glint가 이 PC에서 클립을 살펴보고 움직임이 있는 곳으로 화면을 옮겨요.",
+      "Glint looks through the clip on this PC.": "Glint가 이 PC에서 클립을 살펴봐요.",
       "Frame rate": "프레임 속도",
       "Quality": "품질",
       "Fit the subtitles": "자막 맞추기",
@@ -729,9 +728,9 @@ Glint.register({
       "A clip as a 9:16 video for TikTok, Shorts and Reels, in one click": "클릭 한 번으로 클립을 TikTok, Shorts, Reels용 9:16 영상으로",
       "How to use it": "사용 방법",
       "In the library": "라이브러리에서",
-      "Right-click a clip, or a selection of clips, and pick Export vertical. The new clip appears beside the original.": "클립 하나나 선택한 클립들을 오른쪽 클릭하고 세로로 내보내기를 고르세요. 새 클립이 원본 옆에 생겨요.",
+      "Right-click a clip, or a selection of clips, and pick Export vertical.": "클립 하나나 선택한 클립들을 오른쪽 클릭하고 세로로 내보내기를 고르세요.",
       "In the editor": "편집기에서",
-      "Open a clip and press Make it vertical in the Vertical section. You see the result before you export, and can trim it, move the picture and add subtitles.": "클립을 열고 세로 섹션에서 세로로 만들기를 누르세요. 내보내기 전에 결과를 볼 수 있고, 자르고 화면을 옮기고 자막을 넣을 수 있어요.",
+      "Or open a clip and press Make it vertical in the Vertical section.": "또는 클립을 열고 세로 섹션에서 세로로 만들기를 누르세요.",
       "Made for": "대상 앱",
       "{app} takes videos up to {max}": "{app}은(는) {max}까지의 영상을 받아요",
       "No length limit, and subtitles sit a little lower": "길이 제한이 없고 자막이 조금 더 아래에 놓여요",
@@ -742,7 +741,7 @@ Glint.register({
       "File": "파일",
       "Size": "크기",
       "1080 × 1920 is what the apps show at their best": "1080 × 1920이 앱에서 가장 잘 보이는 크기예요",
-      "A clip recorded faster is brought down to this. The apps do not play more than 60": "더 빠르게 녹화한 클립은 이 값으로 낮춰요. 앱은 60보다 높게 재생하지 않아요",
+      "The apps do not play more than 60": "앱은 60까지만 재생해요",
       "The apps compress every upload again, so a larger file than High gains nothing": "앱이 올린 영상을 다시 압축하므로 높음보다 큰 파일은 이득이 없어요",
       "A clip that is too long": "너무 긴 클립",
       "From the library. In the editor you trim it yourself": "라이브러리에서 내보낼 때예요. 편집기에서는 직접 잘라요",
@@ -762,7 +761,7 @@ Glint.register({
       "30 fps": "30 fps",
     },
     el: {
-      "Turns a clip into a 9:16 video for TikTok, YouTube Shorts and Instagram Reels in one click. Fill the screen, keep the whole picture over a blurred background, or let the crop follow the action. Works from a clip's right-click menu and in the editor, where subtitles are fitted too.": "Μετατρέπει ένα κλιπ σε βίντεο 9:16 για TikTok, YouTube Shorts και Instagram Reels με ένα κλικ. Γεμίστε την οθόνη, κρατήστε ολόκληρη την εικόνα πάνω σε θολό φόντο ή αφήστε την περικοπή να ακολουθεί τη δράση. Λειτουργεί από το μενού δεξιού κλικ ενός κλιπ και στον επεξεργαστή, όπου προσαρμόζονται και οι υπότιτλοι.",
+      "Turns a clip into a 9:16 video for TikTok, YouTube Shorts and Instagram Reels, from its right-click menu or the editor.": "Μετατρέπει ένα κλιπ σε βίντεο 9:16 για TikTok, YouTube Shorts και Instagram Reels, από το δεξί κλικ ή τον επεξεργαστή.",
       "Vertical": "Κάθετο",
       "Glint could not read this clip's picture.": "Το Glint δεν μπόρεσε να διαβάσει την εικόνα αυτού του κλιπ.",
       "Glint could not look at this clip ({reason}).": "Το Glint δεν μπόρεσε να εξετάσει αυτό το κλιπ ({reason}).",
@@ -791,13 +790,12 @@ Glint.register({
       "Small file": "Μικρό αρχείο",
       "up to {n} Mbps": "έως {n} Mbps",
       "The picture is cut at the sides so it fills the whole screen.": "Η εικόνα κόβεται στα πλάγια ώστε να γεμίζει όλη την οθόνη.",
-      "Nothing is cut away. The space above and below is the clip itself, blurred.": "Δεν κόβεται τίποτα. Ο χώρος πάνω και κάτω είναι το ίδιο το κλιπ, θολωμένο.",
-      "Fills the screen, and the cut moves to where things happen. Best when the action is off to one side, such as a face camera or a replay.": "Γεμίζει την οθόνη και η περικοπή πηγαίνει εκεί όπου συμβαίνουν πράγματα. Ιδανικό όταν η δράση είναι στο πλάι, όπως μια κάμερα προσώπου ή μια επανάληψη.",
+      "Nothing is cut away.": "Δεν κόβεται τίποτα.",
+      "The cut moves to where things happen.": "Η περικοπή ακολουθεί τη δράση.",
       "The result is {len} long.": "Το αποτέλεσμα διαρκεί {len}.",
       "The result is {len} long. {app} takes up to {max}: trim it on the timeline.": "Το αποτέλεσμα διαρκεί {len}. Το {app} δέχεται έως {max}: κόψτε το στη γραμμή χρόνου.",
       "The result is {len} long. {app} takes up to {max}.": "Το αποτέλεσμα διαρκεί {len}. Το {app} δέχεται έως {max}.",
       "Loading the editor…": "Φόρτωση του επεξεργαστή…",
-      "Makes this clip a {w} × {h} video for TikTok, Shorts and Reels.": "Κάνει αυτό το κλιπ βίντεο {w} × {h} για TikTok, Shorts και Reels.",
       "Picture": "Εικόνα",
       "Make it vertical": "Κάντε το κάθετο",
       "This clip already has a canvas layout. Making it vertical replaces it.": "Αυτό το κλιπ έχει ήδη διάταξη καμβά. Αν γίνει κάθετο, αντικαθίσταται.",
@@ -811,7 +809,7 @@ Glint.register({
       "Cancel": "Άκυρο",
       "Look again": "Νέα αναζήτηση",
       "Find the action": "Εύρεση της δράσης",
-      "Glint looks through the clip on this PC and moves the cut to where things happen.": "Το Glint εξετάζει το κλιπ σε αυτόν τον υπολογιστή και μετακινεί την περικοπή εκεί όπου συμβαίνουν πράγματα.",
+      "Glint looks through the clip on this PC.": "Το Glint εξετάζει το κλιπ σε αυτόν τον υπολογιστή.",
       "Frame rate": "Ρυθμός καρέ",
       "Quality": "Ποιότητα",
       "Fit the subtitles": "Προσαρμογή υποτίτλων",
@@ -828,9 +826,9 @@ Glint.register({
       "A clip as a 9:16 video for TikTok, Shorts and Reels, in one click": "Ένα κλιπ ως βίντεο 9:16 για TikTok, Shorts και Reels, με ένα κλικ",
       "How to use it": "Πώς χρησιμοποιείται",
       "In the library": "Στη βιβλιοθήκη",
-      "Right-click a clip, or a selection of clips, and pick Export vertical. The new clip appears beside the original.": "Κάντε δεξί κλικ σε ένα κλιπ ή σε μια επιλογή κλιπ και διαλέξτε Κάθετη εξαγωγή. Το νέο κλιπ εμφανίζεται δίπλα στο αρχικό.",
+      "Right-click a clip, or a selection of clips, and pick Export vertical.": "Κάντε δεξί κλικ σε ένα κλιπ ή σε μια επιλογή κλιπ και διαλέξτε Κάθετη εξαγωγή.",
       "In the editor": "Στον επεξεργαστή",
-      "Open a clip and press Make it vertical in the Vertical section. You see the result before you export, and can trim it, move the picture and add subtitles.": "Ανοίξτε ένα κλιπ και πατήστε Κάντε το κάθετο στην ενότητα Κάθετο. Βλέπετε το αποτέλεσμα πριν την εξαγωγή και μπορείτε να το κόψετε, να μετακινήσετε την εικόνα και να προσθέσετε υπότιτλους.",
+      "Or open a clip and press Make it vertical in the Vertical section.": "Ή ανοίξτε ένα κλιπ και πατήστε Κάντε το κάθετο στην ενότητα Κάθετο.",
       "Made for": "Φτιαγμένο για",
       "{app} takes videos up to {max}": "Το {app} δέχεται βίντεο έως {max}",
       "No length limit, and subtitles sit a little lower": "Χωρίς όριο διάρκειας, και οι υπότιτλοι μπαίνουν λίγο πιο χαμηλά",
@@ -841,7 +839,7 @@ Glint.register({
       "File": "Αρχείο",
       "Size": "Μέγεθος",
       "1080 × 1920 is what the apps show at their best": "Το 1080 × 1920 είναι αυτό που δείχνουν καλύτερα οι εφαρμογές",
-      "A clip recorded faster is brought down to this. The apps do not play more than 60": "Ένα κλιπ με περισσότερα καρέ κατεβαίνει σε αυτό. Οι εφαρμογές δεν παίζουν πάνω από 60",
+      "The apps do not play more than 60": "Οι εφαρμογές δεν παίζουν πάνω από 60",
       "The apps compress every upload again, so a larger file than High gains nothing": "Οι εφαρμογές συμπιέζουν ξανά κάθε ανέβασμα, άρα αρχείο μεγαλύτερο από το Υψηλή δεν προσφέρει κάτι",
       "A clip that is too long": "Κλιπ που είναι πολύ μεγάλο",
       "From the library. In the editor you trim it yourself": "Από τη βιβλιοθήκη. Στον επεξεργαστή το κόβετε εσείς",

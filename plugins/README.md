@@ -51,7 +51,7 @@ Glint.register({
       <div class="section"><h2>${t("Greeting")}</h2>${c.row(t("Text"), "", c.text("greeting"))}</div>`,
     badge: (c) => "",                         // optional: a small label on its sidebar item
   }],
-  settings: [{ title: "Hello", render: (c) => c.row(t("Text"), "", c.text("greeting")) }],  // sections on the Settings page
+  settings: [{ title: "Hello", render: (c) => c.row(t("Text"), "", c.text("greeting")) }],  // sections in Settings, on the page Plugins. cat: "general", "look", "audio", "program" ... puts one on that page
   topbar: (c) => "",                          // markup for the top bar, made of Glint's own .btn buttons (e.g. "Streaming 1080p @ 60fps")
   actions: { toggle: (c) => c.render() },     // a keybind's action fired while the window is open
   onAct: (name, el, c) => {},                 // a click on an element with data-pact="name"
@@ -166,7 +166,7 @@ Things on the picture are the model's `overlays`. A text item is `{ id, kind: "t
 A stream made of one ffmpeg ends whenever its capture does, and a screen capture ends every time a game enters or leaves exclusive fullscreen. `c.proc.live("live", spec)` (Glint 0.1.55) runs a stream as two kinds of ffmpeg with Glint between them:
 
 - `spec.send`: the sender, which holds the connection. `{video}` is where it reads the finished video from (MPEG-TS, to be copied, with `-copyts`); the sound is 16-bit stereo at `{audio_rate}` on its stdin.
-- `spec.feed`: the feeder, which captures and encodes the picture and writes MPEG-TS to `pipe:1`. Glint starts a new one whenever it ends, and the sender never notices. `{source}` in its filter graph is the capture, as frames the encoder takes (leave it out of a picture that does not show it: ffmpeg gives nothing while one goes unused); `{t0}` is the stream's start in microseconds, for `setpts=(RTCTIME-{t0})/(TB*1000000)`, which keeps picture and sound in step over any number of feeders.
+- `spec.feed`: the feeder, which captures and encodes the picture and writes MPEG-TS to `pipe:1`. Glint starts a new one whenever it ends, and the sender never notices. `{source}` in its filter graph is the capture, as frames the encoder takes (leave it out of a picture that does not show it: ffmpeg gives nothing while one goes unused); `{t0}` is the stream's start in microseconds, for `setpts=(RTCTIME-{t0})/(TB*1000000)`, which keeps picture and sound in step over any number of feeders. The first picture waits while its encoder opens, so it would stand still for that time: move it to just before the second one with ffmpeg's `setts` bitstream filter, as `firstPictureOnTime` in `builtin/recording/recording.js` does.
 - `spec.source`: `{ kind: "monitor" | "game" | "window", monitor, hwnd, exe, title, fps, cursor, width, height, encoder, raw }`. `game` is the game Glint sees: its window, its screen while it is in exclusive fullscreen, a black picture while it is minimized or gone. `raw: true` asks for plain BGRA frames, for a filter graph of the plugin's own.
 - `spec.audio`: `{ desktop: { on, gain, device }, mic: { on, gain, device }, game: { on, gain }, apps: [{ exe, on, gain }] }`. Glint mixes these from captures of its own. `game` and `apps` are single programs' sound; `desktop` is everything a device plays, which includes them.
 

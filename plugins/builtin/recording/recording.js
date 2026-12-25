@@ -446,7 +446,8 @@ function recOpts(c) {
   for (const [k, v] of Object.entries(REC_DEF)) if (r[k] === undefined || r[k] === null) r[k] = v;
   if (!["own", "stream", "clips"].includes(r.video) || (r.video === "stream" && !ext)) r.video = "own";
   if (!["auto", "nvenc", "amf", "qsv", "x264"].includes(r.encoder)) r.encoder = "auto";
-  if (!["h264", "hevc", "av1"].includes(r.codec)) r.codec = "h264";
+  if (r.codec === "av1") r.codec = "hevc";
+  if (!["h264", "hevc"].includes(r.codec)) r.codec = "h264";
   if (!["cqp", "cbr"].includes(r.rc)) r.rc = "cqp";
   r.cq = clamp(Math.round(num(r.cq, 20)), 1, 51);
   r.kbps = clamp(Math.round(num(r.kbps, 40000)), 1000, 200000);
@@ -469,19 +470,17 @@ function recSize(c) {
   return { w: even((w * r.height) / h), h: even(r.height) };
 }
 let recPic = false;
-const qOf = (cq, top) => Math.round((cq * top) / 51);
 function recEncArgs(c, i) {
   const r = recOpts(c), enc = recEncoder(c), s = `:v:${i}`, cd = r.codec, cbr = r.rc === "cbr";
   const rate = (k) => [`-b${s}`, `${k}k`, `-maxrate${s}`, `${k}k`, `-bufsize${s}`, `${k * 2}k`];
   if (enc === "nvenc") return [`-c${s}`, `${cd}_nvenc`, `-preset${s}`, "p5", `-tune${s}`, "hq", `-bf${s}`, "0", ...(cbr ? [`-rc${s}`, "cbr", ...rate(r.kbps)] : [`-rc${s}`, "vbr", `-cq${s}`, String(r.cq), `-b${s}`, "0"]), `-forced-idr${s}`, "1"];
   if (enc === "amf") {
-    const q = String(cd === "av1" ? qOf(r.cq, 255) : r.cq);
+    const q = String(r.cq);
     return [`-c${s}`, `${cd}_amf`, `-usage${s}`, "transcoding", `-quality${s}`, "quality", `-bf${s}`, "0", ...(cbr ? [`-rc${s}`, "cbr", ...rate(r.kbps)] : [`-rc${s}`, "cqp", `-qp_i${s}`, q, `-qp_p${s}`, q])];
   }
-  if (enc === "qsv") return [`-c${s}`, `${cd}_qsv`, `-preset${s}`, "medium", `-bf${s}`, "0", ...(cbr ? rate(r.kbps) : [`-global_quality${s}`, String(cd === "av1" ? qOf(r.cq, 255) : r.cq)])];
-  const lib = cd === "hevc" ? "libx265" : cd === "av1" ? "libsvtav1" : "libx264";
-  const q = String(cd === "av1" ? qOf(r.cq, 63) : r.cq);
-  return [`-c${s}`, lib, ...(cd === "av1" ? [`-preset${s}`, "8"] : [`-preset${s}`, "veryfast"]), `-pix_fmt${s}`, "yuv420p", ...(cbr ? rate(r.kbps) : [`-crf${s}`, q])];
+  if (enc === "qsv") return [`-c${s}`, `${cd}_qsv`, `-preset${s}`, "medium", `-bf${s}`, "0", ...(cbr ? rate(r.kbps) : [`-global_quality${s}`, String(r.cq)])];
+  const lib = cd === "hevc" ? "libx265" : "libx264";
+  return [`-c${s}`, lib, `-preset${s}`, "veryfast", `-bf${s}`, "0", `-pix_fmt${s}`, "yuv420p", ...(cbr ? rate(r.kbps) : [`-crf${s}`, String(r.cq)])];
 }
 function recTracks(c) {
   if (recOpts(c).tracks !== "separate") return [];
@@ -520,6 +519,10 @@ function streamEncArgs(enc, sfx, rates) {
   if (enc === "amf") return [o("c:v").replace(":v:v", ":v"), "h264_amf", o("usage"), "transcoding", o("quality"), "speed", o("bf"), "0", o("rc"), "cbr", ...rates];
   if (enc === "qsv") return [o("c:v").replace(":v:v", ":v"), "h264_qsv", o("preset"), "veryfast", o("bf"), "0", ...rates];
   return [o("c:v").replace(":v:v", ":v"), "libx264", o("preset"), "veryfast", o("tune"), "zerolatency", o("pix_fmt"), "yuv420p", ...rates];
+}
+function firstPictureOnTime(fps) {
+  const waited = "eq(N,0)*gt(NEXT_PTS,PTS)", shift = `max(0,NEXT_PTS-PTS-1/(${fps}*TB))`;
+  return ["-bsf:v", `setts=pts='if(${waited},PTS+${shift},PTS)':dts='if(${waited},min(DTS+${shift},NEXT_DTS-1),DTS)'`];
 }
 function specOf(c, sites = [], withRec = recPic) {
   const s = c.s;
@@ -565,7 +568,7 @@ function specOf(c, sites = [], withRec = recPic) {
   ids.forEach((id, i) => feed.push("-streamid", `${i}:${id}`));
   feed.push("-g", String(fps * KEYFRAME_SECS), "-force_key_frames", `expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+${KEYFRAME_SECS}))`, "-fps_mode", "vfr");
   if (R && rfps !== fps) feed.push(`-g:v:${ids.length - 1}`, String(rfps * 2));
-  feed.push("-f", "mpegts", "-flush_packets", "1", "-muxdelay", "0", "-muxpreload", "0", "pipe:1");
+  feed.push(...firstPictureOnTime(cap), "-f", "mpegts", "-flush_packets", "1", "-muxdelay", "0", "-muxpreload", "0", "pipe:1");
   const texts = X("texts") || {};
   textSent = JSON.stringify(texts);
   const box = alertBox(c), images = box ? { [ALERT_FILE]: alertNow ? alertPng(c, box) : ALERT_IDLE } : {};
@@ -728,7 +731,7 @@ const inSight = () => document.visibilityState !== "hidden" && dockDocs().some((
 async function askPauseClips(c, what) {
   if (c.s.pause_clips === "pause") return true;
   if (c.s.pause_clips === "keep" || !(c.glint.status || {}).recording || lrecOn() || !inSight()) return false;
-  const a = await c.confirm({ title: t("Pause clipping?"), text: what === "stream" ? t("Clipping keeps the last minutes in memory while you stream. Pausing it frees your PC for the stream. It resumes when the stream ends. You can set this for good in Settings, Output.") : t("Clipping keeps the last minutes in memory while you record. Pausing it frees your PC for the recording. It resumes when the recording ends. You can set this for good in Settings, Output."), ok: t("Pause clipping"), cancel: t("Keep clipping") });
+  const a = await c.confirm({ title: t("Pause clipping?"), text: what === "stream" ? t("Pausing it frees your PC for the stream. It resumes when the stream ends.") : t("Pausing it frees your PC for the recording. It resumes when the recording ends."), ok: t("Pause clipping"), cancel: t("Keep clipping") });
   return a === "yes";
 }
 function take(st) {
@@ -858,7 +861,7 @@ function pickSync(c) {
   if (lastSource && lastSource !== c.s.source) c.s.source_picked = true;
   lastSource = c.s.source;
 }
-function videoRows(c, part = "") {
+function videoRows(c, part = "", mode = obsMode) {
   const g = c.glint, mon = monitorOf(c);
   const cap = (g.monitors || []).find((m) => m.index === g.settings.monitor) || mon;
   const heights = [720, 900, 1080, 1440].filter((h) => h < mon.height);
@@ -870,18 +873,18 @@ function videoRows(c, part = "") {
   const picked = (wins || []).find((x) => x.hwnd === c.s.window_hwnd);
   const winOpts = [[0, wins ? t("Pick a window") : t("Looking for windows…")], ...(!picked && c.s.window_title ? [[c.s.window_hwnd, `${c.s.window_title} (${t("not open")})`]] : []), ...(wins || []).map((x) => [x.hwnd, `${x.title.slice(0, 60)} · ${x.exe}`])];
   const game = (g.status && g.status.game) || "";
-  const base = () => c.row(t("What to show"), kind === "game" ? (game ? t("Only {game}. While it is minimized or closed, the picture is black", { game }) : t("Only the game Glint sees. While none is on screen, the picture is black"))
-      : kind === "window" ? t("Only one window, whatever is in front of it. Needs Windows 11") : t("A whole screen, with everything on it"),
+  const base = () => c.row(t("Capture"), kind === "game" ? (game ? t("Only {game}. While it is minimized or closed, the picture is black", { game }) : t("Only the game Glint sees. While none is on screen, the picture is black"))
+      : kind === "window" ? t("Only one window, whatever is in front of it. Needs Windows 11") : "",
       c.select("source", [["monitor", t("Display")], ["game", t("Game")], ["window", t("Window")]]))
-    + (kind === "window" ? c.row(t("Window"), t("A window that stands still sends no new picture. Minimized, it shows black"), `${c.select("window_hwnd", winOpts, true)}<button class="btn sm" data-pact="wins">${t("Refresh")}</button>`) : "")
-    + (kind === "monitor" ? c.row(t("Monitor"), t("The screen that is shown"), c.select("monitor", [[-1, t("Capture monitor ({name})", { name: cap.name })], ...(g.monitors || []).map((m) => [m.index, `${m.name} · ${m.width}×${m.height}`])], true)) : "")
-    + c.row(t("Resolution"), t("The canvas is {size}", { size: `${w}×${h}` }), c.select("height", [...heights.map((x) => [x, `${x}p`]), [0, t("Native")]], true))
-    + frameRateRow(c, obsMode);
+    + (kind === "window" ? c.row(t("Window"), t("Shows black when minimized"), `${c.select("window_hwnd", winOpts, true)}<button class="btn sm" data-pact="wins">${t("Refresh")}</button>`) : "")
+    + (kind === "monitor" ? c.row(t("Monitor"), "", c.select("monitor", [[-1, t("Capture monitor ({name})", { name: cap.name })], ...(g.monitors || []).map((m) => [m.index, `${m.name} · ${m.width}×${m.height}`])], true)) : "")
+    + c.row(t("Resolution"), "", c.select("height", [...heights.map((x) => [x, `${x}p`]), [0, t("Native")]], true))
+    + frameRateRow(c, mode);
   const out = () => pauseClipsRow(c) + c.row(t("Bitrate"), t("Twitch takes up to about 6000 kbps. Stay under your upload speed"), `${c.number("bitrate", 500, 51000, 100)}<span class="st-unit">kbps</span>`)
-    + c.row(t("Encoder"), t("Auto uses your graphics card: {name}", { name: encName[encoderOf({ s: { encoder: "auto" }, glint: g })] }), c.select("encoder", [["auto", t("Auto")], ["nvenc", encName.nvenc], ["amf", encName.amf], ["qsv", encName.qsv], ["x264", t("x264 (CPU, heavy)")]]));
+    + c.row(t("Encoder"), "", c.select("encoder", [["auto", t("Auto")], ["nvenc", encName.nvenc], ["amf", encName.amf], ["qsv", encName.qsv], ["x264", t("x264 (CPU, heavy)")]]));
   return part === "base" ? base() : part === "out" ? out() : base() + out();
 }
-const pauseClipsRow = (c) => c.row(t("Clipping while recording or streaming"), t("Clipping resumes when the recording or stream ends"),
+const pauseClipsRow = (c) => c.row(t("Clipping while recording or streaming"), "",
   c.select("pause_clips", [["ask", t("Ask me")], ["pause", t("Pause it")], ["keep", t("Keep it running")]]));
 function frameRateRow(c, mode) {
   const streamRow = () => c.row(t("Frame rate"), "", c.select("fps", [[30, "30 fps"], [60, "60 fps"]], true));
@@ -890,44 +893,51 @@ function frameRateRow(c, mode) {
   if (r.video === "clips") return "";
   if (r.video === "stream") return streamRow();
   r.fps = recFps(c);
-  return c.row(t("Frame rate"), r.fps > 60 && ext ? t("Above 60 fps only the recording has it: the stream stays at {fps} fps. The screen is captured at {rate} fps", { fps: streamFps(c), rate: r.fps }) : "",
+  return c.row(t("Frame rate"), r.fps > 60 && ext ? t("The stream stays at {fps} fps. The screen is captured at {rate} fps", { fps: streamFps(c), rate: r.fps }) : "",
     c.select("rec.fps", REC_FPS.filter(Boolean).map((f) => [f, `${f} fps`]), true));
 }
-function recRows(c, withFrameRate = false) {
+function recSame(r, on) {
+  if (on === (r.video === "clips")) return r;
+  const { before, ...rest } = r;
+  return on ? { ...rest, video: "clips", before: r.video } : { ...rest, video: before === "stream" ? "stream" : "own" };
+}
+const recSameRow = (c) => c.row(t("Same settings as clips"), t("Clipping has to be on. Cameras and text are left out"),
+  `<label class="switch"><input type="checkbox" data-pact="rec-same"${clipsMode(c) ? " checked" : ""}><i></i></label>`);
+const recFromRow = (c) => (ext && !clipsMode(c) ? c.row(t("Picture"), recOpts(c).video === "stream" ? t("The stream's quality, no extra load") : t("While live this is a second encode"),
+  c.select("rec.video", [["own", t("Own settings")], ["stream", t("Same as the stream")]])) : "");
+function recQualityRows(c) {
   const r = recOpts(c);
+  if (r.video !== "own") return "";
   const encName = { nvenc: "NVIDIA NVENC", amf: "AMD AMF", qsv: "Intel Quick Sync", x264: t("CPU") };
-  const { h } = sizeOf(c);
+  const { w, h } = sizeOf(c);
   const heights = [720, 1080, 1440].filter((x) => x < h);
   if (r.height && !heights.includes(r.height)) r.height = 0;
-  const own = r.video === "own";
-  const videoHint = own ? (ext ? t("The recording is encoded on its own, at the quality below. While live this is a second encode") : t("The scene is encoded at the quality below"))
-    : r.video === "clips" ? t("Glint's capture as clips have it, at its quality, with no second encode. Only the screen: the scene's other sources are left out")
-    : t("A copy of the stream's picture: no extra load, the stream's quality");
-  let rows = c.row(t("Video"), videoHint,
-    c.select("rec.video", [["own", t("Own settings")], ...(ext ? [["stream", t("Same as the stream")]] : []), ["clips", t("Same as clips")]]));
-  if (own) {
-    rows += c.row(t("Encoder"), r.encoder === "auto" ? t("Auto uses your graphics card: {name}", { name: encName[encoderOf(c)] }) : "", c.select("rec.encoder", [["auto", t("Auto")], ["nvenc", encName.nvenc], ["amf", encName.amf], ["qsv", encName.qsv], ["x264", encName.x264]]))
-      + c.row(t("Codec"), r.codec === "av1" ? t("AV1 needs an NVIDIA RTX 40, AMD RX 7000 or Intel Arc card or newer") : r.codec === "hevc" ? t("Smaller files at the same quality. Some older players cannot play it") : "",
-        c.select("rec.codec", [["h264", "H.264"], ["hevc", "HEVC (H.265)"], ["av1", "AV1"]]))
-      + c.row(t("Rate control"), "", c.select("rec.rc", [["cqp", t("Constant quality (CQP)")], ["cbr", t("Constant bitrate (CBR)")]]))
-      + (r.rc === "cqp"
-        ? c.row(t("Quality level"), t("Lower is better and larger. 20 is a good start"), c.select("rec.cq", REC_CQ.map((q) => [q, String(q)]), true))
-        : c.row(t("Bitrate"), "", `${c.number("rec.kbps", 1000, 200000, 500)}<span class="st-unit">kbps</span>`))
-      + c.row(t("Resolution"), "", c.select("rec.height", [[0, `${t("Same as canvas")} (${sizeOf(c).w}×${h})`], ...heights.map((x) => [x, `${x}p`])], true))
-      + (withFrameRate ? frameRateRow(c, "record") : "");
-  }
-  rows += c.row(t("Format"), r.format === "mkv" ? t("MKV. Both formats stay playable if the PC stops in the middle") : t("MP4 plays everywhere. Both formats stay playable if the PC stops in the middle"), c.select("rec.format", [["mp4", "MP4"], ["mkv", "MKV"]]))
-    + c.row(t("Audio tracks"), r.tracks === "separate" ? t("The mix first, then each sound source on its own track, as in Glint's clips") : t("Everything mixed into one track"),
-      c.select("rec.tracks", [["separate", t("Separate tracks")], ["mixed", t("One mixed track")]]))
-    + (r.video === "clips" ? "" : c.row(t("Audio bitrate"), "", c.select("rec.audio_kbps", [128, 160, 192, 256, 320].map((k) => [k, `${k} kbps`]), true)))
-    + (ext && r.video !== "clips" ? c.row(t("Start recording when going live"), "", c.toggle("rec.auto")) : "")
-    + (r.video !== "clips" ? pauseClipsRow(c) : "");
-  return rows;
+  return (r.height || ext ? c.row(t("Recording resolution"), "", c.select("rec.height", [[0, `${t("Same as canvas")} (${w}×${h})`], ...heights.map((x) => [x, `${x}p`])], true)) : "")
+    + c.row(t("Rate control"), "", c.select("rec.rc", [["cqp", t("Constant quality (CQP)")], ["cbr", t("Constant bitrate (CBR)")]]))
+    + (r.rc === "cqp"
+      ? c.row(t("Quality level"), t("Lower is better and larger. 20 is a good start"), c.select("rec.cq", [...new Set([...REC_CQ, r.cq])].sort((a, b) => a - b).map((q) => [q, String(q)]), true))
+      : c.row(t("Bitrate"), "", `${c.number("rec.kbps", 1000, 200000, 500)}<span class="st-unit">kbps</span>`))
+    + c.row(t("Encoder"), r.encoder === "auto" ? t("Auto uses your graphics card: {name}", { name: encName[encoderOf(c)] }) : "", c.select("rec.encoder", [["auto", t("Auto")], ["nvenc", encName.nvenc], ["amf", encName.amf], ["qsv", encName.qsv], ["x264", encName.x264]]))
+    + c.row(t("Codec"), r.codec === "hevc" ? t("Smaller files at the same quality. Some older players cannot play it") : "",
+      c.select("rec.codec", [["h264", "H.264"], ["hevc", "HEVC (H.265)"]]));
 }
+function recSoundRows(c) {
+  const r = recOpts(c);
+  return c.row(t("Audio tracks"), r.tracks === "separate" ? t("The mix first, then each sound source on its own track, as in Glint's clips") : t("Everything mixed into one track"),
+    c.select("rec.tracks", [["separate", t("Separate tracks")], ["mixed", t("One mixed track")]]))
+    + (r.video === "clips" ? "" : c.row(t("Audio bitrate"), "", c.select("rec.audio_kbps", [128, 160, 192, 256, 320].map((k) => [k, `${k} kbps`]), true)));
+}
+const recFormatRow = (c) => c.row(t("Format"), t("Stays playable if the PC stops in the middle"), c.select("rec.format", [["mp4", "MP4"], ["mkv", "MKV"]]));
+const recRows = (c) => recSameRow(c) + recFromRow(c) + recQualityRows(c) + recSoundRows(c) + recFormatRow(c)
+  + (clipsMode(c) ? "" : (ext ? c.row(t("Start recording when going live"), "", c.toggle("rec.auto")) : "") + pauseClipsRow(c));
+const clipsRow = (c) => c.row(t("From the clip settings"), esc(capSummary()), `<button class="btn sm" data-act="cap-side" data-side="recording">${t("Open Clips")}</button>`);
+const capVideoRows = (c) => recSameRow(c) + (clipsMode(c) ? clipsRow(c) : recFromRow(c) + videoRows(c, "base", "record") + recQualityRows(c) + pauseClipsRow(c));
+const capFileRows = (c) => recFormatRow(c)
+  + c.row(t("Recordings folder"), "", `<input class="field" type="text" data-set="record_folder" value="${esc(c.glint.settings.record_folder || "Recordings")}" spellcheck="false" style="width:200px">`);
 function cameraRows(c) {
   if (typeof c.confirm !== "function") return "";
   if (!["ask", "allow", "deny"].includes(c.s.camera_access)) c.s.camera_access = "ask";
-  return c.row(t("Camera in the preview"), t("Whether Glint may open your camera to show it in the preview. A camera in your scene is recorded either way"),
+  return c.row(t("Camera in the preview"), t("A camera in your scene is recorded either way"),
     c.select("camera_access", [["ask", t("Ask me")], ["allow", t("Allowed")], ["deny", t("Not allowed")]]));
 }
 function audioRows(c) {
@@ -949,15 +959,15 @@ function audioRows(c) {
   const inRow = (x, i) => { const names = (x.out ? audioDevs.outputs : audioDevs.inputs).map((d) => d.name);
     return c.row(x.out ? t("Audio output capture") : t("Audio input capture"), x.out ? t("What plays on this output") : "", `<select class="field st-app" data-set="${c.key(`mix.inputs.${i}.device`)}"><option value="">${esc(t("Pick a device"))}</option>${[...new Set([...names, ...(x.device ? [x.device] : [])])].map((n) => `<option value="${esc(n)}"${n === x.device ? " selected" : ""}>${esc(names.includes(n) ? n : `${n} (${t("not connected")})`)}</option>`).join("")}</select>${vol(`inputs.${i}`, !x.on)}${sw(`inputs.${i}`)}${del("mix-in-del", i)}`) + pane(`inputs.${i}`); };
   const outNames = audioDevs.outputs.map((d) => d.name), mo = m.monitor.device;
-  return c.row(t("Desktop audio"), t("Everything this PC plays: the game, Discord, music. Switch it off to choose programs one by one"), `${dev("desktop", audioDevs.outputs)}${vol("desktop", !m.desktop.on)}${sw("desktop")}`) + pane("desktop")
+  return c.row(t("Desktop audio"), "", `${dev("desktop", audioDevs.outputs)}${vol("desktop", !m.desktop.on)}${sw("desktop")}`) + pane("desktop")
     + c.row(t("Microphone"), "", `${dev("mic", audioDevs.inputs)}${vol("mic", !m.mic.on)}${sw("mic")}`) + pane("mic")
-    + c.row(t("Push to talk"), m.mic.ptt ? t("The microphone is heard only while the Push to talk key is held. Set the key on the Keybinds page") : "", c.toggle("mix.mic.ptt"))
+    + c.row(t("Push to talk"), m.mic.ptt ? t("Set the key on the Keybinds page") : "", c.toggle("mix.mic.ptt"))
     + part(t("Game audio"), !split ? t("Part of desktop audio") : game ? t("Only the sound of {game}", { game }) : t("Only the sound of the game Glint sees"), "game")
     + part(t("Discord"), !split ? t("Part of desktop audio") : t("Voice chat and Discord's own sounds"), "discord")
     + m.apps.map(appRow).join("")
-    + c.row(t("Other programs"), !split ? t("Switch desktop audio off to add programs one by one") : t("The sound of more programs, such as a browser or a music player"), `<button class="btn sm" data-pact="mix-app-add"${split && m.apps.length < 8 ? "" : " disabled"}>${t("Add a program")}</button>`)
+    + c.row(t("Other programs"), !split ? t("Switch desktop audio off to add programs one by one") : "", `<button class="btn sm" data-pact="mix-app-add"${split && m.apps.length < 8 ? "" : " disabled"}>${t("Add a program")}</button>`)
     + m.inputs.map(inRow).join("")
-    + c.row(t("More inputs"), t("Another microphone, a virtual mic or cable, a capture card's sound or an audio interface"), `<button class="btn sm" data-pact="mix-in-add"${m.inputs.length < MAX_INPUTS ? "" : " disabled"}>${t("Add an input")}</button><button class="btn sm" data-pact="mix-out-add"${m.inputs.length < MAX_INPUTS ? "" : " disabled"}>${t("Add an output")}</button>`)
+    + c.row(t("More inputs"), "", `<button class="btn sm" data-pact="mix-in-add"${m.inputs.length < MAX_INPUTS ? "" : " disabled"}>${t("Add an input")}</button><button class="btn sm" data-pact="mix-out-add"${m.inputs.length < MAX_INPUTS ? "" : " disabled"}>${t("Add an output")}</button>`)
     + c.row(t("Monitoring"), t("Sources with the headphones button on in the Studio's mixer are heard here while live or recording"),
       `${c.select("mix.monitor.device", [["", t("Windows default")], ...(mo && !outNames.includes(mo) ? [[mo, `${mo} (${t("not connected")})`]] : []), ...outNames.map((n) => [n, n])])}<input class="range st-vol" type="range" min="0" max="150" step="5" data-set="${c.key("mix.monitor.vol")}" data-num value="${m.monitor.vol}"><span class="range-val">${m.monitor.vol}%</span>`);
 }
@@ -1030,7 +1040,7 @@ function askCamera(c) {
   camAsking = (async () => {
     const answer = await c.confirm({
       title: t("Let Glint use your camera?"),
-      text: t("Glint opens your camera to show it in the preview. Nothing is recorded or sent until you record or go live. You can change this in the Recording settings, under Video."),
+      text: t("Glint opens your camera to show it in the preview. Nothing is recorded or sent until you record or go live."),
       ok: t("Allow"), cancel: t("Don't allow"),
     });
     if (!answer) camSkipped = true;
@@ -1281,7 +1291,7 @@ function propsHtml(c, sc = workScene(c), withVf = true) {
     ${place}${size}
     ${row(t("Opacity"), n("opacity", x.opacity, 5, 100, "%"))}
     ${row("", `<button class="btn sm" data-pact="web-reload">${t("Refresh page")}</button><button class="btn sm" data-pact="fit">${t("Fit")}</button><button class="btn sm" data-pact="reset">${t("Reset")}</button>`)}
-    <div class="st-none">${t("Shows a web page, such as a Streamlabs or StreamElements widget. A see-through page background stays see-through on the stream. Use Filters, Colour key, if a page has a solid background.")}</div>`;
+    <div class="st-none">${t("Shows a web page, such as a Streamlabs or StreamElements widget. For a solid background, use Filters, Colour key.")}</div>`;
   if (x.type === "color") return `${name}${locked}${row(t("Colour"), `<input type="color" class="st-color" data-native data-st="color" value="${x.color}" title="${esc(t("Colour"))}">`)}${place}${size}
     ${row(t("Turn"), n("rot", x.rot, -180, 180, "°"))}${row(t("Opacity"), n("opacity", x.opacity, 5, 100, "%"))}`;
   const media = x.type !== "video" ? "" : row(t("Playback"), `<button class="btn sm${x.loop ? " on" : ""}" data-pact="vid-loop">${t("Loop")}</button>${x.audio === false ? `<span class="st-dim">${t("No sound in this file")}</span>` : `<button class="btn sm${x.sound ? " on" : ""}" data-pact="vid-sound">${t("Sound")}</button>${n("vol", x.vol, 0, 150, "%")}`}`)
@@ -1303,7 +1313,7 @@ function propsHtml(c, sc = workScene(c), withVf = true) {
       ${row(t("Opacity"), n("opacity", x.opacity, 5, 100, "%"))}
       ${row("", `<button class="btn sm${x.shadow ? " on" : ""}" data-pact="txt-shadow">${t("Shadow")}</button><button class="btn sm${x.bg ? " on" : ""}" data-pact="txt-bg">${t("Background")}</button>`)}
       ${x.type === "alert" && ext ? row("", `<button class="btn sm" data-pact="x-open" data-id="alerts">${ICON.alert}${t("Alert settings")}</button>`) : ""}
-      <div class="st-none">${x.type === "chat" ? t("Shows your Twitch and Kick chat on the stream, newest at the bottom.") : t("Shows follows, subs, gifts, bits and raids. Alert settings sets which, and how each one looks.")}</div>`;
+      <div class="st-none">${x.type === "chat" ? t("Shows your Twitch and Kick chat.") : t("Shows follows, subs, gifts, bits and raids.")}</div>`;
   }
   const names = [...new Set([...(devices || []), ...(x.device ? [x.device] : [])])];
   const device = x.type !== "camera" ? "" : row(t("Camera"), `<select class="field" data-st="device"><option value="">${esc(devices ? (names.length ? t("Pick a camera") : t("No camera found")) : t("Looking for cameras…"))}</option>${names.map((d) => `<option${d === x.device ? " selected" : ""}>${esc(d)}</option>`).join("")}</select><button class="btn sm" data-pact="devices">${t("Refresh")}</button>`);
@@ -1714,11 +1724,11 @@ function fxPanelHtml(c, key, label = partLabel(c, key)) {
   const f = fxOf(x), at = (k) => `mix.${key}.fx.${k}`;
   const rng = (k, min, max, step, unit, off) => `<input class="range" type="range" min="${min}" max="${max}" step="${step}" data-set="${c.key(at(k))}" data-num value="${f[k]}"${off ? " disabled" : ""}><span class="range-val">${f[k]} ${unit}</span>`;
   return `<div class="st-fx" data-fx="${esc(key)}"><div class="st-fx-head"><b>${esc(t("Filters: {name}", { name: label }))}</b><button class="st-ib" data-pact="fx-close" title="${esc(t("Close"))}">${ICON.close}</button></div>
-    ${c.row(t("Noise suppression"), t("Removes steady noise such as fans and hum. For voices"), c.toggle(at("denoise")))}
-    ${c.row(t("Noise gate"), t("Silent while quieter than the threshold"), `${rng("gate_db", -80, 0, 1, "dB", !f.gate)}${c.toggle(at("gate"))}`)}
-    ${c.row(t("Compressor"), t("Lowers what goes above the threshold by the ratio"), `${rng("comp_db", -60, 0, 1, "dB", !f.comp)}${c.select(at("comp_ratio"), [2, 3, 4, 6, 10].map((r) => [r, `${r}:1`]), true)}${c.toggle(at("comp"))}`)}
-    ${c.row(t("Limiter"), t("Never louder than the threshold"), `${rng("limit_db", -30, 0, 0.5, "dB", !f.limit)}${c.toggle(at("limit"))}`)}
-    ${c.row(t("Sync offset"), t("Delays the sound to match the picture"), rng("delay_ms", 0, 2000, 10, "ms"))}
+    ${c.row(t("Noise suppression"), "", c.toggle(at("denoise")))}
+    ${c.row(t("Noise gate"), "", `${rng("gate_db", -80, 0, 1, "dB", !f.gate)}${c.toggle(at("gate"))}`)}
+    ${c.row(t("Compressor"), "", `${rng("comp_db", -60, 0, 1, "dB", !f.comp)}${c.select(at("comp_ratio"), [2, 3, 4, 6, 10].map((r) => [r, `${r}:1`]), true)}${c.toggle(at("comp"))}`)}
+    ${c.row(t("Limiter"), "", `${rng("limit_db", -30, 0, 0.5, "dB", !f.limit)}${c.toggle(at("limit"))}`)}
+    ${c.row(t("Sync offset"), "", rng("delay_ms", 0, 2000, 10, "ms"))}
   </div>`;
 }
 const meterHtml = (key) => `<div class="st-meter" data-meter="${esc(key)}"><b></b><i></i></div>`;
@@ -2095,7 +2105,7 @@ function dockDefs(c, mode) {
   ];
   if (mode === "stream") for (const d of X("docks") || []) if (d && d.id && !list.some((v) => v.id === d.id)) list.push(d);
   list.push({ id: "stats", title: t("Stats"), cls: "st-obs-stats", w: 0.9, extra: true, body: () => `<div class="st-stats">${statsHtml(c)}</div>` });
-  list.push({ id: "notes", title: t("Notes"), cls: "st-obs-notes", w: 1, extra: true, body: () => `<div class="st-notes-w"><textarea class="field st-notes" spellcheck="true" placeholder="${esc(t("Notes for this stream: talking points, a checklist, links"))}">${esc(typeof c.s.notes === "string" ? c.s.notes : "")}</textarea></div>` });
+  list.push({ id: "notes", title: t("Notes"), cls: "st-obs-notes", w: 1, extra: true, body: () => `<div class="st-notes-w"><textarea class="field st-notes" spellcheck="true" placeholder="${esc(t("Notes for this stream"))}">${esc(typeof c.s.notes === "string" ? c.s.notes : "")}</textarea></div>` });
   return list;
 }
 function dockOrder(c, mode, defs) {
@@ -2488,7 +2498,7 @@ function obsHtml(c, mode) {
   const modal = rpPane === "settings" ? settingsHtml(c, mode) : rpPane === "add" ? addWinHtml(c, sc) : rpPane === "audio" ? audioWinHtml(c) : rpPane === "layout" ? layoutWinHtml(c, mode) : rpPane.startsWith("x:") ? extWinHtml(rpPane.slice(2)) : "";
   const L = dockLay(c, mode), side = dockColHtml(c, mode), rowHtml = dockRowHtml(c, mode);
   return `<div class="st-obs${side ? " st-obs-side" : ""}${rowHtml ? "" : " st-obs-norow"}" data-mode="${mode}" style="--dock-h:${rowHtml ? L.h : 0}px;--side-w:${L.sw}px">
-    <div class="st-obs-preview" title="${esc(t("Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop. Drop a picture or video here to add it."))}">${stageHtml(c, sc, true)}${camNoteHtml(c, sc)}${win}</div>
+    <div class="st-obs-preview" title="${esc(t("Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop."))}">${stageHtml(c, sc, true)}${camNoteHtml(c, sc)}${win}</div>
     <div class="st-obs-bar"><div class="st-dk-grip" title="${esc(t("Drag to size the docks"))}"></div><span class="st-obs-sel">${x ? esc(nameOf(x)) : t("No source selected")}</span>
       <button class="btn sm${rpPane === "props" ? " on" : ""}" data-pact="rp-props"${x ? "" : " disabled"}>${ICON.gear}${t("Properties")}</button>
       <button class="btn sm${rpPane === "filters" ? " on" : ""}" data-pact="rp-filters"${x && x.vf ? "" : " disabled"}>${ICON.fx}${t("Filters")}${x && vfCount(x) ? ` (${vfCount(x)})` : ""}</button>
@@ -2595,6 +2605,7 @@ function act(name, el, c) {
   if (name === "rec-start") { recStart(c); return true; }
   if (name === "rec-stop") { recStop(c); return true; }
   if (name === "rec-mark") { recMark(c); return true; }
+  if (name === "rec-same") { c.s.rec = recSame(recOpts(c), !clipsMode(c)); c.save(); c.render(); return true; }
   if (name === "wins") { askWindows(c, true); return true; }
   if (name === "mix-app-add" || name === "mix-in-add" || name === "mix-out-add") { const m = mixOf(c); if (name !== "mix-app-add" && m.inputs.length >= MAX_INPUTS) return true; (name === "mix-app-add" ? m.apps : m.inputs).push(name === "mix-app-add" ? { exe: "", on: true, vol: 100 } : { device: "", on: true, vol: 100, out: name === "mix-out-add" }); askAudioDevs(c); askWindows(c, true); c.save(); c.render(); return true; }
   if (name === "aud-add") { const m = mixOf(c), out = el.dataset.out === "1", device = el.dataset.dev || ""; if (device && m.inputs.length < MAX_INPUTS && !m.inputs.some((x) => x.device === device && x.out === out)) { m.inputs.push({ device, on: true, vol: 100, out }); mixOf(c); c.save(); } if (obsPage && rpPane === "audio") rpPane = ""; c.render(); return true; }
@@ -2725,10 +2736,10 @@ const LANG = {
     "Add a chapter marker to the recording": "녹화에 챕터 마커 추가",
     "Marker ({n})": "마커 ({n})",
     "Marker": "마커",
-    "Above 60 fps only the recording has it: the stream stays at {fps} fps. The screen is captured at {rate} fps": "60fps를 넘으면 녹화에만 적용돼요. 방송은 {fps}fps로 유지되고, 화면은 {rate}fps로 캡처돼요",
+    "The stream stays at {fps} fps. The screen is captured at {rate} fps": "방송은 {fps} fps로 나가요. 화면은 {rate} fps로 캡처해요",
     "Filters": "필터",
     "Push to talk": "눌러서 말하기",
-    "The microphone is heard only while the Push to talk key is held. Set the key on the Keybinds page": "눌러서 말하기 키를 누르고 있는 동안에만 마이크 소리가 나가요. 키는 단축키 페이지에서 정해요",
+    "Set the key on the Keybinds page": "키는 단축키 페이지에서 정해요",
     "Monitoring": "모니터링",
     "Sources with the headphones button on in the Studio's mixer are heard here while live or recording": "스튜디오 믹서에서 헤드폰 버튼을 켠 소스는 방송이나 녹화 중에 여기로 들려요",
     "Monitoring: on (heard on {device})": "모니터링: 켜짐 ({device}에서 들림)",
@@ -2745,13 +2756,20 @@ const LANG = {
     "Never louder than the threshold": "기준값보다 커지지 않아요",
     "Sync offset": "싱크 오프셋",
     "Delays the sound to match the picture": "화면에 맞게 소리를 늦춰요",
-    "The recording is encoded on its own, at the quality below. While live this is a second encode": "녹화는 아래 화질로 따로 인코딩돼요. 방송 중에는 인코딩이 한 번 더 돌아요",
-    "A copy of the stream's picture: no extra load, the stream's quality": "방송 화면을 그대로 복사해요. 부담이 늘지 않고 화질은 방송과 같아요",
+    "The stream's quality, no extra load": "방송과 같은 화질, 추가 부하 없음",
+    "Same settings as clips": "클립과 같은 설정",
+    "Clipping has to be on. Cameras and text are left out": "클립 기능이 켜져 있어야 해요. 카메라와 텍스트는 빠져요",
+    "Records what the replay buffer captures, with no extra load. Clipping has to be on. Cameras, text and other sources on the Record page are left out": "리플레이 버퍼가 캡처하는 화면을 추가 부하 없이 녹화해요. 클리핑이 켜져 있어야 해요. 녹화 페이지의 카메라, 텍스트 등 다른 소스는 들어가지 않아요",
+    "While live this is a second encode": "방송 중에는 인코딩이 한 번 더 돌아요",
+    "Recording resolution": "녹화 해상도",
+    "The scene is scaled down to this": "장면을 이 크기로 줄여요",
+    "From the clip settings": "클립 설정 사용",
+    "Open Clips": "클립 열기",
+    "Files": "파일",
     "Own settings": "별도 설정",
     "Same as the stream": "방송과 같게",
     "CPU": "CPU",
     "Codec": "코덱",
-    "AV1 needs an NVIDIA RTX 40, AMD RX 7000 or Intel Arc card or newer": "AV1은 NVIDIA RTX 40, AMD RX 7000, Intel Arc 이상의 그래픽 카드가 필요해요",
     "Smaller files at the same quality. Some older players cannot play it": "같은 화질에 파일이 더 작아요. 일부 오래된 플레이어는 재생하지 못해요",
     "Rate control": "비트레이트 제어",
     "Constant quality (CQP)": "고정 화질 (CQP)",
@@ -2759,8 +2777,7 @@ const LANG = {
     "Quality level": "화질 수준",
     "Lower is better and larger. 20 is a good start": "낮을수록 화질이 좋고 파일이 커져요. 20부터 시작해 보세요",
     "Format": "형식",
-    "MKV. Both formats stay playable if the PC stops in the middle": "MKV. 두 형식 모두 PC가 중간에 멈춰도 재생할 수 있어요",
-    "MP4 plays everywhere. Both formats stay playable if the PC stops in the middle": "MP4는 어디서나 재생돼요. 두 형식 모두 PC가 중간에 멈춰도 재생할 수 있어요",
+    "Stays playable if the PC stops in the middle": "중간에 PC가 꺼져도 재생할 수 있어요",
     "Audio tracks": "오디오 트랙",
     "The mix first, then each sound source on its own track, as in Glint's clips": "Glint 클립처럼 믹스가 먼저, 그다음 소리마다 트랙이 따로 있어요",
     "Everything mixed into one track": "모든 소리를 한 트랙에 섞어요",
@@ -2782,7 +2799,6 @@ const LANG = {
     "Pick a device": "장치 선택",
     "Other programs": "다른 프로그램",
     "Switch desktop audio off to add programs one by one": "프로그램을 하나씩 추가하려면 데스크톱 오디오를 끄세요",
-    "The sound of more programs, such as a browser or a music player": "브라우저나 음악 플레이어 같은 다른 프로그램의 소리",
     "Add a program": "프로그램 추가",
     "More inputs": "추가 입력",
     "Another microphone, a capture card's sound or an audio interface": "다른 마이크, 캡처 카드 소리, 오디오 인터페이스",
@@ -2906,7 +2922,7 @@ const LANG = {
     "Reset": "초기화",
     "Preview on": "미리 보기 켜짐",
     "Preview off": "미리 보기 꺼짐",
-    "Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop. Drop a picture or video here to add it.": "끌어서 옮겨요. 모서리를 끌면 크기가 바뀌고, Shift를 누르면 늘어나고, Alt를 누르면 잘려요. 사진이나 동영상을 여기에 끌어다 놓으면 추가돼요.",
+    "Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop.": "끌어서 옮겨요. 모서리를 끌면 크기가 바뀌고, Shift를 누르면 늘어나고, Alt를 누르면 잘려요.",
     "Blur": "블러",
     "Picture": "사진",
     "Strength": "강도",
@@ -2930,15 +2946,12 @@ const LANG = {
     "Preview": "미리 보기",
     "Only {game}. While it is minimized or closed, the picture is black": "{game}만 보여 줘요. 최소화되거나 닫혀 있는 동안에는 검은 화면이 나와요",
     "Only the game Glint sees. While none is on screen, the picture is black": "Glint가 인식한 게임만 보여 줘요. 화면에 게임이 없는 동안에는 검은 화면이 나와요",
-    "A window that stands still sends no new picture. Minimized, it shows black": "움직임이 없는 창은 새 화면을 보내지 않아요. 최소화하면 검은 화면이 나와요",
+    "Shows black when minimized": "최소화하면 검게 보여요",
     "The screen that is shown": "보여 줄 화면",
     "The canvas is {size}": "캔버스 크기는 {size}예요",
-    "The scene is encoded at the quality below": "장면을 아래 화질로 인코딩해요",
-    "Glint's capture as clips have it, at its quality, with no second encode. Only the screen: the scene's other sources are left out": "클립과 같은 Glint 캡처를 같은 화질로 써요. 인코딩을 한 번 더 하지 않아요. 화면만 녹화되고 장면의 다른 소스는 빠져요",
-    "Same as clips": "클립과 같게",
     "Same as canvas": "캔버스와 같게",
-    "Whether Glint may open your camera to show it in the preview. A camera in your scene is recorded either way": "미리 보기에 보여 주려고 Glint가 카메라를 열어도 되는지예요. 장면에 있는 카메라는 어느 쪽이든 녹화돼요",
-    "Glint opens your camera to show it in the preview. Nothing is recorded or sent until you record or go live. You can change this in the Recording settings, under Video.": "Glint가 미리 보기에 보여 주려고 카메라를 열어요. 녹화하거나 방송을 시작하기 전에는 아무것도 녹화되거나 전송되지 않아요. 녹화 설정의 동영상에서 바꿀 수 있어요.",
+    "A camera in your scene is recorded either way": "장면에 있는 카메라는 어느 쪽이든 녹화돼요",
+    "Glint opens your camera to show it in the preview. Nothing is recorded or sent until you record or go live.": "미리보기에 보여 주려고 카메라를 켜요. 녹화하거나 방송을 시작하기 전에는 아무것도 녹화되거나 전송되지 않아요.",
     "Recording now": "녹화 중",
     "As in Settings, Video ({what})": "설정의 동영상대로 ({what})",
     "The LUT and the chroma key show in the recording and the stream, not on this preview.": "LUT와 크로마 키는 이 미리 보기가 아니라 녹화와 방송에 나타나요.",
@@ -2957,8 +2970,8 @@ const LANG = {
     "Switch to scene 8": "장면 8(으)로 전환",
     "Switch to scene 9": "장면 9(으)로 전환",
     "Pause clipping?": "클리핑을 일시 정지할까요?",
-    "Clipping keeps the last minutes in memory while you stream. Pausing it frees your PC for the stream. It resumes when the stream ends. You can set this for good in Settings, Output.": "클리핑은 방송하는 동안에도 최근 몇 분을 메모리에 담아 둬요. 일시 정지하면 PC가 방송에 집중할 수 있어요. 방송이 끝나면 다시 시작돼요. 설정의 출력에서 항상 이렇게 하도록 정할 수 있어요.",
-    "Clipping keeps the last minutes in memory while you record. Pausing it frees your PC for the recording. It resumes when the recording ends. You can set this for good in Settings, Output.": "클리핑은 녹화하는 동안에도 최근 몇 분을 메모리에 담아 둬요. 일시 정지하면 PC가 녹화에 집중할 수 있어요. 녹화가 끝나면 다시 시작돼요. 설정의 출력에서 항상 이렇게 하도록 정할 수 있어요.",
+    "Pausing it frees your PC for the stream. It resumes when the stream ends.": "일시 정지하면 PC가 방송에 집중할 수 있어요. 방송이 끝나면 다시 시작돼요.",
+    "Pausing it frees your PC for the recording. It resumes when the recording ends.": "일시 정지하면 PC가 녹화에 집중할 수 있어요. 녹화가 끝나면 다시 시작돼요.",
     "Pause clipping": "클리핑 일시 정지",
     "Keep clipping": "클리핑 계속하기",
     "Clipping while recording or streaming": "녹화나 방송 중 클리핑",
@@ -2985,11 +2998,11 @@ const LANG = {
     "Page size": "페이지 크기",
     "Custom CSS": "사용자 지정 CSS",
     "Refresh page": "페이지 새로 고침",
-    "Shows a web page, such as a Streamlabs or StreamElements widget. A see-through page background stays see-through on the stream. Use Filters, Colour key, if a page has a solid background.": "Streamlabs나 StreamElements 위젯 같은 웹 페이지를 보여 줘요. 페이지 배경이 투명하면 방송에서도 투명해요. 배경에 색이 있으면 필터의 색상 키를 사용하세요.",
+    "Shows a web page, such as a Streamlabs or StreamElements widget. For a solid background, use Filters, Colour key.": "Streamlabs나 StreamElements 위젯 같은 웹 페이지를 보여 줘요. 배경이 단색이면 필터의 색상 키를 쓰세요.",
     "Text size": "글자 크기",
     "Alert settings": "알림 설정",
-    "Shows your Twitch and Kick chat on the stream, newest at the bottom.": "Twitch와 Kick 채팅을 방송에 보여 줘요. 최신 채팅이 맨 아래에 나와요.",
-    "Shows follows, subs, gifts, bits and raids. Alert settings sets which, and how each one looks.": "팔로우, 구독, 구독 선물, 비트, 레이드를 보여 줘요. 무엇을 어떤 모양으로 보여 줄지는 알림 설정에서 정해요.",
+    "Shows your Twitch and Kick chat.": "Twitch와 Kick 채팅을 보여 줘요.",
+    "Shows follows, subs, gifts, bits and raids.": "팔로우, 구독, 구독 선물, 비트, 레이드를 보여 줘요.",
     "Edit Transform": "변형 편집",
     "Reset Transform": "변형 초기화",
     "Stretch to Screen": "화면에 맞게 늘리기",
@@ -3016,7 +3029,7 @@ const LANG = {
     "The mixer holds up to {n} extra devices. Remove one in Settings, under Audio.": "믹서에는 장치를 {n}개까지 더 추가할 수 있어요. 설정의 오디오에서 하나를 제거하세요.",
     "Stats": "통계",
     "Notes": "메모",
-    "Notes for this stream: talking points, a checklist, links": "이 방송의 메모: 할 이야기, 체크리스트, 링크",
+    "Notes for this stream": "이 방송의 메모",
     "Edit layout…": "배치 편집…",
     "Pick the scene that goes out": "내보낼 장면 선택",
     "What the scene is made of": "장면을 이루는 소스",
@@ -3110,10 +3123,10 @@ const LANG = {
     "Add a chapter marker to the recording": "Πρόσθεσε σημάδι κεφαλαίου στην εγγραφή",
     "Marker ({n})": "Σημάδι ({n})",
     "Marker": "Σημάδι",
-    "Above 60 fps only the recording has it: the stream stays at {fps} fps. The screen is captured at {rate} fps": "Πάνω από 60 fps ισχύει μόνο για την εγγραφή: η μετάδοση μένει στα {fps} fps. Η οθόνη καταγράφεται στα {rate} fps",
+    "The stream stays at {fps} fps. The screen is captured at {rate} fps": "Η μετάδοση μένει στα {fps} fps. Η οθόνη καταγράφεται στα {rate} fps",
     "Filters": "Φίλτρα",
     "Push to talk": "Πάτα για να μιλήσεις",
-    "The microphone is heard only while the Push to talk key is held. Set the key on the Keybinds page": "Το μικρόφωνο ακούγεται μόνο όσο κρατάς πατημένο το πλήκτρο. Όρισε το πλήκτρο στη σελίδα Συντομεύσεις",
+    "Set the key on the Keybinds page": "Όρισε το πλήκτρο στη σελίδα Συντομεύσεις",
     "Monitoring": "Παρακολούθηση",
     "Sources with the headphones button on in the Studio's mixer are heard here while live or recording": "Οι πηγές με ενεργό το κουμπί ακουστικών στον μίκτη του Studio ακούγονται εδώ κατά τη μετάδοση ή την εγγραφή",
     "Monitoring: on (heard on {device})": "Παρακολούθηση: ενεργή (ακούγεται στο {device})",
@@ -3130,13 +3143,20 @@ const LANG = {
     "Never louder than the threshold": "Ποτέ πιο δυνατά από το όριο",
     "Sync offset": "Μετατόπιση συγχρονισμού",
     "Delays the sound to match the picture": "Καθυστερεί τον ήχο ώστε να ταιριάζει με την εικόνα",
-    "The recording is encoded on its own, at the quality below. While live this is a second encode": "Η εγγραφή κωδικοποιείται χωριστά, με την ποιότητα παρακάτω. Κατά τη μετάδοση γίνεται δεύτερη κωδικοποίηση",
-    "A copy of the stream's picture: no extra load, the stream's quality": "Αντίγραφο της εικόνας της μετάδοσης: χωρίς επιπλέον φόρτο, με την ποιότητα της μετάδοσης",
+    "The stream's quality, no extra load": "Η ποιότητα της μετάδοσης, χωρίς επιπλέον φόρτο",
+    "Same settings as clips": "Ίδιες ρυθμίσεις με τα κλιπ",
+    "Clipping has to be on. Cameras and text are left out": "Τα κλιπ πρέπει να είναι ενεργά. Χωρίς κάμερες και κείμενο",
+    "Records what the replay buffer captures, with no extra load. Clipping has to be on. Cameras, text and other sources on the Record page are left out": "Καταγράφει ό,τι έχει το buffer επανάληψης, χωρίς επιπλέον φόρτο. Η καταγραφή κλιπ πρέπει να είναι ενεργή. Οι κάμερες, τα κείμενα και οι άλλες πηγές της σελίδας Εγγραφής μένουν έξω",
+    "While live this is a second encode": "Κατά τη μετάδοση γίνεται δεύτερη κωδικοποίηση",
+    "Recording resolution": "Ανάλυση εγγραφής",
+    "The scene is scaled down to this": "Η σκηνή μικραίνει σε αυτό το μέγεθος",
+    "From the clip settings": "Από τις ρυθμίσεις των κλιπ",
+    "Open Clips": "Άνοιγμα Κλιπ",
+    "Files": "Αρχεία",
     "Own settings": "Δικές της ρυθμίσεις",
     "Same as the stream": "Ίδια με τη μετάδοση",
     "CPU": "CPU",
     "Codec": "Codec",
-    "AV1 needs an NVIDIA RTX 40, AMD RX 7000 or Intel Arc card or newer": "Το AV1 χρειάζεται κάρτα NVIDIA RTX 40, AMD RX 7000 ή Intel Arc ή νεότερη",
     "Smaller files at the same quality. Some older players cannot play it": "Μικρότερα αρχεία με την ίδια ποιότητα. Κάποιες παλιές εφαρμογές δεν το παίζουν",
     "Rate control": "Έλεγχος ρυθμού",
     "Constant quality (CQP)": "Σταθερή ποιότητα (CQP)",
@@ -3144,8 +3164,7 @@ const LANG = {
     "Quality level": "Επίπεδο ποιότητας",
     "Lower is better and larger. 20 is a good start": "Χαμηλότερο σημαίνει καλύτερο και μεγαλύτερο. Το 20 είναι καλή αρχή",
     "Format": "Μορφή",
-    "MKV. Both formats stay playable if the PC stops in the middle": "MKV. Και οι δύο μορφές παίζουν ακόμη κι αν ο υπολογιστής σταματήσει στη μέση",
-    "MP4 plays everywhere. Both formats stay playable if the PC stops in the middle": "Το MP4 παίζει παντού. Και οι δύο μορφές παίζουν ακόμη κι αν ο υπολογιστής σταματήσει στη μέση",
+    "Stays playable if the PC stops in the middle": "Παίζει ακόμα κι αν σταματήσει ο υπολογιστής στη μέση",
     "Audio tracks": "Κομμάτια ήχου",
     "The mix first, then each sound source on its own track, as in Glint's clips": "Πρώτα η μίξη και μετά κάθε πηγή ήχου στο δικό της κομμάτι, όπως στα κλιπ του Glint",
     "Everything mixed into one track": "Όλα μαζί σε ένα κομμάτι",
@@ -3167,7 +3186,6 @@ const LANG = {
     "Pick a device": "Διάλεξε συσκευή",
     "Other programs": "Άλλα προγράμματα",
     "Switch desktop audio off to add programs one by one": "Απενεργοποίησε τον ήχο επιφάνειας εργασίας για να προσθέσεις προγράμματα ένα ένα",
-    "The sound of more programs, such as a browser or a music player": "Ο ήχος κι άλλων προγραμμάτων, όπως ενός browser ή ενός προγράμματος μουσικής",
     "Add a program": "Προσθήκη προγράμματος",
     "More inputs": "Περισσότερες είσοδοι",
     "Another microphone, a capture card's sound or an audio interface": "Άλλο μικρόφωνο, ο ήχος μιας κάρτας λήψης ή μια κάρτα ήχου",
@@ -3291,7 +3309,7 @@ const LANG = {
     "Reset": "Επαναφορά",
     "Preview on": "Προεπισκόπηση ενεργή",
     "Preview off": "Προεπισκόπηση ανενεργή",
-    "Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop. Drop a picture or video here to add it.": "Σύρε για μετακίνηση. Σύρε μια γωνία για αλλαγή μεγέθους, με Shift για τέντωμα, με Alt για περικοπή. Άφησε εδώ μια εικόνα ή ένα βίντεο για να το προσθέσεις.",
+    "Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop.": "Σύρε για μετακίνηση. Σύρε μια γωνία για αλλαγή μεγέθους, με Shift για τέντωμα, με Alt για περικοπή.",
     "Blur": "Θόλωμα",
     "Picture": "Εικόνα",
     "Strength": "Ένταση",
@@ -3315,15 +3333,12 @@ const LANG = {
     "Preview": "Προεπισκόπηση",
     "Only {game}. While it is minimized or closed, the picture is black": "Μόνο το {game}. Όσο είναι ελαχιστοποιημένο ή κλειστό, η εικόνα είναι μαύρη",
     "Only the game Glint sees. While none is on screen, the picture is black": "Μόνο το παιχνίδι που βλέπει το Glint. Όσο δεν υπάρχει κανένα στην οθόνη, η εικόνα είναι μαύρη",
-    "A window that stands still sends no new picture. Minimized, it shows black": "Ένα παράθυρο που δεν αλλάζει δεν στέλνει νέα εικόνα. Ελαχιστοποιημένο, δείχνει μαύρο",
+    "Shows black when minimized": "Δείχνει μαύρο όταν ελαχιστοποιηθεί",
     "The screen that is shown": "Η οθόνη που εμφανίζεται",
     "The canvas is {size}": "Ο καμβάς είναι {size}",
-    "The scene is encoded at the quality below": "Η σκηνή κωδικοποιείται με την παρακάτω ποιότητα",
-    "Glint's capture as clips have it, at its quality, with no second encode. Only the screen: the scene's other sources are left out": "Η λήψη του Glint όπως στα κλιπ, στην ίδια ποιότητα, χωρίς δεύτερη κωδικοποίηση. Μόνο η οθόνη: οι άλλες πηγές της σκηνής μένουν έξω",
-    "Same as clips": "Ίδια με τα κλιπ",
     "Same as canvas": "Ίδια με τον καμβά",
-    "Whether Glint may open your camera to show it in the preview. A camera in your scene is recorded either way": "Αν το Glint μπορεί να ανοίξει την κάμερά σας για να τη δείξει στην προεπισκόπηση. Μια κάμερα στη σκηνή καταγράφεται έτσι κι αλλιώς",
-    "Glint opens your camera to show it in the preview. Nothing is recorded or sent until you record or go live. You can change this in the Recording settings, under Video.": "Το Glint ανοίγει την κάμερά σας για να τη δείξει στην προεπισκόπηση. Τίποτα δεν καταγράφεται ή στέλνεται μέχρι να ξεκινήσετε εγγραφή ή μετάδοση. Μπορείτε να το αλλάξετε στις ρυθμίσεις Εγγραφής, στο Βίντεο.",
+    "A camera in your scene is recorded either way": "Μια κάμερα στη σκηνή καταγράφεται έτσι κι αλλιώς",
+    "Glint opens your camera to show it in the preview. Nothing is recorded or sent until you record or go live.": "Το Glint ανοίγει την κάμερά σας για την προεπισκόπηση. Τίποτα δεν καταγράφεται ή στέλνεται μέχρι να γράψετε ή να βγείτε ζωντανά.",
     "Recording now": "Εγγραφή τώρα",
     "As in Settings, Video ({what})": "Όπως στις Ρυθμίσεις, Βίντεο ({what})",
     "The LUT and the chroma key show in the recording and the stream, not on this preview.": "Το LUT και το chroma key φαίνονται στην εγγραφή και στη μετάδοση, όχι σε αυτή την προεπισκόπηση.",
@@ -3341,6 +3356,102 @@ const LANG = {
     "Switch to scene 7": "Μετάβαση στη σκηνή 7",
     "Switch to scene 8": "Μετάβαση στη σκηνή 8",
     "Switch to scene 9": "Μετάβαση στη σκηνή 9",
+    "Pause clipping?": "Παύση του clipping;",
+    "Pausing it frees your PC for the stream. It resumes when the stream ends.": "Η παύση αφήνει το PC ελεύθερο για τη μετάδοση. Συνεχίζει όταν τελειώσει η μετάδοση.",
+    "Pausing it frees your PC for the recording. It resumes when the recording ends.": "Η παύση αφήνει το PC ελεύθερο για την εγγραφή. Συνεχίζει όταν τελειώσει η εγγραφή.",
+    "Pause clipping": "Παύση clipping",
+    "Keep clipping": "Συνέχεια clipping",
+    "Clipping while recording or streaming": "Clipping κατά την εγγραφή ή μετάδοση",
+    "Clipping resumes when the recording or stream ends": "Το clipping συνεχίζει όταν τελειώσει η εγγραφή ή η μετάδοση",
+    "Pause it": "Παύση",
+    "Keep it running": "Να συνεχίζει",
+    "Audio output capture": "Λήψη εξόδου ήχου",
+    "Audio input capture": "Λήψη εισόδου ήχου",
+    "What plays on this output": "Ό,τι παίζει σε αυτή την έξοδο",
+    "Another microphone, a virtual mic or cable, a capture card's sound or an audio interface": "Άλλο μικρόφωνο, εικονικό μικρόφωνο ή καλώδιο, ήχος κάρτας λήψης ή κάρτα ήχου",
+    "Add an output": "Προσθήκη εξόδου",
+    "Twitch, YouTube, Kick and the recording": "Twitch, YouTube, Kick και η εγγραφή",
+    "Widescreen": "Ευρεία οθόνη",
+    "TikTok": "TikTok",
+    "Vertical": "Κάθετο",
+    "Horizontal": "Οριζόντιο",
+    "Alerts": "Ειδοποιήσεις",
+    "Browser": "Browser",
+    "Hello!": "Γεια!",
+    "Nice play": "Ωραία φάση",
+    "Alerts show here": "Οι ειδοποιήσεις εμφανίζονται εδώ",
+    "Type the page's address in Properties": "Γράψε τη διεύθυνση της σελίδας στις Ιδιότητες",
+    "URL": "URL",
+    "Page size": "Μέγεθος σελίδας",
+    "Custom CSS": "Προσαρμοσμένο CSS",
+    "Refresh page": "Ανανέωση σελίδας",
+    "Shows a web page, such as a Streamlabs or StreamElements widget. For a solid background, use Filters, Colour key.": "Δείχνει μια ιστοσελίδα, όπως ένα widget του Streamlabs ή του StreamElements. Για συμπαγές φόντο, χρησιμοποίησε Φίλτρα, Κλειδί χρώματος.",
+    "Text size": "Μέγεθος κειμένου",
+    "Alert settings": "Ρυθμίσεις ειδοποιήσεων",
+    "Shows your Twitch and Kick chat.": "Δείχνει το chat σου σε Twitch και Kick.",
+    "Shows follows, subs, gifts, bits and raids.": "Δείχνει follows, subs, δώρα, bits και raids.",
+    "Edit Transform": "Μετασχηματισμός",
+    "Reset Transform": "Επαναφορά μετασχηματισμού",
+    "Stretch to Screen": "Τέντωμα στην οθόνη",
+    "Fit to Screen": "Προσαρμογή στην οθόνη",
+    "Center on Screen": "Στο κέντρο της οθόνης",
+    "Center Horizontal": "Οριζόντιο κέντρο",
+    "Center Vertical": "Κάθετο κέντρο",
+    "Flip Vertical": "Κάθετη αναστροφή",
+    "Flip Horizontal": "Οριζόντια αναστροφή",
+    "Rotate 90 Degrees CW": "Περιστροφή 90 μοίρες δεξιά",
+    "Rotate 90 Degrees CCW": "Περιστροφή 90 μοίρες αριστερά",
+    "Rotate 180 Degrees": "Περιστροφή 180 μοίρες",
+    "Order": "Σειρά",
+    "Move Up": "Μετακίνηση πάνω",
+    "Move Down": "Μετακίνηση κάτω",
+    "Edit Filters": "Επεξεργασία φίλτρων",
+    "Copy Filters": "Αντιγραφή φίλτρων",
+    "Paste Filters": "Επικόλληση φίλτρων",
+    "In the mixer": "Στον μίκτη",
+    "Looking for devices…": "Αναζήτηση συσκευών…",
+    "Add Audio Source": "Προσθήκη πηγής ήχου",
+    "Microphones, virtual mics and cables, capture cards": "Μικρόφωνα, εικονικά μικρόφωνα και καλώδια, κάρτες λήψης",
+    "What plays on a device, such as a virtual cable or a second headset": "Ό,τι παίζει σε μια συσκευή, όπως ένα εικονικό καλώδιο ή δεύτερα ακουστικά",
+    "The mixer holds up to {n} extra devices. Remove one in Settings, under Audio.": "Ο μίκτης χωράει έως {n} επιπλέον συσκευές. Αφαίρεσε μία στις Ρυθμίσεις, στον Ήχο.",
+    "Stats": "Στατιστικά",
+    "Notes": "Σημειώσεις",
+    "Notes for this stream": "Σημειώσεις για αυτή τη μετάδοση",
+    "Edit layout…": "Επεξεργασία διάταξης…",
+    "Pick the scene that goes out": "Διάλεξε τη σκηνή που βγαίνει έξω",
+    "What the scene is made of": "Από τι αποτελείται η σκηνή",
+    "Volume and meters for each sound": "Ένταση και μετρητές για κάθε ήχο",
+    "Cut or fade between scenes": "Κοπή ή σβήσιμο ανάμεσα σε σκηνές",
+    "Start, stop, markers and settings": "Έναρξη, διακοπή, σημάδια και ρυθμίσεις",
+    "Read and write in every chat at once": "Διάβασε και γράψε σε όλα τα chat μαζί",
+    "The newest follows, subs, gifts, bits and raids": "Τα νεότερα follows, subs, δώρα, bits και raids",
+    "Live time, viewers and this stream's follows and subs": "Χρόνος μετάδοσης, θεατές, και τα follows και subs της",
+    "Frame rate, dropped frames, bitrate, CPU and memory": "Ρυθμός καρέ, χαμένα καρέ, bitrate, CPU και μνήμη",
+    "Your own notes for the stream": "Οι δικές σου σημειώσεις για τη μετάδοση",
+    "Your own notes for the recording": "Οι δικές σου σημειώσεις για την εγγραφή",
+    "Move to the row below": "Μετακίνηση στην κάτω σειρά",
+    "Move to the column on the right": "Μετακίνηση στη δεξιά στήλη",
+    "Start from": "Ξεκίνα από",
+    "Your page": "Η σελίδα σου",
+    "Drag a dock to move it, or onto the other area": "Σύρε ένα πλαίσιο για να το μετακινήσεις, ή στην άλλη περιοχή",
+    "Drop docks here": "Άφησε πλαίσια εδώ",
+    "Drop docks here for a column on the right": "Άφησε πλαίσια εδώ για μια στήλη δεξιά",
+    "Add docks": "Προσθήκη πλαισίων",
+    "Every dock is on the page": "Όλα τα πλαίσια είναι στη σελίδα",
+    "Docks below": "Πλαίσια κάτω",
+    "Everything in one row under the preview, as in OBS": "Όλα σε μία σειρά κάτω από την προεπισκόπηση, όπως στο OBS",
+    "Chat on the right": "Chat δεξιά",
+    "A column on the right for the chat and the feed": "Μια στήλη δεξιά για το chat και τη ροή",
+    "Controls on the right": "Χειριστήρια δεξιά",
+    "A column on the right for the controls and stats": "Μια στήλη δεξιά για τα χειριστήρια και τα στατιστικά",
+    "Docks on the right": "Πλαίσια δεξιά",
+    "The largest preview, every dock in one column": "Η μεγαλύτερη προεπισκόπηση, όλα τα πλαίσια σε μία στήλη",
+    "Dropped frames": "Χαμένα καρέ",
+    "Stopped": "Σταμάτησε",
+    "CPU (Glint)": "CPU (Glint)",
+    "Memory (Glint)": "Μνήμη (Glint)",
+    "Choose the docks and where they go": "Διάλεξε τα πλαίσια και τη θέση τους",
+    "Glint's Recording page: scenes from your screen, a game or a window, cameras, pictures, videos and text, the sound mixer with filters and monitoring, and recording with settings of its own. Part of Glint.": "Η σελίδα εγγραφής του Glint: σκηνές από την οθόνη, ένα παιχνίδι ή παράθυρο, κάμερες, εικόνες, βίντεο και κείμενο, μίκτης ήχου με φίλτρα και ακρόαση, και εγγραφή με δικές της ρυθμίσεις. Μέρος του Glint.",
   },
 };
 
@@ -3353,13 +3464,11 @@ Glint.register({
     render: (c) => obsHtml(c, "record"),
     after: (c, root) => afterRec(c, root, "record"),
   }],
-  settings: [{
-    title: "Recording",
-    cat: "general",
-    render: (c) => recRows(c, true)
-      + c.row(t("Recordings folder"), t("A folder in your clips folder. Recordings show in the library there"), `<input class="field" type="text" data-set="record_folder" value="${esc(c.glint.settings.record_folder || "Recordings")}" spellcheck="false" style="width:200px">`)
-      + c.row(t("Record button"), t("The Record button in the top bar. The record keybind works without it"), `<label class="switch"><input type="checkbox" data-set="rec_button"${c.glint.settings.rec_button === true ? " checked" : ""}><i></i></label>`),
-  }],
+  settings: [
+    { title: "Video", cat: "recordings", render: capVideoRows },
+    { title: "Audio", cat: "recordings", render: recSoundRows },
+    { title: "Files", cat: "recordings", render: capFileRows },
+  ],
   onDrop,
   actions: {
     record: (c) => toggleRecord(c),

@@ -264,7 +264,7 @@ async function twSendInfo(c, quiet) {
 }
 function infoRows(c) {
   if (!twAccount(c)) return "";
-  if (!twCanManage(c)) return c.row(t("Title and category"), t("To set your stream's title, category and tags from Glint, connect Twitch once more: Glint asks for that permission now"), `<button class="btn sm" data-pact="tw-on">${t("Connect again")}</button>`);
+  if (!twCanManage(c)) return c.row(t("Title and category"), t("Connect Twitch once more to set the title, category and tags from Glint"), `<button class="btn sm" data-pact="tw-on">${t("Connect again")}</button>`);
   twReadInfo(c);
   const hint = twInfo.error ? `${t("Twitch did not take the change:")} ${esc(twInfo.error)}` : Date.now() - twInfo.done < 6000 ? t("Updated on Twitch") : c.s.tw_title && JSON.stringify([String(c.s.tw_title).trim(), String(c.s.tw_category || "").trim(), twTags(c.s.tw_tags).join(", ")]) !== c.s.tw_sent ? t("Not on Twitch yet. It is also sent when you go live") : t("Works while you are live too");
   return c.row(t("Title"), t("What viewers see above your stream"), c.text("tw_title", { placeholder: t("Stream title"), width: 340 }))
@@ -312,7 +312,7 @@ async function twRenew(c) {
 function twRows(c) {
   if (!twClient(c)) return "";
   const acc = twAccount(c);
-  if (twSign) return c.row(t("Approve Glint on Twitch"), t("Your browser opened twitch.tv. Check that it shows this code, then press Authorize there"),
+  if (twSign) return c.row(t("Approve Glint on Twitch"), t("Check that twitch.tv shows this code, then press Authorize there"),
     `<code class="st-code">${esc(twSign.code)}</code><button class="btn sm" data-pact="tw-open">${t("Open Twitch")}</button><button class="btn sm" data-pact="tw-cancel">${t("Cancel")}</button>`);
   if (acc) return c.row(t("Twitch account"), t("Signed in as {name}. Glint reads your stream key from Twitch", { name: acc.name }), `<button class="btn sm" data-pact="tw-off">${t("Disconnect")}</button>`);
   const hint = twError ? `${t("Could not sign in:")} ${twError}` : c.s.twitch && c.s.twitch.expired ? t("Twitch asks you to sign in again") : t("Sign in and Glint gets your stream key by itself. Or paste the key below");
@@ -687,7 +687,7 @@ function kickOff(c) {
 function kickRows(c) {
   if (!kickOn(c)) return "";
   const acc = kickAccount(c);
-  if (kickSign) return c.row(t("Approve Glint on Kick"), t("Your browser opened kick.com. Press Allow there, then come back"), `<button class="btn sm" data-pact="kk-open">${t("Open Kick")}</button><button class="btn sm" data-pact="kk-cancel">${t("Cancel")}</button>`);
+  if (kickSign) return c.row(t("Approve Glint on Kick"), t("Press Allow on kick.com, then come back"), `<button class="btn sm" data-pact="kk-open">${t("Open Kick")}</button><button class="btn sm" data-pact="kk-cancel">${t("Cancel")}</button>`);
   if (acc) return c.row(t("Kick account"), t("Signed in as: {name}", { name: esc(acc.name || acc.slug || "") }), `<button class="btn sm" data-pact="kk-off">${t("Disconnect")}</button>`);
   const hint = kickError ? `${t("Could not sign in:")} ${esc(kickError)}` : c.s.kick && c.s.kick.expired ? t("Kick asks you to sign in again") : t("Sign in to send chat messages, moderate, and set the title from Glint");
   return c.row(t("Kick account"), hint, `<button class="btn sm primary" data-pact="kk-on">${t("Connect Kick")}</button>`);
@@ -724,7 +724,7 @@ async function kickSendInfo(c) {
 function whereRows(c) {
   const d = destsOf(c), on = wantSites(c);
   const kbps = on.reduce((n, id) => n + (SITE[id].tall ? d.tiktok.kbps : Math.max(500, +c.s.bitrate || 6000)) + 160, 0);
-  const many = on.length > 1 ? `<div class="st-sites-sum">${t("Going live on {n} sites at once needs about {mbps} Mbps of steady upload.", { n: on.length, mbps: (kbps / 1000).toFixed(1) })}${on.includes("tiktok") ? ` ${t("TikTok gets its own tall picture, which your graphics card encodes beside the other one.")}` : ""}</div>` : "";
+  const many = on.length > 1 ? `<div class="st-sites-sum">${t("Going live on {n} sites at once needs about {mbps} Mbps of steady upload.", { n: on.length, mbps: (kbps / 1000).toFixed(1) })}${on.includes("tiktok") ? ` ${t("TikTok gets its own tall picture. It uses more of your graphics card.")}` : ""}</div>` : "";
   return `<div class="st-sites">${SITES.map((id) => siteHtml(c, id)).join("")}</div>${many}`;
 }
 /** A site's line under its name: signed in, ready, live, or what it still needs. */
@@ -1265,7 +1265,7 @@ async function slash(c, text) {
   if (!def) { c.flash(t("Unknown command /{name}. Type / to see them.", { name: typed }), true); return true; }
   const acc = twAccount(c);
   if (!acc || !destsOf(c).twitch.on) { c.flash(t("Moderation commands work with your Twitch chat: connect Twitch on the Stream page"), true); return true; }
-  if (def[3] && !twHas(c, def[3])) { c.flash(t("Connect Twitch once more (Stream page) to allow /{name}: Glint asks for that permission now", { name: name }), true); return true; }
+  if (def[3] && !twHas(c, def[3])) { c.flash(t("Connect Twitch once more on the Stream page to allow /{name}", { name: name }), true); return true; }
   const q = (o) => new URLSearchParams(o).toString(), me = { broadcaster_id: acc.id, moderator_id: acc.id };
   const need = async () => { const u = await twUser(c, args[0]); if (!u) c.flash(args[0] ? t("No Twitch user called {name}", { name: userArg(args[0]) }) : t("Who? {usage}", { usage: def[1] }), true); return u; };
   const ok = (r, codes, line) => {
@@ -1438,7 +1438,7 @@ function msgHtml(c, x) {
 function chatNote(c) {
   const d = destsOf(c);
   if (!chatsOn(c).length) {
-    if (d.twitch.on && twAccount(c) && !twCanChat(c)) return t("To use chat, connect Twitch once more: Glint asks for the chat permissions now.");
+    if (d.twitch.on && twAccount(c) && !twCanChat(c)) return t("To use chat, connect Twitch once more.");
     if (d.twitch.on && !twAccount(c)) return t("Connect your Twitch account on the Stream page to see and answer your chat here.");
     if (d.kick.on) return t("Add your Kick channel name on the Stream page to see your chat here.");
     if (d.youtube.on && ytAccount(c) && c.s.yt_chat !== true) return t("YouTube chat is off. Switch on Chat in Glint under YouTube on the Stream page.");
@@ -1635,8 +1635,8 @@ function interactionsHtml(c) {
   const d = destsOf(c);
   if (!d.twitch.on && !d.kick.on && !ytChatOn(c)) return "";
   const a = alertsOf(c), cmds = commandsOf(c), timers = timersOf(c), rewards = rewardsOf(c);
-  const reconnect = d.twitch.on && twAccount(c) && !twCanAlerts(c) ? c.row(t("Twitch permissions"), t("To see follows, subs, bits, raids and channel points, connect Twitch once more: Glint asks for those permissions now"), `<button class="btn sm" data-pact="tw-on">${t("Connect again")}</button>`)
-    : d.twitch.on && twAccount(c) && !MOD_SCOPES.every((x) => twHas(c, x)) ? c.row(t("Twitch permissions"), t("For /vip, /slow, /shoutout, /announce, /raid and /warn in the chat, connect Twitch once more: Glint asks for those permissions now"), `<button class="btn sm" data-pact="tw-on">${t("Connect again")}</button>`) : "";
+  const reconnect = d.twitch.on && twAccount(c) && !twCanAlerts(c) ? c.row(t("Twitch permissions"), t("To see follows, subs, bits, raids and channel points, connect Twitch once more"), `<button class="btn sm" data-pact="tw-on">${t("Connect again")}</button>`)
+    : d.twitch.on && twAccount(c) && !MOD_SCOPES.every((x) => twHas(c, x)) ? c.row(t("Twitch permissions"), t("For /vip, /slow, /shoutout, /announce, /raid and /warn, connect Twitch once more"), `<button class="btn sm" data-pact="tw-on">${t("Connect again")}</button>`) : "";
   const scenes = G.scenes(), srcs = G.sources(G.liveScene()).filter((x) => x.type !== "screen");
   const rewardRow = (r, i) => `<div class="st-irow">${field(c, `rewards.${i}.title`, r.title, { placeholder: t("Reward name on Twitch"), width: 190, max: 60 })}
     <select class="field" data-set="${c.key(`rewards.${i}.act`)}">${[["clip", t("Save a clip")], ["scene", t("Switch scene")], ["show", t("Show a source")]].map(([v, l]) => `<option value="${v}"${r.act === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>
@@ -1783,7 +1783,7 @@ async function go(c) {
   // Nobody goes live with a whole screen without having said so.
   if (!G.chosen() && typeof c.confirm === "function") {
     // By a keybind while Glint is in the tray or behind a game nobody sees the question: only the game then.
-    const a = !inSight() ? "yes" : await c.confirm({ title: t("Sources"), text: t("The stream is set to show your whole screen, with everything on it: your desktop, your other windows, your messages. Glint can show only the game instead."), ok: t("Only the game"), cancel: t("Whole screen") });
+    const a = !inSight() ? "yes" : await c.confirm({ title: t("Sources"), text: t("The stream shows your whole screen, including other windows and messages. Glint can show only the game instead."), ok: t("Only the game"), cancel: t("Whole screen") });
     if (!a) return;
     G.setSource(a === "yes" ? "game" : "monitor");
     await (typeof G.ctx.saveNow === "function" ? G.ctx.saveNow() : G.ctx.save());
@@ -1880,7 +1880,7 @@ const LANG = {
     "Category: {name}": "카테고리: {name}",
     "Unknown command /{name}. Type / to see them.": "알 수 없는 명령어 /{name}. /를 입력하면 목록이 보여요.",
     "Moderation commands work with your Twitch chat: connect Twitch on the Stream page": "관리 명령어는 Twitch 채팅에서 작동해요. 방송 페이지에서 Twitch를 연결하세요",
-    "Connect Twitch once more (Stream page) to allow /{name}: Glint asks for that permission now": "/{name}을(를) 쓰려면 방송 페이지에서 Twitch를 다시 연결하세요. 이제 그 권한을 요청해요",
+    "Connect Twitch once more on the Stream page to allow /{name}": "/{name}을(를) 쓰려면 방송 페이지에서 Twitch를 다시 연결하세요",
     "No Twitch user called {name}": "{name}(이)라는 Twitch 사용자가 없어요",
     "Who? {usage}": "누구에게요? {usage}",
     "Twitch said no:": "Twitch가 거부했어요:",
@@ -1929,8 +1929,8 @@ const LANG = {
     "Make VIP": "VIP 지정",
     "Shoutout": "샤우트아웃",
     "Twitch permissions": "Twitch 권한",
-    "To see follows, subs, bits, raids and channel points, connect Twitch once more: Glint asks for those permissions now": "팔로우, 구독, 비트, 레이드, 채널 포인트를 보려면 Twitch를 다시 연결하세요. 이제 그 권한을 요청해요",
-    "For /vip, /slow, /shoutout, /announce, /raid and /warn in the chat, connect Twitch once more: Glint asks for those permissions now": "채팅에서 /vip, /slow, /shoutout, /announce, /raid, /warn을 쓰려면 Twitch를 다시 연결하세요. 이제 그 권한을 요청해요",
+    "To see follows, subs, bits, raids and channel points, connect Twitch once more": "팔로우, 구독, 비트, 레이드, 채널 포인트를 보려면 Twitch를 다시 연결하세요",
+    "For /vip, /slow, /shoutout, /announce, /raid and /warn, connect Twitch once more": "/vip, /slow, /shoutout, /announce, /raid, /warn을 쓰려면 Twitch를 다시 연결하세요",
     "Chat commands": "채팅 명령어",
     "$(user) who asked, $(touser) who they named, $(query) what they wrote after it, $(1) to $(9) its words, $(count) how many times it was used, $(uptime), $(channel), $(game), $(title), $(randnum 1,100), $(time Europe/London). Moderators can type !commands add, edit or delete in chat.": "$(user) 요청한 사람, $(touser) 지목한 사람, $(query) 뒤에 쓴 내용, $(1)~$(9) 각 단어, $(count) 사용 횟수, $(uptime), $(channel), $(game), $(title), $(randnum 1,100), $(time Europe/London). 모더레이터는 채팅에서 !commands add, edit, delete를 쓸 수 있어요.",
     "Written as for Nightbot: $(user), $(touser), $(query), $(count), $(uptime) and more": "Nightbot과 같은 형식: $(user), $(touser), $(query), $(count), $(uptime) 등",
@@ -1984,7 +1984,7 @@ const LANG = {
     "Replying to @{name}": "@{name}에게 답장",
     "Message deleted": "삭제된 메시지",
     "Connect your Twitch account on the Stream page to see and answer your chat here.": "방송 페이지에서 Twitch 계정을 연결하면 여기서 채팅을 보고 답할 수 있어요.",
-    "To use chat, connect Twitch once more: Glint asks for the chat permissions now.": "채팅을 쓰려면 Twitch를 한 번 더 연결하세요. 이제 Glint가 채팅 권한을 요청해요.",
+    "To use chat, connect Twitch once more.": "채팅을 쓰려면 Twitch를 다시 연결하세요.",
     "This version of Glint cannot open the chat.": "이 버전의 Glint는 채팅을 열 수 없어요.",
     "Connecting to your chat…": "채팅에 연결하는 중…",
     "No messages yet. New ones show here.": "아직 메시지가 없어요. 새 메시지가 여기에 보여요.",
@@ -2013,7 +2013,7 @@ const LANG = {
     "Twitch has no category called {name}": "Twitch에 {name}(이)라는 카테고리가 없어요",
     "Twitch did not take the change": "Twitch가 변경을 받아들이지 않았어요",
     "Title and category": "제목과 카테고리",
-    "To set your stream's title, category and tags from Glint, connect Twitch once more: Glint asks for that permission now": "Glint에서 방송 제목과 카테고리, 태그를 정하려면 Twitch를 한 번 더 연결해 주세요. 이제 Glint가 그 권한을 요청해요",
+    "Connect Twitch once more to set the title, category and tags from Glint": "Glint에서 제목, 카테고리, 태그를 정하려면 Twitch를 다시 연결하세요",
     "Connect again": "다시 연결",
     "Twitch did not take the change:": "Twitch가 변경을 받아들이지 않았어요:",
     "Updated on Twitch": "Twitch에 반영됐어요",
@@ -2085,7 +2085,7 @@ const LANG = {
     "The code ran out before it was approved. Try again.": "승인하기 전에 코드가 만료됐어요. 다시 시도해 주세요.",
     "Twitch refused the sign-in": "Twitch가 로그인을 거부했어요",
     "Approve Glint on Twitch": "Twitch에서 Glint 승인하기",
-    "Your browser opened twitch.tv. Check that it shows this code, then press Authorize there": "브라우저에 twitch.tv가 열렸어요. 이 코드가 보이는지 확인하고 거기서 승인을 눌러 주세요",
+    "Check that twitch.tv shows this code, then press Authorize there": "twitch.tv에 이 코드가 보이는지 확인하고 Authorize를 누르세요",
     "Open Twitch": "Twitch 열기",
     "Twitch account": "Twitch 계정",
     "Signed in as {name}. Glint reads your stream key from Twitch": "{name}(으)로 로그인됨. Glint가 Twitch에서 스트림 키를 읽어 와요",
@@ -2114,7 +2114,7 @@ const LANG = {
     "Stream key": "스트림 키",
     "Only the game": "게임만",
     "Whole screen": "화면 전체",
-    "The stream is set to show your whole screen, with everything on it: your desktop, your other windows, your messages. Glint can show only the game instead.": "지금은 화면 전체가 방송되도록 되어 있어요. 바탕 화면, 다른 창, 메시지까지 모두 나가요. 대신 게임만 보여 줄 수도 있어요.",
+    "The stream shows your whole screen, including other windows and messages. Glint can show only the game instead.": "방송에 다른 창과 메시지까지 화면 전체가 보여요. 게임만 보여 줄 수도 있어요.",
     "A game in a window that cannot be captured by itself is not shown either: set it to fullscreen or borderless.": "단독으로 캡처할 수 없는 창 모드 게임도 나가지 않아요. 전체 화면이나 테두리 없는 창으로 바꿔 주세요.",
     "Connecting again…": "다시 연결 중…",
     "Connecting": "연결 중",
@@ -2125,7 +2125,7 @@ const LANG = {
     "The sign-in ran out before it was approved. Try again.": "승인하기 전에 로그인 시간이 만료됐어요. 다시 시도해 주세요.",
     "Kick refused the sign-in": "Kick이 로그인을 거부했어요",
     "Approve Glint on Kick": "Kick에서 Glint 승인하기",
-    "Your browser opened kick.com. Press Allow there, then come back": "브라우저에 kick.com이 열렸어요. 거기서 허용을 누른 다음 돌아오세요",
+    "Press Allow on kick.com, then come back": "kick.com에서 Allow를 누르고 돌아오세요",
     "Open Kick": "Kick 열기",
     "Kick account": "Kick 계정",
     "Kick asks you to sign in again": "Kick에 다시 로그인해야 해요",
@@ -2136,7 +2136,7 @@ const LANG = {
     "Update on Kick": "Kick에 반영",
     "Kick has no category called {name}": "Kick에 {name}(이)라는 카테고리가 없어요",
     "Going live on {n} sites at once needs about {mbps} Mbps of steady upload.": "사이트 {n}곳에 동시에 방송하려면 업로드 속도가 약 {mbps} Mbps로 꾸준히 나와야 해요.",
-    "TikTok gets its own tall picture, which your graphics card encodes beside the other one.": "TikTok에는 별도의 세로 화면을 보내요. 그래픽 카드가 다른 화면과 함께 인코딩해요.",
+    "TikTok gets its own tall picture. It uses more of your graphics card.": "TikTok에는 별도의 세로 화면을 보내요. 그래픽 카드를 더 써요.",
     "Signed in as {name}": "{name}(으)로 로그인됨",
     "Ready": "준비됨",
     "Add the server address": "서버 주소를 추가하세요",
@@ -2257,7 +2257,7 @@ const LANG = {
     "Only PNG, JPEG, GIF and WebP pictures can be used": "PNG, JPEG, GIF, WebP 사진만 사용할 수 있어요",
     "Switch on where to stream and add its stream key first": "먼저 방송할 곳을 켜고 스트림 키를 추가하세요",
     "Go live on {sites}": "{sites}에서 방송 시작",
-    "Go live from Glint on Twitch, YouTube, Kick, TikTok or any RTMP server, several at once, with a vertical picture for TikTok. Read and moderate your Twitch, Kick and YouTube chat, with alerts, chat commands, timed messages and channel points. Streams the scene of Glint's Recording page, so a recording and the stream share one capture. Adds a Stream page under Tools and a keybind to start and stop.": "Glint에서 Twitch, YouTube, Kick, TikTok이나 RTMP 서버로 방송하세요. 여러 곳에 동시에 방송할 수 있고, TikTok에는 세로 화면을 보내요. Twitch, Kick, YouTube 채팅을 읽고 관리하고, 알림, 채팅 명령어, 예약 메시지, 채널 포인트를 쓸 수 있어요. Glint 녹화 페이지의 장면을 방송하므로 녹화와 방송이 캡처 하나를 함께 써요. 도구에 방송 페이지와 시작/종료 단축키를 추가해요.",
+    "Go live on Twitch, YouTube, Kick, TikTok or any RTMP server, on several at once. Includes chat, alerts and chat commands.": "Twitch, YouTube, Kick, TikTok이나 RTMP 서버로 방송해요. 여러 곳에 동시에도 돼요. 채팅, 알림, 채팅 명령어가 들어 있어요.",
     "Member": "회원",
     "OG": "OG",
     "Founder": "창립 구독자",
@@ -2275,7 +2275,7 @@ const LANG = {
     "Category: {name}": "Κατηγορία: {name}",
     "Unknown command /{name}. Type / to see them.": "Άγνωστη εντολή /{name}. Γράψε / για να τις δεις.",
     "Moderation commands work with your Twitch chat: connect Twitch on the Stream page": "Οι εντολές συντονισμού δουλεύουν με τη συνομιλία Twitch: σύνδεσε το Twitch στη σελίδα Μετάδοσης",
-    "Connect Twitch once more (Stream page) to allow /{name}: Glint asks for that permission now": "Σύνδεσε ξανά το Twitch (σελίδα Μετάδοσης) για την /{name}: το Glint ζητά τώρα αυτή την άδεια",
+    "Connect Twitch once more on the Stream page to allow /{name}": "Συνδέστε ξανά το Twitch στη σελίδα Μετάδοση για να επιτραπεί το /{name}",
     "No Twitch user called {name}": "Δεν υπάρχει χρήστης Twitch {name}",
     "Who? {usage}": "Ποιος; {usage}",
     "Twitch said no:": "Το Twitch αρνήθηκε:",
@@ -2324,8 +2324,8 @@ const LANG = {
     "Make VIP": "Ορισμός VIP",
     "Shoutout": "Shoutout",
     "Twitch permissions": "Άδειες Twitch",
-    "To see follows, subs, bits, raids and channel points, connect Twitch once more: Glint asks for those permissions now": "Για ακολουθήσεις, συνδρομές, bits, raids και πόντους καναλιού, σύνδεσε ξανά το Twitch: το Glint ζητά τώρα αυτές τις άδειες",
-    "For /vip, /slow, /shoutout, /announce, /raid and /warn in the chat, connect Twitch once more: Glint asks for those permissions now": "Για /vip, /slow, /shoutout, /announce, /raid και /warn στη συνομιλία, σύνδεσε ξανά το Twitch: το Glint ζητά τώρα αυτές τις άδειες",
+    "To see follows, subs, bits, raids and channel points, connect Twitch once more": "Για να βλέπετε follows, subs, bits, raids και πόντους καναλιού, συνδέστε ξανά το Twitch",
+    "For /vip, /slow, /shoutout, /announce, /raid and /warn, connect Twitch once more": "Για τα /vip, /slow, /shoutout, /announce, /raid και /warn, συνδέστε ξανά το Twitch",
     "Chat commands": "Εντολές συνομιλίας",
     "$(user) who asked, $(touser) who they named, $(query) what they wrote after it, $(1) to $(9) its words, $(count) how many times it was used, $(uptime), $(channel), $(game), $(title), $(randnum 1,100), $(time Europe/London). Moderators can type !commands add, edit or delete in chat.": "$(user) ποιος ρώτησε, $(touser) ποιον ανέφερε, $(query) τι έγραψε μετά, $(1) έως $(9) οι λέξεις, $(count) πόσες φορές χρησιμοποιήθηκε, $(uptime), $(channel), $(game), $(title), $(randnum 1,100), $(time Europe/London). Οι συντονιστές γράφουν !commands add, edit ή delete στη συνομιλία.",
     "Written as for Nightbot: $(user), $(touser), $(query), $(count), $(uptime) and more": "Όπως στο Nightbot: $(user), $(touser), $(query), $(count), $(uptime) και άλλα",
@@ -2379,7 +2379,7 @@ const LANG = {
     "Replying to @{name}": "Απάντηση στον @{name}",
     "Message deleted": "Το μήνυμα διαγράφηκε",
     "Connect your Twitch account on the Stream page to see and answer your chat here.": "Σύνδεσε τον λογαριασμό Twitch στη σελίδα Μετάδοσης για να βλέπεις και να απαντάς στη συνομιλία εδώ.",
-    "To use chat, connect Twitch once more: Glint asks for the chat permissions now.": "Για τη συνομιλία, σύνδεσε ξανά το Twitch: το Glint ζητά τώρα και τα δικαιώματα συνομιλίας.",
+    "To use chat, connect Twitch once more.": "Για να χρησιμοποιήσετε το chat, συνδέστε ξανά το Twitch.",
     "This version of Glint cannot open the chat.": "Αυτή η έκδοση του Glint δεν ανοίγει τη συνομιλία.",
     "Connecting to your chat…": "Σύνδεση στη συνομιλία…",
     "No messages yet. New ones show here.": "Κανένα μήνυμα ακόμα. Τα νέα εμφανίζονται εδώ.",
@@ -2408,7 +2408,7 @@ const LANG = {
     "Twitch has no category called {name}": "Το Twitch δεν έχει κατηγορία με όνομα {name}",
     "Twitch did not take the change": "Το Twitch δεν δέχτηκε την αλλαγή",
     "Title and category": "Τίτλος και κατηγορία",
-    "To set your stream's title, category and tags from Glint, connect Twitch once more: Glint asks for that permission now": "Για να ορίζεις τίτλο, κατηγορία και ετικέτες της μετάδοσης από το Glint, σύνδεσε ξανά το Twitch: το Glint ζητά πλέον αυτή την άδεια",
+    "Connect Twitch once more to set the title, category and tags from Glint": "Συνδέστε ξανά το Twitch για να ορίζετε τίτλο, κατηγορία και ετικέτες από το Glint",
     "Connect again": "Σύνδεση ξανά",
     "Twitch did not take the change:": "Το Twitch δεν δέχτηκε την αλλαγή:",
     "Updated on Twitch": "Ενημερώθηκε στο Twitch",
@@ -2480,7 +2480,7 @@ const LANG = {
     "The code ran out before it was approved. Try again.": "Ο κωδικός έληξε πριν εγκριθεί. Δοκίμασε ξανά.",
     "Twitch refused the sign-in": "Το Twitch αρνήθηκε τη σύνδεση",
     "Approve Glint on Twitch": "Έγκρινε το Glint στο Twitch",
-    "Your browser opened twitch.tv. Check that it shows this code, then press Authorize there": "Ο περιηγητής σου άνοιξε το twitch.tv. Έλεγξε ότι δείχνει αυτόν τον κωδικό και πάτησε εκεί Εξουσιοδότηση",
+    "Check that twitch.tv shows this code, then press Authorize there": "Ελέγξτε ότι το twitch.tv δείχνει αυτόν τον κωδικό και πατήστε εκεί Authorize",
     "Open Twitch": "Άνοιγμα Twitch",
     "Twitch account": "Λογαριασμός Twitch",
     "Signed in as {name}. Glint reads your stream key from Twitch": "Συνδεδεμένος ως {name}. Το Glint διαβάζει το κλειδί μετάδοσης από το Twitch",
@@ -2509,7 +2509,7 @@ const LANG = {
     "Stream key": "Κλειδί μετάδοσης",
     "Only the game": "Μόνο το παιχνίδι",
     "Whole screen": "Ολόκληρη η οθόνη",
-    "The stream is set to show your whole screen, with everything on it: your desktop, your other windows, your messages. Glint can show only the game instead.": "Η μετάδοση είναι ρυθμισμένη να δείχνει ολόκληρη την οθόνη σου, με ό,τι έχει πάνω: την επιφάνεια εργασίας, τα άλλα παράθυρα, τα μηνύματά σου. Το Glint μπορεί να δείχνει μόνο το παιχνίδι.",
+    "The stream shows your whole screen, including other windows and messages. Glint can show only the game instead.": "Η μετάδοση δείχνει όλη την οθόνη σας, μαζί με άλλα παράθυρα και μηνύματα. Το Glint μπορεί να δείχνει μόνο το παιχνίδι.",
     "A game in a window that cannot be captured by itself is not shown either: set it to fullscreen or borderless.": "Ούτε ένα παιχνίδι σε παράθυρο που δεν καταγράφεται μόνο του φαίνεται: βάλε το σε πλήρη οθόνη ή σε παράθυρο χωρίς περίγραμμα.",
   },
 };

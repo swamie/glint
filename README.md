@@ -59,7 +59,7 @@ Pick a theme, change the colors, or write your own CSS.
 </tr>
 </table>
 
-**Native rendering.** Add interpolated motion blur and colour correction to your clips. It all renders on your own PC, with your graphics card doing the work.
+**Native rendering.** Add interpolated motion blur and colour correction to your clips. It renders on your own PC.
 
 <p align="center">
   <img src="docs/images/before-after.webp" alt="A clip before and after motion blur, and before and after colour correction" />

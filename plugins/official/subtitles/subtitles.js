@@ -683,7 +683,7 @@ Glint.register({
   _pure: { fmtTime, srtTime, srtText, filesOf, hasMic, pickStream, parseVad, planChunks, cutPlan, parseResults, confidence, spread, wordsOf, wordsOnTimeline, captions, splitPhrase, widthOf, wrap, placeY, styleOf, itemOf, engineArgs, hear, LENGTHS, LANGS, ENGINES },
   lang: {
     ko: {
-      "Turns what is said in a clip into subtitles, on this PC. Adds a Subtitles section to the editor: make them with one click, fix the words, style them, and they are part of the exported clip. Can also save an .srt file.": "클립에서 말한 내용을 이 PC에서 자막으로 만들어요. 편집기에 자막 섹션이 생겨요. 클릭 한 번으로 만들고, 글자를 고치고, 모양을 바꾸면 내보낸 클립에 그대로 들어가요. .srt 파일로 저장할 수도 있어요.",
+      "Makes subtitles from the speech in a clip, on this PC. You can edit them in the editor and save an .srt file.": "이 PC에서 클립의 말소리로 자막을 만들어요. 편집기에서 고치고 .srt 파일로 저장할 수 있어요.",
       "Subtitles": "자막",
       "Speech engine": "음성 엔진",
       "Voice detector": "목소리 감지기",
@@ -739,7 +739,7 @@ Glint.register({
       "Unpacking…": "압축 푸는 중…",
     },
     el: {
-      "Turns what is said in a clip into subtitles, on this PC. Adds a Subtitles section to the editor: make them with one click, fix the words, style them, and they are part of the exported clip. Can also save an .srt file.": "Μετατρέπει όσα λέγονται σε ένα κλιπ σε υπότιτλους, σε αυτό το PC. Προσθέτει την ενότητα Υπότιτλοι στον επεξεργαστή: φτιάξτε τους με ένα κλικ, διορθώστε τις λέξεις, αλλάξτε την εμφάνισή τους, και μπαίνουν στο κλιπ που εξάγετε. Μπορεί επίσης να αποθηκεύσει αρχείο .srt.",
+      "Makes subtitles from the speech in a clip, on this PC. You can edit them in the editor and save an .srt file.": "Φτιάχνει υπότιτλους από την ομιλία ενός κλιπ, σε αυτόν τον υπολογιστή. Μπορείτε να τους αλλάξετε στον επεξεργαστή και να αποθηκεύσετε αρχείο .srt.",
       "Subtitles": "Υπότιτλοι",
       "Speech engine": "Μηχανή ομιλίας",
       "Voice detector": "Ανιχνευτής φωνής",

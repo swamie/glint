@@ -275,14 +275,14 @@ function renderPage(c) {
       ${c.row(t("Opacity"), "", slider("opacity", 20, 100, 5))}
     </div>
     <div class="section"><h2>${esc(t("Layout"))}</h2>
-      ${c.row(t("Overlay link"), t("Change the keys, colors and font in the configurator, copy its link and paste it here"), `<div class="ks-btns">${c.text("link", { placeholder: `https://${HOST}/?cfg=…`, width: 280 })}<button type="button" class="btn" data-pact="configure">${esc(t("Open configurator"))}</button></div>`)}
+      ${c.row(t("Overlay link"), t("Copy a link from the configurator and paste it here"), `<div class="ks-btns">${c.text("link", { placeholder: `https://${HOST}/?cfg=…`, width: 280 })}<button type="button" class="btn" data-pact="configure">${esc(t("Open configurator"))}</button></div>`)}
       ${shown.length ? c.row(t("Shown"), t("Only these are read. Every other key is ignored"), `<div class="ks-shown">${shown.map((n) => `<span>${esc(n)}</span>`).join("")}</div>`) : ""}
       ${p && p.ok && p.shown.gamepad ? c.row(t("Gamepad"), t("Gamepad parts of a layout are not shown yet"), "") : ""}
       ${c.row(t("Default layout"), "", `<button type="button" class="btn" data-pact="default"${(String(s.link || "").trim() || DEFAULT_LINK) === DEFAULT_LINK ? " disabled" : ""}>${esc(t("Restore"))}</button>`)}
     </div>
     <div class="section"><h2>${esc(t("Good to know"))}</h2>
       <ul class="ks-facts">
-        <li>${esc(t("The overlay is in clips and streams of the whole screen. GAME mode records only the game's window, so the overlay is not in those clips."))}</li>
+        <li>${esc(t("GAME mode records only the game's window, so the overlay is not in those clips."))}</li>
         <li>${esc(t("A game in exclusive fullscreen covers the overlay. Use borderless or windowed fullscreen."))}</li>
         <li>${esc(t("Glint passes only the keys listed above to the overlay, on this PC. Nothing you type is saved."))}</li>
         <li>${esc(t("The overlay is a web page loaded from overlay.girlglock.com, so it needs an internet connection when it is shown."))}</li>
@@ -351,7 +351,7 @@ Glint.register({
   },
   lang: {
     ko: {
-      "Shows the keys and mouse buttons you press as an overlay on your screen, so they are in your desktop clips and streams. Pick your own layout and colors. Uses the input overlay by girlglock.": "누르는 키와 마우스 버튼을 화면 위 오버레이로 보여 줘서 데스크톱 클립과 방송에 담겨요. 레이아웃과 색을 직접 고를 수 있어요. girlglock의 입력 오버레이를 사용해요.",
+      "Shows the keys and mouse buttons you press on your screen, in desktop clips and streams. Uses the input overlay by girlglock.": "누른 키와 마우스 버튼을 화면에 보여 줘요. 데스크톱 클립과 방송에도 나와요. girlglock의 입력 오버레이를 써요.",
       "Keystrokes": "키 입력",
       "Show / hide keystrokes": "키 입력 표시 / 숨기기",
       "The keys and mouse buttons you press, shown on your screen": "누르는 키와 마우스 버튼을 화면에 표시해요",
@@ -374,7 +374,7 @@ Glint.register({
       "Opacity": "불투명도",
       "Layout": "레이아웃",
       "Overlay link": "오버레이 링크",
-      "Change the keys, colors and font in the configurator, copy its link and paste it here": "설정 페이지에서 키, 색, 글꼴을 바꾸고 링크를 복사해 여기에 붙여 넣으세요",
+      "Copy a link from the configurator and paste it here": "설정 도구에서 링크를 복사해 여기에 붙여넣으세요",
       "Open configurator": "설정 페이지 열기",
       "Shown": "표시되는 입력",
       "Only these are read. Every other key is ignored": "이 입력만 읽어요. 다른 키는 모두 무시해요",
@@ -386,7 +386,7 @@ Glint.register({
       "Mouse wheel": "마우스 휠",
       "Mouse movement": "마우스 움직임",
       "Good to know": "알아 두세요",
-      "The overlay is in clips and streams of the whole screen. GAME mode records only the game's window, so the overlay is not in those clips.": "오버레이는 화면 전체를 담는 클립과 방송에 들어가요. GAME 모드는 게임 창만 녹화하므로 그 클립에는 오버레이가 없어요.",
+      "GAME mode records only the game's window, so the overlay is not in those clips.": "GAME 모드는 게임 창만 녹화해서 그 클립에는 오버레이가 없어요.",
       "A game in exclusive fullscreen covers the overlay. Use borderless or windowed fullscreen.": "전체 화면 전용 모드의 게임은 오버레이를 가려요. 테두리 없는 창 모드나 창 전체 화면을 쓰세요.",
       "Glint passes only the keys listed above to the overlay, on this PC. Nothing you type is saved.": "Glint는 위에 나온 키만 이 PC 안에서 오버레이에 전달해요. 입력한 내용은 저장되지 않아요.",
       "The overlay is a web page loaded from overlay.girlglock.com, so it needs an internet connection when it is shown.": "오버레이는 overlay.girlglock.com에서 불러오는 웹 페이지라서 표시할 때 인터넷 연결이 필요해요.",
@@ -403,7 +403,7 @@ Glint.register({
       "This layout has no keys or mouse parts.": "이 레이아웃에는 키나 마우스 부분이 없어요.",
     },
     el: {
-      "Shows the keys and mouse buttons you press as an overlay on your screen, so they are in your desktop clips and streams. Pick your own layout and colors. Uses the input overlay by girlglock.": "Δείχνει τα πλήκτρα και τα κουμπιά του ποντικιού που πατάς ως επικάλυψη στην οθόνη σου, ώστε να φαίνονται στα κλιπ και τις μεταδόσεις της επιφάνειας εργασίας. Διάλεξε τη δική σου διάταξη και χρώματα. Χρησιμοποιεί την επικάλυψη εισόδου του girlglock.",
+      "Shows the keys and mouse buttons you press on your screen, in desktop clips and streams. Uses the input overlay by girlglock.": "Δείχνει τα πλήκτρα και τα κουμπιά του ποντικιού που πατάτε στην οθόνη, στα κλιπ και στις μεταδόσεις της επιφάνειας εργασίας. Χρησιμοποιεί το input overlay του girlglock.",
       "Keystrokes": "Πλήκτρα",
       "Show / hide keystrokes": "Εμφάνιση / απόκρυψη πλήκτρων",
       "The keys and mouse buttons you press, shown on your screen": "Τα πλήκτρα και τα κουμπιά του ποντικιού που πατάς, στην οθόνη σου",
@@ -426,7 +426,7 @@ Glint.register({
       "Opacity": "Αδιαφάνεια",
       "Layout": "Διάταξη",
       "Overlay link": "Σύνδεσμος επικάλυψης",
-      "Change the keys, colors and font in the configurator, copy its link and paste it here": "Άλλαξε πλήκτρα, χρώματα και γραμματοσειρά στη σελίδα ρύθμισης, αντίγραψε τον σύνδεσμο και επικόλλησέ τον εδώ",
+      "Copy a link from the configurator and paste it here": "Αντιγράψτε έναν σύνδεσμο από το εργαλείο ρύθμισης και επικολλήστε τον εδώ",
       "Open configurator": "Άνοιγμα σελίδας ρύθμισης",
       "Shown": "Εμφανίζονται",
       "Only these are read. Every other key is ignored": "Διαβάζονται μόνο αυτά. Κάθε άλλο πλήκτρο αγνοείται",
@@ -438,7 +438,7 @@ Glint.register({
       "Mouse wheel": "Ροδέλα ποντικιού",
       "Mouse movement": "Κίνηση ποντικιού",
       "Good to know": "Καλό να ξέρεις",
-      "The overlay is in clips and streams of the whole screen. GAME mode records only the game's window, so the overlay is not in those clips.": "Η επικάλυψη φαίνεται στα κλιπ και τις μεταδόσεις ολόκληρης της οθόνης. Η λειτουργία GAME καταγράφει μόνο το παράθυρο του παιχνιδιού, οπότε η επικάλυψη δεν υπάρχει σε εκείνα τα κλιπ.",
+      "GAME mode records only the game's window, so the overlay is not in those clips.": "Η λειτουργία GAME καταγράφει μόνο το παράθυρο του παιχνιδιού, οπότε το overlay δεν υπάρχει σε εκείνα τα κλιπ.",
       "A game in exclusive fullscreen covers the overlay. Use borderless or windowed fullscreen.": "Ένα παιχνίδι σε αποκλειστική πλήρη οθόνη καλύπτει την επικάλυψη. Χρησιμοποίησε λειτουργία χωρίς περίγραμμα ή πλήρη οθόνη σε παράθυρο.",
       "Glint passes only the keys listed above to the overlay, on this PC. Nothing you type is saved.": "Το Glint περνά στην επικάλυψη μόνο τα παραπάνω πλήκτρα, μέσα σε αυτόν τον υπολογιστή. Τίποτα από όσα πληκτρολογείς δεν αποθηκεύεται.",
       "The overlay is a web page loaded from overlay.girlglock.com, so it needs an internet connection when it is shown.": "Η επικάλυψη είναι ιστοσελίδα που φορτώνεται από το overlay.girlglock.com, οπότε χρειάζεται σύνδεση στο διαδίκτυο όταν εμφανίζεται.",
