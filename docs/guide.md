@@ -98,7 +98,7 @@ The files are temporary: `%LOCALAPPDATA%\Glint\buffer` unless you pick another f
 
 Clips go to `Videos\Glint`. Settings, the clip index and thumbnails live in `%APPDATA%\Glint`.
 
-Closing the window keeps the recorder in the tray and destroys the WebView, so the UI costs no memory while hidden. `Glint.exe --minimized` starts straight to the tray.
+Closing the window keeps the recorder in the tray. A fresh window stays ready out of sight for up to 30 minutes (5 minutes with less than 8 GB of free memory), so Glint opens at once. It takes about 110 MB and no processor time, and it goes when a game starts, when less than 3 GB is free, or when the time is over. After that the UI costs no memory. `Glint.exe --minimized` starts straight to the tray.
 
 **Editor projects.** Tools → Editor lists your projects: the clips in each, your cuts, their order, levels and colors, saved as you work. Add clips from the list beside the editor by double-clicking or dragging them. A project stays in the list after an export until you delete it. Ctrl+click, Shift+click or a selection box selects several to rename or delete.
 
