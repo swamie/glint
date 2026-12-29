@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/swamie/glint/releases/latest/download/GlintSetup.exe"><strong>Windows</strong></a> ·
+  <a href="https://apps.microsoft.com/detail/9PJQGJSMTW32">Microsoft Store</a> ·
   <a href="https://glintclip.com">glintclip.com</a> ·
   <a href="docs/guide.md">Guide</a>
 </p>

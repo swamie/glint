@@ -19,6 +19,8 @@ Pick the folder and what to install (ffmpeg, Blur, shortcuts). If the connection
 
 For scripts, `GlintSetup.exe --yes` installs with the defaults and no window, and writes what it did to `%TEMP%\GlintSetup.log`. Other flags: `--dir <folder>`, `--lang <en|ko|el>`, `--no-ffmpeg`, `--force-ffmpeg`, `--blur`, `--no-shortcuts`, `--no-launch`, `--autostart`, `--defender-exclusion`, `--uninstall`.
 
+Glint is also in the [Microsoft Store](https://apps.microsoft.com/detail/9PJQGJSMTW32). That version has ffmpeg inside, updates through the Store, and Windows shows no warning for it. Use one of the two, not both.
+
 The first page has a Language list (English, 한국어, Ελληνικά); Glint starts in the language you pick.
 
 **If Microsoft Defender blocks or removes Glint.** Glint is not code-signed yet, so Defender sometimes flags it by mistake. The installer can add the Glint folder to Defender's exclusions (off by default; Windows asks for administrator permission, and removing Glint removes the exclusion). To do it yourself: Windows Security, Virus & threat protection, Manage settings, Exclusions, Add or remove exclusions, Add an exclusion, Folder, then the Glint folder (normally `%LOCALAPPDATA%\Programs\Glint`). Defender then no longer scans files in that folder, so only do this if you trust Glint.
@@ -82,7 +84,7 @@ Every key press that fires, and every clip saved or failed, is written to `%APPD
 
 **Colours.** Recordings carry their colour tags. With NVIDIA's encoder taking frames straight from the capture, the matrix is BT.601 (the encoder's own, tagged as such, so players that read tags show it right); where ffmpeg converts the frames itself (x264, and the system-memory fallback) the video is BT.709, limited range, the standard for HD.
 
-**Clips and recordings.** Settings → Capture has a switch at the top: Clips for the replay buffer, Recordings for the Record button. Each side has its own settings in the same order. "Same settings as clips" makes recordings follow the clips: they then hold what the replay buffer captures, with no extra load, so clipping has to be on. Format, audio tracks and folder stay their own. The Record page's Settings window shows the same settings.
+**Clips and recordings.** Settings → Capture has a switch at the top: Clips for the replay buffer, Recordings for the Record button. Each side has its own settings in the same order. "Same settings as clips" makes recordings follow the clips: they then hold what the replay buffer captures, with no extra load, so clipping has to be on. Format, audio tracks and folder stay their own. The Record page's Settings window shows the same settings. Clip format and Recording format are MP4 or MKV, each for its own side. A new clip format is used from the next clip on, and clips in the replay buffer are kept. Files made from a clip have a format of their own: Export asks for it, and share links and Compress for Discord always make an MP4.
 
 **Bitrate.** Auto (set by Quality) or a fixed rate from 5 to 100 Mbps. A still screen uses less than the fixed rate. 50 Mbps for 10 minutes is 3.75 GB.
 
@@ -115,6 +117,16 @@ Clips open in Glint's own player. `Space` play/pause, `←` `→` 5 s (`Shift` 1
 ## Clip sound, microphone
 
 **Audio mixer.** Settings → Audio has a strip for Desktop audio, Microphone and Game audio, each with a fader (-40 to +12 dB, double-click for 0 dB) and an on / off button. A fader changes new clips only.
+
+**Editing a screenshot.** Open a screenshot and choose Edit, right-click it in the library, or paste a picture into the library with Ctrl+V. After a screenshot key, a small preview in the corner has Edit, Copy and Delete; it never shows while a game runs, and Settings, Interface turns it off. Every arrow, box, text and pixelated area is a layer: click it to move, change or delete it, also after other changes, and use the Layers list to rename, hide, lock and reorder. The mouse wheel zooms, holding Space moves the picture, Compare shows the original. Copy puts the result on the clipboard, Save copy keeps the original, and the menu beside it has Export, Save as and Replace original (the original goes to the Recycle Bin). Export makes a PNG, JPG or WebP, smaller if you like, shows the file size and can keep it under a limit such as Discord's 20 MB. What was under Hide is not in the saved file.
+
+With nothing selected, the right side has the settings of the picture itself. Size gives it a shape or an exact size (YouTube thumbnail 1280 × 720, Discord banner 960 × 540, X post 1600 × 900). Adjust has exposure, contrast, color and more, and Auto sets them for you. Filters has twelve looks with a strength, and Save as filter keeps your own. Background puts the screenshot on a color, a gradient, a blurred copy of itself or your own picture, with rounded corners and a shadow. Templates keeps size, filter, background and watermarks under one name, to use again with one click. Select several screenshots in the library and choose Edit screenshots to give all of them a template, a format or a size.
+
+Glint keeps an edit while you work on it, so a crash or a closed window loses nothing, and a saved screenshot can be edited again with its layers. For that, the layers and the original picture stay in Glint's own folder on your PC (`shot-editor`), never in the saved picture. They go when you delete the screenshot.
+
+Copy text reads the text in a part of the picture with the text recognition of Windows, on your PC. It knows the languages that are installed in Windows.
+
+Tools and their keys: Select (V), Crop (C), Pen (B), Highlighter (H), Eraser, Arrow (A, also bent, with two ends or as a line), Rectangle (R), Ellipse (E), Text (T, also as a speech bubble), Step (N, numbered circles), Hide (P), Spotlight (S), Magnifier, Picture (from a file, pasted or dropped, and logos kept as watermarks) and Eyedropper (I). Hide has three types: a solid box is the safe one for private things, because light blur and small blocks can sometimes be worked out. Shift keeps shapes even and lines straight, Alt moves without snapping.
 
 **Clip sound.** Sixteen built-in sounds, or your own WAV, MP3 or other audio file (the first 15 seconds). Screenshots can have a sound of their own. If a clip cannot be saved, a low falling tone follows; Glint's window and the log say why.
 
@@ -274,11 +286,11 @@ Right-click a clip → Compress for Discord → 10, 20, 50 or 500 MB. Glint re-e
 
 **Compress page.** Tools → Compress does the same for several clips or any video file, to a preset size or your own.
 
-## Interface sounds, What's new
+## Interface sounds, Changelog
 
 Settings → Sounds → Interface sounds switches on sounds for clicks, switches, menus and results (off by default). They are recorded into the replay buffer like any other sound.
 
-Clicking the logo, or Settings → Updates → What's new, lists what each release added, improved and fixed. It opens by itself once after an update.
+Clicking the logo, or Settings → Updates → Changelog, lists what each release added, improved and fixed. It opens by itself once after an update.
 
 ## What Glint does online
 

@@ -1,13 +1,14 @@
 {
   "id": "stream",
   "name": "Stream",
-  "version": "0.12.2",
+  "version": "0.13.0",
   "description": "Go live on Twitch, YouTube, Kick, TikTok or any RTMP server, on several at once. Includes chat, alerts and chat commands.",
   "author": "Glint developers",
-  "min_glint": "2.6.0",
+  "min_glint": "2.7.5",
   "ui": "stream.js",
   "hosts": [
     "id.twitch.tv",
+    "ingest.twitch.tv",
     "api.twitch.tv",
     "www.twitch.tv",
     "oauth2.googleapis.com",
@@ -17,7 +18,9 @@
     "id.kick.com",
     "api.kick.com",
     "kick.com",
-    "livecenter.tiktok.com"
+    "livecenter.tiktok.com",
+    "link.twitch.tv",
+    "dashboard.kick.com"
   ],
   "css": "stream.css",
   "actions": [

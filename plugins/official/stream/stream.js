@@ -14,9 +14,10 @@ let showKey = false;
    second picture of the same scene that the feeder encodes beside it (see `sceneGraph`). */
 const SITES = ["twitch", "youtube", "kick", "tiktok", "custom"];
 const SITE = {
-  twitch: { name: "Twitch", url: "rtmp://live.twitch.tv/app" },
-  youtube: { name: "YouTube", url: "rtmp://a.rtmp.youtube.com/live2" },
-  kick: { name: "Kick", url: "rtmps://fa723fc1b171.global-contribute.live-video.net/app" },
+  // holds: the longest it keeps a stream whose connection broke, in seconds.
+  twitch: { name: "Twitch", url: "rtmps://ingest.global-contribute.live-video.net/app", holds: 90 },
+  youtube: { name: "YouTube", url: "rtmps://a.rtmps.youtube.com/live2" },
+  kick: { name: "Kick", url: "rtmps://fa723fc1b171.global-contribute.live-video.net/app", holds: 60 },
   tiktok: { name: "TikTok", url: "", tall: true },
   custom: { name: "Custom server", url: "" },
 };
@@ -59,9 +60,14 @@ function siteKey(c, id) {
   return (acc && acc.key) || d.key || (id === "twitch" && c.s.twitch && c.s.twitch.key) || "";
 }
 /** Where a site's sender sends: the server's address with the stream key. "" while something is missing. */
+function siteServer(c, id) {
+  const acc = id === "youtube" && ytOn(c) ? ytAccount(c) : null;
+  if (id === "twitch" && twServerOf(c)) return twServerOf(c).url;
+  const own = ["kick", "tiktok", "custom"].includes(id) ? destsOf(c)[id].url : acc && acc.key ? acc.server : "";
+  return (own || SITE[id].url).trim().replace(/\/+$/, "");
+}
 function siteUrl(c, id) {
-  const d = destsOf(c)[id];
-  const base = (["kick", "tiktok", "custom"].includes(id) ? d.url || SITE[id].url : SITE[id].url).trim().replace(/\/+$/, "");
+  const base = siteServer(c, id);
   const key = siteKey(c, id);
   if (!/^rtmps?:\/\/\S+$/i.test(base) || (!key && id !== "custom")) return "";
   return key ? `${base}/${key}` : base;
@@ -69,28 +75,71 @@ function siteUrl(c, id) {
 /** The sites switched on that have what they need: where Go live sends. */
 const readySites = (c) => SITES.filter((id) => destsOf(c)[id].on && siteUrl(c, id));
 const wantSites = (c) => SITES.filter((id) => destsOf(c)[id].on);
+const STARTING = -1;
+let ytLeftOut = 0; // the run that YouTube is not part of, because it did not set up the stream
+/** The sites a running stream has: those with what they need, and those already live that are still switched on. A sign-in that runs out takes nobody off the air. */
+const airSites = (c) => wantSites(c).filter((id) => siteState(id) || (siteUrl(c, id) && !(id === "youtube" && [STARTING, G.status().started].includes(ytLeftOut))));
+const typedOf = (c, id) => { const d = destsOf(c)[id]; return `${d.key}\n${d.url}`; };
+const typed = {}, again = {};
+/** What Glint needs to send to a site. One that is on the air keeps what it has, until the user types another key or it gave up. */
+function outOf(c, id, sizes) {
+  const st = sizes.next ? null : siteState(id), now = typedOf(c, id);
+  if (st && st.state !== "failed" && (typed[id] === undefined || typed[id] === now || !siteUrl(c, id))) return { id, keep: true };
+  if (!sizes.next) typed[id] = now;
+  const tall = !!SITE[id].tall, pic = (tall ? sizes.tall : sizes.wide) || sizes.wide, key = siteKey(c, id);
+  return { id, args: G.outArgs(siteUrl(c, id), tall), ...(key ? { server: siteServer(c, id), key, ...(id === "twitch" ? { backup: SITE.twitch.url } : {}) } : {}), pid: tall ? 257 : 256, width: pic.w, height: pic.h, kbps: pic.kbps, again: again[id] || 0 };
+}
+/** How the connection behaves when it breaks or gets slow. 0: tried until the stream is ended. */
+const RETRY = [60, 120, 300, 600, 1800, 0];
+let goingTo = []; // the sites a stream that is just starting has
+const sessionOf = (c) => ({ sites: G.status().running ? airSites(c) : goingTo, scene: (G.liveScene() || {}).id || "", yt: c.s.yt_open || "" });
+const lineOf = (c) => ({ session: sessionOf(c), retry_secs: RETRY.includes(+c.s.retry_secs) ? +c.s.retry_secs : 300, fixed_rate: c.s.adapt === false, drop_sounds: c.s.drop_sounds !== false });
 /** The sites the running stream sends to, as Glint has them. */
 const liveSites = () => (G.status().running && G.run().live && G.run().live.outs ? SITES.filter((id) => G.run().live.outs[id]) : []);
 const siteState = (id) => (G.status().running && G.run().live && G.run().live.outs && G.run().live.outs[id]) || null;
 
-/** The picture's frame rate (the main sender's progress) and what the sites take together: "60 fps · 11998 kbps". */
+/** The picture's frame rate and what the sites take together: "60 fps · 11998 kbps". */
 function stats() {
-  const line = [...(G.status().log || [])].reverse().find((l) => l.startsWith("frame="));
-  const fps = line && /fps=\s*([\d.]+)/.exec(line);
+  const fps = (G.run().live || {}).fps;
   const kbps = liveSites().reduce((n, id) => n + (+(siteState(id) || {}).kbps || 0), 0);
-  return [fps && `${Math.round(+fps[1])} fps`, kbps > 0 && `${Math.round(kbps)} kbps`].filter(Boolean).join(" · ");
+  return [fps > 0 && `${fps} fps`, kbps > 0 && `${Math.round(kbps)} kbps`].filter(Boolean).join(" · ");
 }
 /** Each site live now, as a mark with a dot: green live, amber connecting, red gave up. */
 const siteDot = (id) => { const st = (siteState(id) || {}).state; return st === "live" ? "live" : st === "failed" ? "bad" : "wait"; };
 function sitesBadge(c, sites = liveSites()) {
-  return sites.map((id) => `<span class="st-site-chip ${siteDot(id)}" title="${esc(`${siteName(c, id)}: ${siteWord(id)}`)}">${LOGO[id]}</span>`).join("");
+  return sites.map((id) => {
+    const live = (siteState(id) || {}).state === "live";
+    return `<span class="st-site-chip ${siteDot(id)}${live ? "" : " st-worded"}" title="${esc(`${siteName(c, id)}: ${siteWord(c, id)}`)}">${LOGO[id]}${live ? "" : `<em data-word="${id}">${esc(shortWord(id))}</em>`}</span>`;
+  }).join("");
 }
-function siteWord(id) {
-  const st = siteState(id) || {};
-  if (st.state === "live") return t("Live");
-  if (st.state === "failed") return `${t("Stopped")}${st.note ? `: ${st.note}` : ""}`;
-  if (st.state === "reconnecting") return t("Connecting again…");
-  return t("Connecting…");
+const inSecs = (st) => Math.max(0, Math.ceil(((+st.next_at || 0) - Date.now()) / 1000));
+function shortWord(id) {
+  const st = siteState(id) || {}, secs = inSecs(st);
+  if (st.state === "live") return st.slow ? t("Slow connection") : t("Live");
+  if (st.state === "failed") return t("Offline");
+  if (st.state === "reconnecting") return secs ? t("Reconnecting in {n} s", { n: secs }) : t("Reconnecting…");
+  return secs ? t("Connecting again in {n} s", { n: secs }) : t("Connecting…");
+}
+/** Why a site is not reached, for a person. The server's own words when it gave some. */
+function siteWhy(c, id) {
+  const st = siteState(id) || {}, site = siteName(c, id);
+  if (st.code === "refused") return `${t("{site} refused the stream. Check the stream key.", { site })}${st.note ? ` (${st.note})` : ""}`;
+  if (st.code === "hung-up") return t("{site} closed the connection. Check the stream key.", { site });
+  if (st.code === "strange") return t("The server address is not a streaming server.");
+  if (st.code === "tls") return t("{site} could not be reached securely.", { site });
+  if (st.code === "too-long") return t("{site} could not be reached for the whole time set for reconnecting.", { site });
+  return st.code ? t("No connection to {site}.", { site }) : st.note || "";
+}
+function siteWord(c, id) {
+  const st = siteState(id) || {}, why = st.state === "live" ? "" : siteWhy(c, id);
+  return `${shortWord(id)}${why ? `. ${why}` : ""}`;
+}
+let wordTimer = 0;
+function wordsRun() { if (!wordTimer) wordTimer = setInterval(() => { if (G.status().running) return wordTick(); clearInterval(wordTimer); wordTimer = 0; }, 1000); }
+/** Counts down in the chips between two looks at the stream. */
+function wordTick() {
+  if (!G.status().running) return;
+  for (const doc of studioDocs()) for (const el of doc.querySelectorAll("[data-word]")) { const w = shortWord(el.dataset.word); if (el.textContent !== w) el.textContent = w; }
 }
 const topbar = () => "";
 
@@ -107,21 +156,38 @@ function linkOf(c, id) {
 }
 function statusHtml(c) {
   const lv = G.status().running ? G.status().live || {} : {};
-  return statusNote(c, lv);
+  return statusNote(c, lv) + (leftNote(c) || protectNote(c));
 }
 /** While live: one small pill per site under the page title, with its mark, how it is doing, and a copy-link button. */
 function sitesStatusHtml(c) {
   const sites = liveSites();
   if (!sites.length) return "";
   return `<div class="st-live-sites">${sites.map((id) => {
-    const st = siteState(id) || {}, dot = siteDot(id);
-    const word = st.state === "live" ? (st.kbps ? `${Math.round(st.kbps)} kbps` : t("Live")) : st.state === "failed" ? t("Stopped") : t("Connecting");
+    const st = siteState(id) || {}, dot = siteDot(id), live = st.state === "live";
+    const word = live && !st.slow && st.kbps ? `${Math.round(st.kbps)} kbps` : shortWord(id);
+    const retry = st.state === "failed" ? `<button class="st-ib" data-pact="site-again" data-site="${id}" title="${esc(t("Try again"))}">${AGAIN}</button>` : "";
     const watch = st.state === "live" && id === "youtube" ? ytWatching() : "";
     const link = linkOf(c, id) ? `<button class="st-ib" data-pact="copy-link" data-site="${id}" title="${esc(t("Copy your {site} link", { site: siteName(c, id) }))}">${ICON.copy}</button>` : "";
-    return `<span class="st-live-site ${dot}" title="${esc(`${siteName(c, id)}: ${siteWord(id)}`)}">${LOGO[id]}<i class="st-dot"></i><span>${esc(word)}${watch ? ` · ${esc(watch)}` : ""}</span>${link}</span>`;
+    return `<span class="st-live-site ${dot}" title="${esc(`${siteName(c, id)}: ${siteWord(c, id)}`)}">${LOGO[id]}<i class="st-dot"></i><span${live ? "" : ` data-word="${id}"`}>${esc(word)}${watch ? ` · ${esc(watch)}` : ""}</span>${retry}${link}</span>`;
   }).join("")}</div>`;
 }
+const AGAIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.300 6.300M20 5v6h-6"/></svg>';
+/** What viewers may notice of a broken connection. */
+function dropNote(c) {
+  const away = liveSites().filter((id) => (siteState(id) || {}).state === "reconnecting");
+  const past = away.filter((id) => SITE[id].holds && siteState(id).lost_at && Date.now() - siteState(id).lost_at > SITE[id].holds * 1000);
+  const off = liveSites().filter((id) => (siteState(id) || {}).state === "failed");
+  if (off.length) return `<div class="note bad"><b>${esc(t("{sites} is offline.", { sites: off.map((id) => siteName(c, id)).join(", ") }))}</b> ${esc(siteWhy(c, off[0]))}</div>`;
+  if (past.length) return `<div class="note">${esc(t("Viewers on {sites} may see a new stream when the connection is back.", { sites: past.map((id) => siteName(c, id)).join(", ") }))}</div>`;
+  const slow = +(G.run().live || {}).percent || 100;
+  if (slow < 100) return `<div class="note">${esc(t("Your internet is slow. The bitrate is at {n}% until it is steady again.", { n: slow }))}</div>`;
+  return "";
+}
 function statusNote(c, lv) {
+  const drop = G.status().running ? dropNote(c) : "";
+  if (drop) return drop;
+  if ((lv.missing || []).length) return `<div class="note">${esc(t("Not connected: {name}. Viewers do not hear it until it is back.", { name: lv.missing.map((x) => x || t("Microphone")).join(", ") }))}</div>`;
+  if (lv.stand_in) return `<div class="note">${t("The picture fails, so viewers see a plain one until it is back. The stream is still up.")}</div>`;
   if (lv.state === "recovering") return `<div class="note">${t("The screen capture stopped and is starting again. The stream is still up.")}</div>`;
   if (G.status().running && lv.showing === "card") return `<div class="note">${G.liveKind() === "game" ? `${t("No game is on screen, so viewers see a black picture until it is back.")} ${t("A game in a window that cannot be captured by itself is not shown either: set it to fullscreen or borderless.")}` : t("The window is closed or minimized, so viewers see a black picture until it is back.")}</div>`;
   if (G.status().error) return `<div class="note bad"><b>${t("The stream stopped.")}</b> ${esc(G.status().error)}</div>`;
@@ -229,6 +295,7 @@ async function twReadInfo(c) {
     if (r.status !== 200 || !ch) return;
     if (!c.s.tw_title) c.s.tw_title = ch.title || "";
     if (!c.s.tw_category) c.s.tw_category = ch.game_name || "";
+    if (!c.s.tw_cat && ch.game_id && c.s.tw_category === ch.game_name) c.s.tw_cat = { id: String(ch.game_id), name: ch.game_name, box: (cats.twitch.find((x) => x.id === String(ch.game_id)) || {}).box || "" };
     if (!c.s.tw_tags) c.s.tw_tags = (ch.tags || []).join(", ");
     c.s.tw_sent = JSON.stringify([ch.title || "", ch.game_name || "", (ch.tags || []).join(", ")]);
     c.save(); c.render();
@@ -245,32 +312,25 @@ async function twSendInfo(c, quiet) {
   try {
     if (!title) throw new Error(t("Give the stream a title first"));
     const body = { title, tags };
-    if (category) {
+    if (category && c.s.tw_cat && c.s.tw_cat.name === category) body.game_id = c.s.tw_cat.id;
+    else if (category) {
       // The category by its exact name, else the first one Twitch finds for the words.
       let g = await twApi(c, "GET", `games?name=${encodeURIComponent(category)}`);
       let hit = g.data.data && g.data.data[0];
       if (!hit) { g = await twApi(c, "GET", `search/categories?first=1&query=${encodeURIComponent(category)}`); hit = g.data.data && g.data.data[0]; }
+      if (!hit && g.status !== 200) throw new Error(g.data.message || t("Twitch did not take the change"));
       if (!hit) throw new Error(t("Twitch has no category called {name}", { name: category }));
-      body.game_id = hit.id; c.s.tw_category = hit.name;
+      body.game_id = hit.id; c.s.tw_category = hit.name; c.s.tw_cat = { id: String(hit.id), name: hit.name, box: hit.box_art_url || "" };
     } else body.game_id = "";
     const r = await twApi(c, "PATCH", `channels?broadcaster_id=${encodeURIComponent(twAccount(c).id)}`, body);
     if (r.status !== 204 && r.status !== 200) throw new Error(r.data.message || t("Twitch did not take the change"));
     c.s.tw_title = title; c.s.tw_tags = tags.join(", ");
     c.s.tw_sent = JSON.stringify([title, c.s.tw_category, tags.join(", ")]);
     twInfo = { ...twInfo, busy: false, done: Date.now() };
+    remember(c, "twitch");
     c.save();
   } catch (e) { twInfo = { ...twInfo, busy: false, error: String(e.message || e) }; }
   c.render();
-}
-function infoRows(c) {
-  if (!twAccount(c)) return "";
-  if (!twCanManage(c)) return c.row(t("Title and category"), t("Connect Twitch once more to set the title, category and tags from Glint"), `<button class="btn sm" data-pact="tw-on">${t("Connect again")}</button>`);
-  twReadInfo(c);
-  const hint = twInfo.error ? `${t("Twitch did not take the change:")} ${esc(twInfo.error)}` : Date.now() - twInfo.done < 6000 ? t("Updated on Twitch") : c.s.tw_title && JSON.stringify([String(c.s.tw_title).trim(), String(c.s.tw_category || "").trim(), twTags(c.s.tw_tags).join(", ")]) !== c.s.tw_sent ? t("Not on Twitch yet. It is also sent when you go live") : t("Works while you are live too");
-  return c.row(t("Title"), t("What viewers see above your stream"), c.text("tw_title", { placeholder: t("Stream title"), width: 340 }))
-    + c.row(t("Category"), t("The game or kind of stream, by its name on Twitch"), c.text("tw_category", { placeholder: "Just Chatting", width: 260 }))
-    + c.row(t("Tags"), t("Up to 10, with commas between them"), c.text("tw_tags", { placeholder: "English, FPS", width: 340 }))
-    + c.row(t("Update on Twitch"), hint, `<button class="btn sm${twInfo.busy ? "" : " primary"}" data-pact="tw-info"${twInfo.busy ? " disabled" : ""}>${twInfo.busy ? t("Updating…") : t("Update")}</button>`);
 }
 /** Start signing in: ask Twitch for a code, open its page, and ask every few seconds whether the user approved. */
 async function twConnect(c) {
@@ -309,6 +369,45 @@ async function twRenew(c) {
     c.render();
   } catch (e) { /* offline: the saved key still works */ }
 }
+/** Twitch wants every sign-in checked once an hour. One that soon runs out is renewed before a call fails for it. */
+let twKeptAt = 0;
+async function twKeep(c) {
+  if (!twAccount(c)) return;
+  twKeptAt = Date.now();
+  try {
+    const r = await twCall(c, { method: "GET", url: "https://id.twitch.tv/oauth2/validate", headers: [`Authorization: OAuth ${twAccount(c).access}`] });
+    if (r.status === 401 || (r.status === 200 && +r.data.expires_in < 3600)) await twRenew(c);
+  } catch { /* offline: at the next look */ }
+}
+/* Twitch has servers in many places. The one that answers first is kept for a week. */
+const TW_SERVER_DAYS = 7;
+const twServerOf = (c) => (c.s.tw_server && /^rtmps:\/\/[\w.-]+\.live-video\.net\/app$/.test(c.s.tw_server.url) ? c.s.tw_server : null);
+let twAsking = false;
+async function twPickServer(c, again) {
+  const had = twServerOf(c);
+  if (twAsking || G.status().running || (!again && had && Date.now() - had.at < TW_SERVER_DAYS * 86400000)) return;
+  twAsking = true;
+  if (again) c.render();
+  try {
+    const r = await twCall(c, { method: "GET", url: "https://ingest.twitch.tv/ingests" });
+    const all = ((r.status === 200 && r.data.ingests) || []).filter((x) => +x.availability !== 0).map((x) => ({ name: String(x.name || ""), url: String(x.url_template_secure || "").replace(/\/\{stream_key\}$/, "") })).filter((x) => /^rtmps:\/\/[\w.-]+\.live-video\.net\/app$/.test(x.url));
+    const ms = all.length ? await c.invoke("plugin_server_times", { hosts: all.map((x) => x.url.split("/")[2]) }) : [];
+    const list = all.map((x, i) => ({ ...x, ms: ms[i] })).filter((x) => x.ms != null).sort((a, b) => a.ms - b.ms);
+    // Twitch's own choice wins when it is about as near.
+    const own = list.find((x) => x.url === SITE.twitch.url), best = own && list[0] && own.ms - list[0].ms <= 10 ? own : list[0];
+    if (best) { c.s.tw_server = { url: best.url, name: best.name, ms: best.ms, at: Date.now() }; c.save(); }
+  } catch { /* offline: Twitch's own address stays */ } finally { twAsking = false; }
+  c.render();
+}
+const twServerRow = (c) => { const s = twServerOf(c); return c.row(t("Server"), s ? `${s.name}, ${s.ms} ms` : t("Picked by Twitch"), `<button class="btn sm" data-pact="tw-server"${twAsking || G.status().running ? " disabled" : ""}>${twAsking ? t("Testing…") : t("Find the fastest")}</button>`); };
+/** Sign-ins, the server and the web pages are ready before Go live is pressed. */
+let preparedAt = 0;
+function prepare(c) {
+  if (G.status().running || Date.now() - preparedAt < 10 * 60000) return;
+  preparedAt = Date.now();
+  if (wantSites(c).includes("twitch")) { twKeep(c); twPickServer(c); }
+  if (wantSites(c).includes("youtube") && ytAccount(c) && !(ytAccount(c).until > Date.now() + 15 * 60000)) ytFresh(c).catch(() => {});
+}
 function twRows(c) {
   if (!twClient(c)) return "";
   const acc = twAccount(c);
@@ -338,6 +437,8 @@ const ytAccount = (c) => (c.s.youtube && c.s.youtube.refresh ? c.s.youtube : nul
 let ytSign = null; // signing in right now: { code, uri, timer }
 let ytError = "";
 let ytLive = { run: 0, id: "", title: "", viewers: null, at: 0, tries: 0, busy: false, error: "" }; // the live stream as YouTube has it
+/** YouTube's broadcast belongs to the stream that is on now, not to one before it. */
+const ytUp = (c) => G.status().running && ytLive.run === G.status().started && !!ytLive.id && destsOf(c).youtube.on;
 let ytInfo = { busy: false, error: "", done: 0 };
 
 /** Why Google or YouTube said no, in their words. */
@@ -382,11 +483,10 @@ async function ytLoad(c, pick) {
     const made = await ytApi(c, "POST", "liveStreams?part=snippet,cdn,contentDetails", { snippet: { title: "Glint" }, cdn: { ingestionType: "rtmp", resolution: "variable", frameRate: "variable" }, contentDetails: { isReusable: true } });
     if (made.status === 200 && made.data.cdn && made.data.cdn.ingestionInfo && made.data.cdn.ingestionInfo.streamName) one = made.data;
   }
-  const key = one ? String(one.cdn.ingestionInfo.streamName) : "";
-  const old = c.s.youtube.key || "";
-  c.s.youtube = { ...c.s.youtube, id: ch.id, name: (ch.snippet && ch.snippet.title) || ch.id, key, stream: one ? one.id : "", read: Date.now() };
+  // A list that could not be read says nothing about the key.
+  const found = one ? { key: String(one.cdn.ingestionInfo.streamName), stream: one.id, server: String(one.cdn.ingestionInfo.rtmpsIngestionAddress || "") } : got.status === 200 ? { key: "", stream: "", server: "" } : {};
+  c.s.youtube = { ...c.s.youtube, id: ch.id, name: (ch.snippet && ch.snippet.title) || ch.id, ...found, read: Date.now() };
   if (pick) destsOf(c).youtube.on = true;
-  void old;
 }
 /** Start signing in: ask Google for a code, open its page, and ask every few seconds whether the user approved. */
 async function ytConnect(c) {
@@ -544,26 +644,56 @@ function ytLiveHtml(c) {
    did not make (started by the keybind while the window was closed) is found a little later and
    brought in line. */
 const YT_SEE = ["public", "unlisted", "private"];
-const ytWant = (c) => ({ title: String(c.s.yt_title || "").replace(/[<>]/g, "").trim().slice(0, 100), desc: String(c.s.yt_desc || "").replace(/[<>]/g, "").trim().slice(0, 5000), see: YT_SEE.includes(c.s.yt_privacy) ? c.s.yt_privacy : "public" });
-const ytSentKey = (w) => JSON.stringify([w.title, w.desc, w.see]);
+const ytWant = (c) => ({ title: String(c.s.yt_title || "").replace(/[<>]/g, "").trim().slice(0, 100), desc: String(c.s.yt_desc || "").replace(/[<>]/g, "").trim().slice(0, 5000), see: YT_SEE.includes(c.s.yt_privacy) ? c.s.yt_privacy : "public", cat: String(c.s.yt_cat || "") });
+const ytSentKey = (w) => JSON.stringify([w.title, w.desc, w.see, w.cat || ""]);
 /** Make the broadcast for the stream that is about to start: its id. Throws with YouTube's reason. */
 async function ytCreate(c) {
   const acc = ytAccount(c), w = ytWant(c);
   const title = w.title || t("{name} live", { name: acc.name });
-  const made = await ytApi(c, "POST", "liveBroadcasts?part=snippet,status,contentDetails", { snippet: { title, description: w.desc, scheduledStartTime: new Date().toISOString() }, status: { privacyStatus: w.see }, contentDetails: { enableAutoStart: true, enableAutoStop: true } });
+  const made = await ytApi(c, "POST", "liveBroadcasts?part=snippet,status,contentDetails", { snippet: { title, description: w.desc, scheduledStartTime: new Date().toISOString() }, status: { privacyStatus: w.see }, contentDetails: { enableAutoStart: true, enableAutoStop: false } });
   if (made.status !== 200 || !made.data.id) throw new Error(ytWhy(made, t("YouTube did not answer")));
-  const tied = await ytApi(c, "POST", `liveBroadcasts/bind?part=id&id=${encodeURIComponent(made.data.id)}&streamId=${encodeURIComponent(acc.stream)}`);
-  if (tied.status !== 200) { ytDrop(c, made.data.id); throw new Error(ytWhy(tied, t("YouTube did not answer"))); }
-  c.s.yt_sent = ytSentKey({ ...w, title });
+  c.s.yt_open = made.data.id; c.save();
+  const tied = await ytApi(c, "POST", `liveBroadcasts/bind?part=id&id=${encodeURIComponent(made.data.id)}&streamId=${encodeURIComponent(acc.stream)}`).catch(() => ({ status: 0, data: {} }));
+  if (tied.status !== 200) { if (tied.status) ytDrop(c, made.data.id); else ytFinish(c).catch(() => {}); throw new Error(ytWhy(tied, t("YouTube did not answer"))); }
+  c.s.yt_sent = ytSentKey({ ...w, title, cat: "" }); c.s.yt_tags_sent = "";
+  c.save();
   return { id: made.data.id, title, chat: (made.data.snippet && made.data.snippet.liveChatId) || "" };
 }
 /** A broadcast that was made and then not used. */
-const ytDrop = (c, id) => { ytApi(c, "DELETE", `liveBroadcasts?id=${encodeURIComponent(id)}`).catch(() => {}); };
+const ytDrop = (c, id) => { if (c.s.yt_open === id) { c.s.yt_open = ""; c.save(); } ytApi(c, "DELETE", `liveBroadcasts?id=${encodeURIComponent(id)}`).catch(() => {}); };
+let ytFinishing = false;
+/** Ends the broadcast Glint made. YouTube does not end it when the connection breaks, so that a drop never does: Glint has to, also one that an earlier run left open. */
+async function ytFinish(c) {
+  const ends = Array.isArray(c.s.yt_ends) ? c.s.yt_ends : (c.s.yt_ends = []);
+  if (c.s.yt_open) { if (!ends.includes(c.s.yt_open)) ends.push(c.s.yt_open); if (ytLive.id === c.s.yt_open) ytLive = { ...ytLive, id: "", tries: 0 }; c.s.yt_open = ""; c.save(); }
+  if (ytFinishing || !ytAccount(c)) return;
+  ytFinishing = true;
+  try {
+    for (let i = 0; i < 8 && ends.length; i++) {
+      if (i) await new Promise((next) => setTimeout(next, Math.min(60, 3 * 2 ** i) * 1000));
+      for (const id of [...ends]) if (await ytEnd(c, id)) { ends.splice(ends.indexOf(id), 1); c.save(); }
+    }
+  } finally { ytFinishing = false; }
+}
+/** True once it is over, or never began. */
+async function ytEnd(c, id) {
+  const at = encodeURIComponent(id), none = () => ({ status: 0, data: {} });
+  const r = await ytApi(c, "POST", `liveBroadcasts/transition?part=id&broadcastStatus=complete&id=${at}`).catch(none);
+  if (r.status === 200) return true;
+  if (r.status < 400 || r.status >= 500 || r.status === 401) return false;
+  const now = await ytApi(c, "GET", `liveBroadcasts?part=status&id=${at}`).catch(none);
+  if (now.status !== 200) return false;
+  const one = (now.data.items || [])[0], state = one && one.status && one.status.lifeCycleStatus;
+  if (state === "created" || state === "ready") ytDrop(c, id);
+  return !state || ["complete", "revoked", "created", "ready"].includes(state);
+}
 /** Send the title, description and visibility to the live stream. `quiet`: when a stream is found, and only when something differs. */
 async function ytSendInfo(c, quiet) {
-  const w = ytWant(c), id = ytLive.id;
-  if (ytInfo.busy || !ytAccount(c) || !G.status().running || !id) return;
-  if (quiet && (!w.title || ytSentKey(w) === c.s.yt_sent)) return;
+  const w = ytWant(c), id = ytLive.id, typed = w.title;
+  if (ytInfo.busy || !ytAccount(c) || !ytUp(c)) return;
+  if (quiet && !typed) w.title = ytLive.title;
+  const tags = tagList(c, "youtube"), newTags = tags.join() !== (c.s.yt_tags_sent || "");
+  if (quiet && (!w.title || (ytSentKey(w) === c.s.yt_sent && !newTags))) return;
   ytInfo = { ...ytInfo, busy: true, error: "" };
   if (!quiet) c.render();
   try {
@@ -574,27 +704,30 @@ async function ytSendInfo(c, quiet) {
     if (cur.status !== 200 || !sn) throw new Error(ytWhy(cur, t("YouTube did not take the change")));
     const snippet = { title: w.title, description: w.desc, scheduledStartTime: sn.scheduledStartTime || sn.actualStartTime || new Date().toISOString() };
     if (sn.scheduledEndTime) snippet.scheduledEndTime = sn.scheduledEndTime;
+    if (w.cat) snippet.categoryId = w.cat;
     const st = { privacyStatus: w.see };
     if (it.status && typeof it.status.selfDeclaredMadeForKids === "boolean") st.selfDeclaredMadeForKids = it.status.selfDeclaredMadeForKids;
     const r = await ytApi(c, "PUT", "liveBroadcasts?part=snippet,status", { id, snippet, status: st });
     if (r.status !== 200) throw new Error(ytWhy(r, t("YouTube did not take the change")));
-    c.s.yt_title = w.title; c.s.yt_desc = w.desc; c.s.yt_privacy = w.see; c.s.yt_sent = ytSentKey(w); ytLive.title = w.title;
+    c.s.yt_title = typed; c.s.yt_desc = w.desc; c.s.yt_privacy = w.see; c.s.yt_sent = ytSentKey(w); ytLive.title = w.title;
+    if (newTags) await ytTags(c, id, tags, w);
+    remember(c, "youtube");
     ytInfo = { busy: false, error: "", done: Date.now() };
     c.save();
   } catch (e) { ytInfo = { ...ytInfo, busy: false, error: String(e.message || e) }; }
   c.render();
 }
-function ytInfoRows(c) {
-  const found = G.status().running && ytLive.run === G.status().started && !!ytLive.id;
-  if (!YT_SEE.includes(c.s.yt_privacy)) c.s.yt_privacy = "public";
-  const changed = found && ytSentKey(ytWant(c)) !== c.s.yt_sent;
-  const hint = ytInfo.error ? `${t("YouTube did not take the change:")} ${esc(ytInfo.error)}` : Date.now() - ytInfo.done < 6000 ? t("Updated on YouTube") : changed ? t("Not on YouTube yet") : found ? t("Changes the stream that is live now") : t("Used when you go live. While live, Update sends changes");
-  return c.row(t("Stream Title"), "", c.text("yt_title", { placeholder: t("Stream title"), width: 340 }))
-    + c.row(t("Description"), "", `<textarea class="field st-desc" data-set="${c.key("yt_desc")}" maxlength="5000" rows="3" spellcheck="false" placeholder="${esc(t("Optional"))}">${esc(c.s.yt_desc || "")}</textarea>`)
-    + c.row(t("Visibility"), c.s.yt_privacy === "private" ? t("Only you, and people you invite on YouTube") : c.s.yt_privacy === "unlisted" ? t("Anyone with the link. It is not listed on your channel") : t("Everyone. It is listed on your channel"), c.select("yt_privacy", [["public", t("Public")], ["unlisted", t("Unlisted")], ["private", t("Private")]]))
-    + c.row(t("Update on YouTube"), hint, `<button class="btn sm${ytInfo.busy || !found ? "" : " primary"}" data-pact="yt-info"${ytInfo.busy || !found ? " disabled" : ""}>${ytInfo.busy ? t("Updating…") : t("Update")}</button>`);
+/** The tags are on the video, not on the broadcast, and a change replaces the video's texts whole: 51 units. */
+async function ytTags(c, id, tags, w) {
+  const cur = await ytApi(c, "GET", `videos?part=snippet&id=${encodeURIComponent(id)}`), sn = cur.data.items && cur.data.items[0] && cur.data.items[0].snippet;
+  if (cur.status !== 200 || !sn) throw new Error(ytWhy(cur, t("YouTube did not take the tags")));
+  // The texts are the ones just sent: YouTube may still answer with those from before.
+  const snippet = { title: w.title, description: w.desc, categoryId: w.cat || sn.categoryId, tags };
+  for (const k of ["defaultLanguage", "defaultAudioLanguage"]) if (sn[k]) snippet[k] = sn[k];
+  const r = await ytApi(c, "PUT", "videos?part=snippet", { id, snippet });
+  if (r.status !== 200) throw new Error(ytWhy(r, t("YouTube did not take the tags")));
+  c.s.yt_tags_sent = tags.join();
 }
-
 
 /* ---------- Kick ----------
    Streaming needs only the Stream URL and key from the Kick dashboard (Kick's API does not hand out the
@@ -606,7 +739,7 @@ function ytInfoRows(c) {
 const KICK_CLIENT_ID = "01M9PVTK1FW62MRWRND64RSN27"; // Glint's app at kick.com/settings/developer. Empty: no Kick sign-in, the key and channel name only.
 const KICK_SCOPE = "user:read channel:read channel:write chat:write moderation:ban moderation:chat_message:manage";
 const KICK_SERVER = "https://clips.glintclip.com/kick";
-const KICK_API = "https://api.kick.com/public/v1/";
+const KICK_API = "https://api.kick.com/public/v1/", KICK_V2 = "https://api.kick.com/public/v2/";
 const kickOn = (c) => typeof c.http === "function" && !!KICK_CLIENT_ID;
 const kickAccount = (c) => (kickOn(c) && c.s.kick && c.s.kick.refresh ? c.s.kick : null);
 let kickSign = null; // signing in right now: { state, verifier, timer, uri }
@@ -632,7 +765,7 @@ async function kickRenew(c, acc) {
 }
 async function kickApi(c, method, path, body) {
   if (!(await kickFresh(c))) return { status: 401, data: { message: t("Sign in to Kick again") } };
-  return twCall(c, { method, url: KICK_API + path, headers: [`Authorization: Bearer ${c.s.kick.access}`, "Accept: application/json", ...(body ? ["Content-Type: application/json"] : [])], body: body ? JSON.stringify(body) : undefined });
+  return twCall(c, { method, url: path.startsWith("https://") ? path : KICK_API + path, headers: [`Authorization: Bearer ${c.s.kick.access}`, "Accept: application/json", ...(body ? ["Content-Type: application/json"] : [])], body: body ? JSON.stringify(body) : undefined });
 }
 const kickWhy = (r, fallback) => (r.data && (r.data.message || r.data.error_description || r.data.error)) || fallback;
 /** The account's name and channel, after signing in. */
@@ -647,6 +780,7 @@ async function kickLoad(c) {
   d.kick.on = true;
   if (c.s.kick.slug) d.kick.channel = c.s.kick.slug;
   if (chan && !String(c.s.kk_title || "").trim()) { c.s.kk_title = chan.stream_title || ""; c.s.kk_category = (chan.category && chan.category.name) || ""; }
+  if (chan && !tagList(c, "kick").length) { c.s.kk_tags = ((chan.stream && chan.stream.custom_tags) || []).join(", "); c.s.kk_tags_sent = tagList(c, "kick").join(", "); }
 }
 /** Sign in: Kick's page in the browser, which comes back to Glint's server; Glint asks the server for the code. */
 async function kickConnect(c) {
@@ -681,7 +815,7 @@ function kickOff(c) {
   kickStop();
   const acc = c.s.kick;
   if (acc && acc.access) twCall(c, { method: "POST", url: `https://id.kick.com/oauth/revoke?${new URLSearchParams({ token: acc.access, token_hint_type: "access_token" })}` }).catch(() => {});
-  c.s.kick = null;
+  c.s.kick = null; c.s.kk_tags_sent = "";
   c.save(); chatRestart(c); c.render();
 }
 function kickRows(c) {
@@ -692,79 +826,479 @@ function kickRows(c) {
   const hint = kickError ? `${t("Could not sign in:")} ${esc(kickError)}` : c.s.kick && c.s.kick.expired ? t("Kick asks you to sign in again") : t("Sign in to send chat messages, moderate, and set the title from Glint");
   return c.row(t("Kick account"), hint, `<button class="btn sm primary" data-pact="kk-on">${t("Connect Kick")}</button>`);
 }
-/** The stream's title and category on Kick. */
-function kickInfoRows(c) {
-  const hint = kickInfo.error ? `${t("Kick did not take the change:")} ${esc(kickInfo.error)}` : Date.now() - kickInfo.done < 6000 ? t("Updated on Kick") : t("Works while you are live too");
-  return c.row(t("Stream Title"), "", c.text("kk_title", { placeholder: t("Stream title"), width: 340 }))
-    + c.row(t("Category"), "", c.text("kk_category", { placeholder: "Just Chatting", width: 260 }))
-    + c.row(t("Update on Kick"), hint, `<button class="btn sm${kickInfo.busy ? "" : " primary"}" data-pact="kk-info"${kickInfo.busy ? " disabled" : ""}>${kickInfo.busy ? t("Updating…") : t("Update")}</button>`);
-}
 async function kickSendInfo(c) {
   const acc = kickAccount(c);
   if (!acc || kickInfo.busy) return;
   kickInfo = { ...kickInfo, busy: true, error: "" };
   c.render();
   try {
-    const body = { stream_title: String(c.s.kk_title || "").trim().slice(0, 140) };
-    const cat = String(c.s.kk_category || "").trim();
+    const title = String(c.s.kk_title || "").trim().slice(0, 140), cat = String(c.s.kk_category || "").trim();
+    if (!title) throw new Error(t("Give the stream a title first"));
+    const body = { stream_title: title }, tags = tagList(c, "kick");
+    // Only when they were changed here: the channel's own may be newer, or never read.
+    if (tags.join(", ") !== (c.s.kk_tags_sent || "")) body.custom_tags = tags;
     if (cat) {
-      const found = await kickApi(c, "GET", `categories?q=${encodeURIComponent(cat)}`);
-      const list = (found.data && found.data.data) || [];
-      const pick = list.find((x) => String(x.name).toLowerCase() === cat.toLowerCase()) || list[0];
-      if (!pick) throw new Error(t("Kick has no category called {name}", { name: cat }));
-      body.category_id = pick.id;
+      if (!(c.s.kk_cat && c.s.kk_cat.name === cat)) {
+        const pick = [...cats.kick, ...(await catsAsk(c, "kick", cat))].find((x) => x.plain === plainName(cat));
+        if (!pick) throw new Error(t("Kick has no category called {name}", { name: cat }));
+        c.s.kk_cat = { id: pick.id, name: pick.name, box: pick.box }; c.s.kk_category = pick.name;
+      }
+      body.category_id = +c.s.kk_cat.id;
     }
     const r = await kickApi(c, "PATCH", "channels", body);
     if (r.status < 200 || r.status >= 300) throw new Error(kickWhy(r, String(r.status)));
+    c.s.kk_tags_sent = tags.join(", ");
     kickInfo = { busy: false, error: "", done: Date.now() };
+    remember(c, "kick"); c.save();
   } catch (e) { kickInfo = { ...kickInfo, busy: false, error: String(e.message || e) }; }
   c.render();
 }
+/* ---------- title, category and tags ----------
+   One set of fields for every site, in the menus on the preview and in the settings. */
+const GAME_SHOTS = { ow: ["overwatch"], ow2: ["overwatch 2", "overwatch"], cs: ["counter strike"], cs2: ["counter strike 2", "counter strike"], csgo: ["counter strike"], gta: ["grand theft auto"], gta5: ["grand theft auto v"], gtav: ["grand theft auto v"], gta6: ["grand theft auto vi"], lol: ["league of legends"], tft: ["teamfight tactics"], wow: ["world of warcraft"], cod: ["call of duty"], r6: ["tom clancy s rainbow six siege", "rainbow six"], rl: ["rocket league"], mc: ["minecraft"], val: ["valorant"], valo: ["valorant"], fn: ["fortnite"], dbd: ["dead by daylight"], bg3: ["baldur s gate 3"], poe: ["path of exile"], poe2: ["path of exile 2"], eft: ["escape from tarkov"], ff14: ["final fantasy xiv"], ffxiv: ["final fantasy xiv"], d4: ["diablo iv"], osrs: ["old school runescape"], rdr2: ["red dead redemption 2"], jc: ["just chatting"], hs: ["hearthstone"], sf6: ["street fighter 6"], fc: ["ea sports fc"], fifa: ["ea sports fc", "fifa"], thefinals: ["the finals"], mhw: ["monster hunter wilds", "monster hunter world"] };
+const ROMAN = { ii: "2", iii: "3", iv: "4", v: "5", vi: "6", vii: "7", viii: "8", ix: "9", xiv: "14", xvi: "16" };
+/** A name as it is compared: small letters, no accents or signs, "V" as "5". */
+const plainName = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replace(/['’™®]/g, " ").replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(" ").map((w) => ROMAN[w] || w).join(" ");
+const catEntry = ([id, name, box]) => { const plain = plainName(name); return { id: String(id), name, box: box || "", plain, tight: plain.replace(/ /g, ""), first: plain.split(" ").map((w) => (/^\d+$/.test(w) ? w : w[0])).join("") }; };
+/** How many typing mistakes lie between `q` and the best beginning of a part of `n`. */
+function mistakes(q, n, most) {
+  let best = most + 1;
+  for (let at = 0; at >= 0 && best > 0; at = n.indexOf(" ", at) + 1 || -1) {
+    const part = n.slice(at, at + q.length + most);
+    // The first letter is rarely wrong, and at most swapped with the second.
+    if (part[0] !== q[0] && part[1] !== q[0] && part[0] !== q[1]) continue;
+    let before = null, row = Array.from({ length: part.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= q.length; i++) {
+      const next = [i];
+      for (let j = 1; j <= part.length; j++) {
+        next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (q[i - 1] === part[j - 1] ? 0 : 1));
+        if (before && i > 1 && j > 1 && q[i - 1] === part[j - 2] && q[i - 2] === part[j - 1]) next[j] = Math.min(next[j], before[j - 2] + 1);
+      }
+      before = row; row = next;
+    }
+    best = Math.min(best, ...row);
+  }
+  return best;
+}
+/** The categories that fit what was typed, the best first and the popular before the others. */
+function catFind(list, text, most = 24) {
+  const q = plainName(text), tight = q.replace(/ /g, "");
+  if (!q) return list.slice(0, most);
+  const meant = (GAME_SHOTS[tight] || []).map(plainName), hits = [];
+  const rank = (x) => {
+    const m = meant.findIndex((a) => x.plain.startsWith(a));
+    if (x.plain === q) return 0;
+    if (m >= 0) return 1 + m / 10;
+    if (x.plain.startsWith(q)) return 2;
+    if (x.tight.startsWith(tight) || ` ${x.plain}`.includes(` ${q}`)) return 3;
+    if (tight.length > 1 && x.first.startsWith(tight)) return 4;
+    if (q.split(" ").every((w) => ` ${x.plain}`.includes(` ${w}`))) return 4;
+    return q.length > 2 && x.plain.includes(q) ? 5 : -1;
+  };
+  list.forEach((x, i) => { const r = rank(x); if (r >= 0) hits.push([r, i, x]); });
+  if (hits.length < 5 && q.length > 3) {
+    const may = q.length > 7 ? 2 : 1, had = new Set(hits.map((h) => h[2]));
+    list.forEach((x, i) => { if (had.has(x)) return; const n = mistakes(q, x.plain, may); if (n <= may) hits.push([6 + n, i, x]); });
+  }
+  return hits.sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, most).map((h) => h[2]);
+}
+
+/* The popular categories, kept on this PC and renewed once a day: from Glint's server, or with the user's own sign-in when that has none. */
+const CATS_URL = "https://clips.glintclip.com/stream/categories", CATS_KEY = "glint.stream.categories", CATS_DAY = 24 * 3600000;
+const cats = { twitch: [], kick: [] }, catsAt = { twitch: 0, kick: 0 };
+const catsTried = { twitch: 0, kick: 0 };
+let catsRead = false, catsBusy = false;
+function catsTake(site, rows, at) { if (Array.isArray(rows) && rows.length) { cats[site] = rows.map(catEntry); catsAt[site] = at; } }
+function catsKeep() {
+  const rows = (site) => cats[site].map((x) => [x.id, x.name, x.box]);
+  try { localStorage.setItem(CATS_KEY, JSON.stringify({ at: catsAt, twitch: rows("twitch"), kick: rows("kick") })); } catch { /* a full store: asked again next time */ }
+}
+async function catsLoad(c) {
+  if (!catsRead) {
+    catsRead = true;
+    try { const had = JSON.parse(localStorage.getItem(CATS_KEY) || "null"); if (had) for (const s of ["twitch", "kick"]) catsTake(s, had[s], (had.at || {})[s] || 0); } catch { /* unreadable: loaded anew */ }
+  }
+  const old = (s) => !!accountOf(c, s) && Date.now() - catsAt[s] > CATS_DAY, due = ["twitch", "kick"].filter((s) => old(s) && Date.now() - catsTried[s] > 60000);
+  if (catsBusy || !due.length || typeof c.http !== "function") return;
+  catsBusy = true;
+  for (const s of due) catsTried[s] = Date.now();
+  try {
+    const r = await twCall(c, { method: "GET", url: CATS_URL }).catch(() => ({ status: 0, data: {} }));
+    if (r.status === 200) for (const s of ["twitch", "kick"]) catsTake(s, r.data[s], Date.now());
+    if (old("twitch")) {
+      const rows = [];
+      let after = "";
+      for (let i = 0; i < 5; i++) {
+        const p = await twApi(c, "GET", `games/top?first=100${after && `&after=${encodeURIComponent(after)}`}`);
+        if (p.status !== 200) break;
+        rows.push(...(p.data.data || []).map((g) => [g.id, g.name, g.box_art_url]));
+        after = (p.data.pagination && p.data.pagination.cursor) || "";
+        if (!after) break;
+      }
+      catsTake("twitch", rows, Date.now());
+    }
+    if (old("kick")) {
+      const p = await kickApi(c, "GET", `${KICK_V2}categories?limit=1000`);
+      // Kick does not say which are popular. Twitch's order is close.
+      const place = new Map(cats.twitch.map((x, i) => [x.plain, i])), at = (name) => place.get(plainName(name)) ?? 1e6;
+      if (p.status === 200) catsTake("kick", (p.data.data || []).map((g) => [g.id, g.name, g.thumbnail]).sort((a, b) => at(a[1]) - at(b[1])), Date.now());
+    }
+    catsKeep();
+  } catch { /* tried again later */ } finally { catsBusy = false; }
+  if (catOpen) catDraw();
+}
+async function catsAsk(c, site, text) {
+  if (site === "twitch") {
+    if (!twAccount(c)) return [];
+    const r = await twApi(c, "GET", `search/categories?first=20&query=${encodeURIComponent(text)}`);
+    if (r.status !== 200) throw new Error(r.data.message || String(r.status));
+    return (r.data.data || []).map((g) => catEntry([g.id, g.name, g.box_art_url]));
+  }
+  // Kick wants at least three letters.
+  if (!kickAccount(c) || text.length < 3) return [];
+  const r = await kickApi(c, "GET", `${KICK_V2}categories?limit=20&name=${encodeURIComponent(text)}`);
+  if (r.status !== 200) throw new Error(kickWhy(r, String(r.status)));
+  return (r.data.data || []).map((g) => catEntry([g.id, g.name, g.thumbnail]));
+}
+
+const INFO = {
+  twitch: { title: "tw_title", tags: "tw_tags", cat: "tw_cat", most: 140, tag: { n: 10, len: 25, bad: /[^\p{L}\p{N}]/gu } },
+  kick: { title: "kk_title", tags: "kk_tags", cat: "kk_cat", most: 140, tag: { n: 10, len: 50, bad: /[,]/g } },
+  youtube: { title: "yt_title", tags: "yt_tags", cat: "yt_cat", most: 100, tag: { n: 0, len: 100, all: 500, bad: /[<>,]/g } },
+};
+const infoOf = (id) => (id === "twitch" ? twInfo : id === "kick" ? kickInfo : ytInfo);
+const accountOf = (c, id) => (id === "twitch" ? twAccount(c) : id === "kick" ? kickAccount(c) : id === "youtube" && ytOn(c) ? ytAccount(c) : null);
+const canEdit = (c, id) => (id === "twitch" ? twCanManage(c) : !!INFO[id] && !!accountOf(c, id));
+const tagList = (c, id) => String(c.s[INFO[id].tags] || "").split(",").map((x) => x.trim()).filter(Boolean);
+/** YouTube counts the letters of all tags, the commas between them, and two more for a tag with a space. */
+const tagLetters = (list) => list.reduce((n, x) => n + x.length + (/\s/.test(x) ? 2 : 0), Math.max(0, list.length - 1));
+const tagCount = (id, list) => (INFO[id].tag.all ? `${tagLetters(list)}/${INFO[id].tag.all}` : `${list.length}/${INFO[id].tag.n}`);
+const catArt = (x, w = 36, h = 48) => (x && x.box ? `<span class="st-cat-pic" style="background-image:url('${esc(encodeURI(x.box.replace("{width}", w * 2).replace("{height}", h * 2)).replace(/%25/g, "%").replace(/['()]/g, escape))}')"></span>` : `<span class="st-cat-none">${CAT_ICON}</span>`);
+const CAT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="10" rx="5"/><path d="M8 10.500v3M6.500 12h3M15.500 11h.01M17.500 13h.01"/></svg>';
+const CLOSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+let catOpen = null; // the open category list: { site, q, more, at }
+let allDraft = { title: "", cat: null, from: "" }; // `from`: the site whose id the category has
+const catNow = (c, site) => (site === "all" ? allDraft.cat : c.s[INFO[site].cat]);
+const catText = (c, site) => (catNow(c, site) || {}).name || (site === "twitch" ? c.s.tw_category : site === "kick" ? c.s.kk_category : "") || "";
+const catSource = (c, site) => (site === "kick" || (site === "all" && !editable(c).includes("twitch")) ? "kick" : "twitch");
+function catRows(c, open) {
+  const list = cats[catSource(c, open.site)], q = open.q.trim();
+  if (q) { const found = catFind(list, q), had = new Set(found.map((x) => x.id)); return [["", found], [t("More results"), open.more.filter((x) => !had.has(x.id))]]; }
+  const game = (c.glint.status && c.glint.status.game) || "", now = game && game !== "Desktop" ? catFind(list, game, 1) : [];
+  const used = ((c.s.cat_recent || {})[catSource(c, open.site)] || []).map(catEntry).filter((x) => !now.some((n) => n.id === x.id)), top = new Set([...now, ...used].map((x) => x.id));
+  return [[t("Playing now"), now], [t("Recent"), used], [t("Popular"), list.filter((x) => !top.has(x.id)).slice(0, 24)]];
+}
+function catListHtml(c, site) {
+  if (!catOpen || catOpen.site !== site) return "";
+  let i = 0;
+  const html = catRows(c, catOpen).filter(([, l]) => l.length).map(([head, l]) => `${head ? `<h5>${esc(head)}</h5>` : ""}${l.map((x) => `<button type="button" class="st-cat-i${i === catOpen.at ? " on" : ""}" data-cat-i="${i++}" data-id="${esc(x.id)}" data-name="${esc(x.name)}" data-box="${esc(x.box)}">${catArt(x, 24, 32)}<span>${esc(x.name)}</span></button>`).join("")}`).join("");
+  return html || `<p class="st-cat-empty">${catOpen.q.trim() ? t("Nothing found") : t("Type to search")}</p>`;
+}
+const catHtml = (c, site) => `<div class="st-cat" data-cat="${site}">${catArt(catNow(c, site))}<div class="st-cat-in"><input class="field" type="text" data-cat-q="${site}" value="${esc(catOpen && catOpen.site === site ? catOpen.q : catText(c, site))}" placeholder="${esc(t("Search categories"))}" spellcheck="false" autocomplete="off" role="combobox" aria-expanded="${!!catOpen && catOpen.site === site}"><div class="st-cat-list"${catOpen && catOpen.site === site ? "" : " hidden"}>${catListHtml(c, site)}</div></div></div>`;
+function catDraw() {
+  const c = Glint.ctx;
+  for (const el of document.querySelectorAll(".st-cat")) {
+    const list = el.querySelector(".st-cat-list"), mine = !!catOpen && catOpen.site === el.dataset.cat;
+    list.hidden = !mine;
+    const was = list.scrollTop;
+    list.innerHTML = catListHtml(c, el.dataset.cat);
+    list.scrollTop = was;
+    el.querySelector("[data-cat-q]").setAttribute("aria-expanded", String(mine));
+  }
+}
+let catTimer = 0;
+function catType(site, q) {
+  catOpen = { site, q, more: [], at: 0, typed: true };
+  catDraw();
+  clearTimeout(catTimer);
+  if (!q.trim()) return;
+  catTimer = setTimeout(async () => {
+    const mine = catOpen;
+    if (!mine) return;
+    const more = await catsAsk(Glint.ctx, catSource(Glint.ctx, site), q.trim()).catch(() => []);
+    if (catOpen !== mine || !more.length) return;
+    mine.more = more;
+    catDraw();
+  }, 250);
+}
+function catPick(el) {
+  const c = Glint.ctx, site = catOpen.site, x = { id: el.dataset.id, name: el.dataset.name, box: el.dataset.box }, from = catSource(c, site);
+  if (site === "all") allDraft = { ...allDraft, cat: x, from }; else { c.s[INFO[site].cat] = x; if (site === "twitch") c.s.tw_category = x.name; if (site === "kick") c.s.kk_category = x.name; }
+  const recent = (c.s.cat_recent && typeof c.s.cat_recent === "object" ? c.s.cat_recent : (c.s.cat_recent = {}));
+  recent[from] = [[x.id, x.name, x.box], ...(recent[from] || []).filter((r) => r[0] !== x.id)].slice(0, 6);
+  catOpen = null;
+  c.save(); c.render();
+}
+/** Leaving the field empty takes the category away. `keep`: Escape does not. */
+function catClose(keep) {
+  if (!catOpen) return;
+  const c = Glint.ctx, { site, q, typed } = catOpen;
+  if (typed && !q.trim() && !keep) {
+    if (site === "all") allDraft = { ...allDraft, cat: null, from: "" }; else { c.s[INFO[site].cat] = null; c.s[site === "twitch" ? "tw_category" : "kk_category"] = ""; c.save(); }
+    // Not drawn anew: that would take away the button that is being pressed.
+    for (const el of document.querySelectorAll(`.st-cat[data-cat="${site}"]`)) el.firstElementChild.outerHTML = catArt(null);
+  }
+  catOpen = null; catDraw();
+  for (const el of document.querySelectorAll(`[data-cat-q="${site}"]`)) el.value = catText(c, site);
+}
+
+const tagSaid = {};
+function tagsHtml(c, id) {
+  const list = tagList(c, id);
+  return `<div class="st-tags" data-tags="${id}">${list.map((x, i) => `<span class="st-tag">${esc(x)}<button type="button" data-pact="tag-del" data-site="${id}" data-i="${i}" title="${esc(t("Remove"))}">${CLOSE}</button></span>`).join("")}<input class="field" type="text" data-tag-in="${id}" placeholder="${esc(t("Add a tag"))}" spellcheck="false" autocomplete="off"></div>`;
+}
+/** A tag as the site takes it, and what had to go. */
+function tagClean(id, text) {
+  const { bad, len } = INFO[id].tag, fine = String(text).replace(bad, "").slice(0, len);
+  return { fine, why: fine.length < String(text).replace(bad, "").length ? t("Up to {n} characters", { n: len }) : fine !== String(text) ? (id === "twitch" ? t("No spaces or special characters") : t("That character is not allowed")) : "" };
+}
+function tagsSay(id, why) {
+  tagSaid[id] = why;
+  for (const el of document.querySelectorAll(`[data-tag-why="${id}"]`)) el.textContent = why;
+}
+function tagAdd(c, id, text) {
+  const { fine } = tagClean(id, text.trim()), list = tagList(c, id), rule = INFO[id].tag;
+  if (!fine) return false;
+  if (list.some((x) => x.toLowerCase() === fine.toLowerCase())) { tagsSay(id, t("Already there")); return false; }
+  if (rule.all ? tagLetters([...list, fine]) > rule.all : list.length >= rule.n) { tagsSay(id, rule.all ? t("All tags together: up to {n} characters", { n: rule.all }) : t("Up to {n} tags", { n: rule.n })); return false; }
+  tagsSay(id, "");
+  c.s[INFO[id].tags] = [...list, fine].join(", ");
+  c.save(); c.render();
+  setTimeout(() => { const el = document.querySelector(`[data-tag-in="${id}"]`); if (el) el.focus(); });
+  return true;
+}
+
+/* YouTube's own categories, read once a month (1 unit). It has none for a single game. */
+async function ytCats(c) {
+  const had = c.s.yt_cats;
+  if (!ytAccount(c) || ytCats.busy || (had && Date.now() - had.at < 30 * 86400000)) return;
+  ytCats.busy = true;
+  try {
+    const r = await ytApi(c, "GET", "videoCategories?part=snippet&regionCode=US");
+    if (r.status === 200) { c.s.yt_cats = { at: Date.now(), list: (r.data.items || []).filter((x) => x.snippet && x.snippet.assignable).map((x) => [String(x.id), x.snippet.title]) }; c.save(); c.render(); }
+  } catch { /* the list stays as it was */ } finally { setTimeout(() => { ytCats.busy = false; }, 60000); }
+}
+
+const infoKey = (c, id) => JSON.stringify(id === "youtube" ? [ytWant(c), c.s.yt_cat || "", tagList(c, id)] : [String(c.s[INFO[id].title] || "").trim(), catText(c, id), tagList(c, id)]);
+function infoSaid(c, id) {
+  const st = infoOf(id);
+  if (st.busy) return ["", t("Saving…")];
+  if (st.error) return ["bad", st.error];
+  if (Date.now() - st.done < 6000) return ["ok", t("Saved")];
+  if (id === "youtube" && !ytUp(c)) return ["", t("Used when you go live")];
+  return ["", c.s[`${id}_info`] && c.s[`${id}_info`] !== infoKey(c, id) ? t("Not saved yet") : ""];
+}
+const infoBox = (label, body, side = "") => `<div class="st-f"><div class="st-f-h"><span>${esc(label)}</span>${side}</div>${body}</div>`;
+const counted = (c, key, most) => `<em data-left="${key}">${String(c.s[key] || "").length}/${most}</em>`;
+/** What an Update costs of the 10,000 units a day that all of Glint's users share on YouTube. */
+const ytCost = (c) => 1 + 1 + (tagList(c, "youtube").join() !== (c.s.yt_tags_sent || "") ? 51 : 0);
+function infoFields(c, id) {
+  const f = INFO[id];
+  if (!f) return id === "tiktok" ? `<p class="st-f-note">${t("TikTok has no way for apps to set the title or the topic.")}</p><button class="btn sm" data-pact="tt-open">${t("Open LIVE Center")}</button>` : `<p class="st-f-note">${t("A custom server has no title or category.")}</p>`;
+  if (!accountOf(c, id)) return `<p class="st-f-note">${t("Sign in to set the title and category here.")}</p><button class="btn sm primary" data-pact="${{ twitch: "tw-on", kick: "kk-on", youtube: "yt-on" }[id]}">${t("Sign in")}</button>`;
+  if (!canEdit(c, id)) return `<p class="st-f-note">${t("Connect Twitch once more to set the title, category and tags from Glint")}</p><button class="btn sm" data-pact="tw-on">${t("Connect again")}</button>`;
+  if (id === "twitch") twReadInfo(c);
+  if (id === "youtube") ytCats(c); else catsLoad(c);
+  const st = infoOf(id), [cls, said] = infoSaid(c, id), last = lastTime(c, id);
+  const title = infoBox(t("Title"), `<input class="field" type="text" data-set="${c.key(f.title)}" data-info-title="${f.title}" maxlength="${f.most}" value="${esc(c.s[f.title] || "")}" placeholder="${esc(t("Stream title"))}" spellcheck="false" autocomplete="off">`, counted(c, f.title, f.most));
+  const own = id === "youtube"
+    ? infoBox(t("Description"), `<textarea class="field st-desc" data-set="${c.key("yt_desc")}" maxlength="5000" rows="3" spellcheck="false">${esc(c.s.yt_desc || "")}</textarea>`)
+      + `<div class="st-f-two">${infoBox(t("Visibility"), c.select("yt_privacy", [["public", t("Public")], ["unlisted", t("Unlisted")], ["private", t("Private")]]))}${infoBox(t("Category"), c.select("yt_cat", [["", t("Not set")], ...((c.s.yt_cats || {}).list || [])]))}</div><p class="st-f-note">${t("YouTube has no field for a single game.")}</p>`
+    : infoBox(t("Category"), catHtml(c, id));
+  const tags = infoBox(t("Tags"), tagsHtml(c, id), `<em class="st-f-why" data-tag-why="${id}">${esc(tagSaid[id] || "")}</em><em>${tagCount(id, tagList(c, id))}</em>`);
+  const cost = id === "youtube" && ytUp(c) ? `<em title="${esc(t("Of the 10,000 a day that all Glint users share"))}">${t("{n} units", { n: ytCost(c) })}</em>` : "";
+  return `${last}${title}${own}${tags}<div class="st-f-end"><span class="st-f-said ${cls}">${esc(said)}</span>${cost}<button class="btn sm primary" data-pact="info-send" data-site="${id}"${st.busy ? " disabled" : ""}>${t("Update")}</button></div>`;
+}
+
+/* What was set the last time a game was played. */
+const gameNow = (c) => { const g = (c.glint.status && c.glint.status.game) || ""; return g === "Desktop" ? "" : g; };
+function remember(c, id) {
+  const game = gameNow(c);
+  c.s[`${id}_info`] = infoKey(c, id);
+  if (!game) return;
+  const all = c.s.per_game && typeof c.s.per_game === "object" ? c.s.per_game : (c.s.per_game = {});
+  all[game] = { ...(all[game] || {}), at: Date.now(), [id]: { title: c.s[INFO[id].title] || "", cat: c.s[INFO[id].cat] || null, tags: c.s[INFO[id].tags] || "" } };
+  for (const old of Object.keys(all).sort((a, b) => all[b].at - all[a].at).slice(60)) delete all[old];
+}
+function lastTime(c, id) {
+  const game = gameNow(c), had = game && ((c.s.per_game || {})[game] || {})[id];
+  if (!had || (had.title === (c.s[INFO[id].title] || "") && had.tags === (c.s[INFO[id].tags] || "") && JSON.stringify(had.cat) === JSON.stringify(c.s[INFO[id].cat] || null))) return "";
+  return `<button type="button" class="st-last" data-pact="info-last" data-site="${id}"><b>${esc(t("Last time in {game}", { game }))}</b><span>${esc(had.title || (had.cat && had.cat.name) || had.tags)}</span></button>`;
+}
+function useLast(c, id) {
+  const had = ((c.s.per_game || {})[gameNow(c)] || {})[id];
+  if (!had) return;
+  c.s[INFO[id].title] = had.title; c.s[INFO[id].tags] = had.tags; c.s[INFO[id].cat] = had.cat;
+  if (id === "twitch") c.s.tw_category = (had.cat || {}).name || "";
+  if (id === "kick") c.s.kk_category = (had.cat || {}).name || "";
+  c.save(); c.render();
+}
+const infoSend = (c, id) => (id === "twitch" ? twSendInfo(c) : id === "kick" ? kickSendInfo(c) : ytUpdate(c));
+/** On YouTube the fields are for the stream that is live, or for the next one. */
+async function ytUpdate(c) {
+  if (ytUp(c)) return ytSendInfo(c);
+  ytInfo = { busy: false, error: String(c.s.yt_title || "").trim() ? "" : t("Give the stream a title first"), done: 0 };
+  c.save(); c.render();
+}
+
+/* The menus on the preview. */
+let menuOpen = ""; // a site, or "all"
+const editable = (c) => wantSites(c).filter((id) => canEdit(c, id));
+const siteTone = (c, id) => (siteState(id) ? siteDot(id) : siteUrl(c, id) ? "idle" : "bad");
+function previewTop(c) {
+  const on = wantSites(c);
+  if (!on.length) return "";
+  const chip = (id) => `<button type="button" class="st-pv-chip ${siteTone(c, id)}${menuOpen === id ? " open" : ""}" data-pact="menu" data-site="${id}" title="${esc(`${siteName(c, id)}: ${siteState(id) ? siteWord(c, id) : siteSub(c, id)}`)}" aria-expanded="${menuOpen === id}">${LOGO[id]}<span>${esc(siteName(c, id))}</span><i></i></button>`;
+  const all = editable(c).length > 1 ? `<button type="button" class="st-pv-chip st-pv-all${menuOpen === "all" ? " open" : ""}" data-pact="menu" data-site="all" aria-expanded="${menuOpen === "all"}">${t("Edit all")}</button>` : "";
+  return `<div class="st-pv-top" title="">${on.map(chip).join("")}${all}</div>`;
+}
+const previewMenu = (c) => (menuOpen === "all" || wantSites(c).includes(menuOpen) ? `<div class="st-pv-menu" data-menu="${menuOpen}">${menuOpen === "all" ? allFields(c) : infoFields(c, menuOpen)}</div>` : "");
+function allFields(c) {
+  const ids = editable(c), busy = ids.some((id) => infoOf(id).busy);
+  return infoBox(t("Title"), `<input class="field" type="text" data-all-title maxlength="140" value="${esc(allDraft.title)}" placeholder="${esc(t("Stream title"))}" spellcheck="false" autocomplete="off">`, `<em data-left="all">${allDraft.title.length}/140</em>`)
+    + (ids.some((id) => id !== "youtube") ? infoBox(t("Category"), catHtml(c, "all")) : "")
+    + `<div class="st-all-sites">${ids.map((id) => { const [cls, said] = infoSaid(c, id); return `<span>${LOGO[id]}<b>${esc(siteName(c, id))}</b><em class="${cls}">${esc(said)}</em></span>`; }).join("")}</div>`
+    + `<div class="st-f-end"><span class="st-f-said">${ids.includes("youtube") ? t("YouTube gets the title only.") : ""}</span><button class="btn sm primary" data-pact="all-send"${busy ? " disabled" : ""}>${t("Update all")}</button></div>`;
+}
+function menuSet(c, id) {
+  menuOpen = menuOpen === id ? "" : id;
+  catOpen = null;
+  if (menuOpen === "all") {
+    const first = editable(c).find((x) => c.s[INFO[x].title]);
+    const from = [catSource(c, "all"), "twitch", "kick"].find((x) => c.s[INFO[x].cat]) || "";
+    allDraft = { title: first ? c.s[INFO[first].title] : "", cat: from ? c.s[INFO[from].cat] : null, from };
+  }
+  c.render();
+}
+/** The title and the game on every site at once. Each site keeps its own tags, and says itself how it went. */
+async function allSend(c) {
+  const title = allDraft.title.trim(), { cat, from } = allDraft;
+  for (const id of editable(c)) if (title) c.s[INFO[id].title] = title.slice(0, INFO[id].most);
+  for (const id of ["twitch", "kick"]) if (cat && editable(c).includes(id)) {
+    const fits = (x) => x.plain === plainName(cat.name);
+    const same = id === from ? cat : cats[id].find(fits) || (await catsAsk(c, id, cat.name).catch(() => [])).find(fits);
+    c.s[INFO[id].cat] = same ? { id: same.id, name: same.name, box: same.box } : null;
+    c.s[id === "twitch" ? "tw_category" : "kk_category"] = same ? same.name : cat.name;
+  }
+  c.save();
+  await Promise.all(editable(c).map((id) => infoSend(c, id)));
+}
+function menuPlace(root) {
+  const menu = root.querySelector(".st-pv-menu"), bar = root.querySelector(".st-pv-top");
+  if (!menu || !bar) return;
+  const top = bar.getBoundingClientRect(), chip = (bar.querySelector(`[data-site="${menuOpen}"]`) || bar).getBoundingClientRect();
+  menu.style.top = `${top.bottom + 6}px`;
+  menu.style.left = `${Math.max(top.left, Math.min(chip.left, top.right - menu.offsetWidth))}px`;
+  menu.style.maxHeight = `${Math.max(220, menu.ownerDocument.defaultView.innerHeight - top.bottom - 18)}px`;
+}
+/** Typing, choosing and closing: once for the page, as the fields are drawn anew all the time. */
+function infoBind(c) {
+  document.addEventListener("focusin", (e) => { const s = e.target.dataset && e.target.dataset.catQ; if (s && !(catOpen && catOpen.site === s)) { catOpen = { site: s, q: "", more: [], at: 0 }; e.target.select(); catDraw(); catsLoad(c); } });
+  document.addEventListener("input", (e) => {
+    const el = e.target, d = el.dataset || {};
+    if (d.catQ) return catType(d.catQ, el.value);
+    if ("allTitle" in d) { allDraft.title = el.value; for (const x of document.querySelectorAll('[data-left="all"]')) x.textContent = `${el.value.length}/140`; return; }
+    if (d.infoTitle) for (const x of document.querySelectorAll(`[data-left="${d.infoTitle}"]`)) x.textContent = `${el.value.length}/${el.maxLength}`;
+    if (d.tagIn) {
+      if (d.tagIn !== "twitch" ? /,$/.test(el.value) : /[,\s]$/.test(el.value)) { const text = el.value.slice(0, -1); el.value = ""; tagAdd(c, d.tagIn, text) || (el.value = tagClean(d.tagIn, text).fine); return; }
+      const { fine, why } = tagClean(d.tagIn, el.value);
+      if (fine !== el.value) el.value = fine;
+      tagsSay(d.tagIn, why);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    const d = (e.target && e.target.dataset) || {};
+    if (d.catQ && catOpen) {
+      const items = [...e.target.closest(".st-cat").querySelectorAll(".st-cat-i")];
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); catOpen.at = Math.max(0, Math.min(items.length - 1, catOpen.at + (e.key === "ArrowDown" ? 1 : -1))); items.forEach((x, i) => x.classList.toggle("on", i === catOpen.at)); if (items[catOpen.at]) items[catOpen.at].scrollIntoView({ block: "nearest" }); return; }
+      if (e.key === "Enter") { e.preventDefault(); if (items[catOpen.at]) catPick(items[catOpen.at]); return; }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); catClose(true); return; }
+      if (e.key === "Tab") catClose();
+    }
+    if (d.tagIn) {
+      if (e.key === "Enter" && e.target.value.trim()) { e.preventDefault(); const text = e.target.value; if (tagAdd(c, d.tagIn, text)) e.target.value = ""; return; }
+      if (e.key === "Backspace" && !e.target.value) { const list = tagList(c, d.tagIn); if (list.length) { list.pop(); c.s[INFO[d.tagIn].tags] = list.join(", "); c.save(); c.render(); setTimeout(() => { const el = document.querySelector(`[data-tag-in="${d.tagIn}"]`); if (el) el.focus(); }); } return; }
+    }
+    if (e.key === "Escape" && menuOpen && !document.querySelector(".st-modal")) { e.preventDefault(); e.stopPropagation(); menuOpen = ""; catOpen = null; c.render(); }
+  }, true);
+  document.addEventListener("pointerdown", (e) => {
+    const item = e.target.closest && e.target.closest(".st-cat-i");
+    if (item && catOpen) { e.preventDefault(); return catPick(item); }
+    if (catOpen && !e.target.closest(".st-cat")) catClose();
+    if (menuOpen && !e.target.closest(".st-pv-top, .st-pv-menu")) { menuOpen = ""; c.render(); }
+  });
+}
+
 /** Where the stream goes: each site as a row with its mark and a switch; a site that is on shows what it needs under it. */
 function whereRows(c) {
   const d = destsOf(c), on = wantSites(c);
   const kbps = on.reduce((n, id) => n + (SITE[id].tall ? d.tiktok.kbps : Math.max(500, +c.s.bitrate || 6000)) + 160, 0);
   const many = on.length > 1 ? `<div class="st-sites-sum">${t("Going live on {n} sites at once needs about {mbps} Mbps of steady upload.", { n: on.length, mbps: (kbps / 1000).toFixed(1) })}${on.includes("tiktok") ? ` ${t("TikTok gets its own tall picture. It uses more of your graphics card.")}` : ""}</div>` : "";
-  return `<div class="st-sites">${SITES.map((id) => siteHtml(c, id)).join("")}</div>${many}`;
+  return `<div class="st-sites">${SITES.map((id) => siteHtml(c, id)).join("")}</div>${many}${lineRows(c)}`;
 }
-/** A site's line under its name: signed in, ready, live, or what it still needs. */
+/** How a broken or slow connection is handled. */
+function lineRows(c) {
+  if (!RETRY.includes(+c.s.retry_secs)) c.s.retry_secs = 300;
+  return c.row(t("Keep reconnecting for"), t("When the connection to a site breaks. The others go on meanwhile"), c.select("retry_secs", RETRY.map((v) => [v, v === 0 ? t("Until I end the stream") : v === 60 ? t("1 minute") : t("{n} minutes", { n: v / 60 })]), true))
+    + c.row(t("Adapt the bitrate"), t("Lowers it when your internet is slow, and raises it again when it is steady"), c.toggle("adapt"))
+    + c.row(t("Connection sounds"), t("When a site's connection breaks, and when it is back"), c.toggle("drop_sounds"))
+    + c.row(t("Resume by itself"), t("When Glint or the PC went down while you were live. When it is off, Glint asks first"), c.toggle("resume_auto"));
+}
+/** Twitch and Kick hold a stream through a short drop only when their Disconnect Protection is on. Neither tells Glint whether it is. */
+const PROTECT = { twitch: { url: "https://link.twitch.tv/myStreamSettings", secs: 90 }, kick: { url: "https://dashboard.kick.com/stream", secs: 60 } };
+function protectRow(c, id) {
+  const p = PROTECT[id];
+  if (!p) return "";
+  return c.row(t("Disconnect Protection"), id === "kick" ? t("Keeps your stream up for {n} s when the connection breaks. On Kick it is under Stream URL and Key, Advanced, while you are offline. Glint cannot see whether it is on", { n: p.secs }) : t("Keeps your stream up for {n} s when the connection breaks. Glint cannot see whether it is on", { n: p.secs }),
+    `<label class="st-check"><input type="checkbox" data-set="${c.key(`protect_${id}`)}"${c.s[`protect_${id}`] ? " checked" : ""}><span>${t("It is on")}</span></label><button class="btn sm" data-pact="protect" data-site="${id}">${t("Open settings")}</button>`);
+}
+function protectNote(c) {
+  if (G.status().running) return "";
+  const open = readySites(c).filter((id) => PROTECT[id] && !c.s[`protect_${id}`]);
+  if (!open.length) return "";
+  return `<div class="note st-protect"><span><b>${t("Check Disconnect Protection.")}</b> ${esc(t("Without it, {sites} may end your stream as soon as the connection breaks. Glint cannot see whether it is on.", { sites: open.map((id) => siteName(c, id)).join(", ") }))}</span><span class="st-ended-links">${open.map((id) => `<button class="btn sm st-link-btn" data-pact="protect" data-site="${id}">${LOGO[id]}<span>${t("Open settings")}</span></button><button class="btn sm" data-pact="protect-on" data-site="${id}">${t("It is on")}</button>`).join("")}</span></div>`;
+}
+/** A site's one line: how it is doing, who is signed in, or what it needs. */
 function siteSub(c, id) {
-  const d = destsOf(c)[id], st = siteState(id);
-  if (st) return siteWord(id);
-  const acc = id === "twitch" ? twAccount(c) : id === "youtube" && ytOn(c) ? ytAccount(c) : id === "kick" ? kickAccount(c) : null;
-  if (!d.on) return acc ? t("Signed in as {name}", { name: acc.name || acc.login || "" }) : "";
-  if (siteUrl(c, id)) return acc ? t("Signed in as {name}", { name: acc.name || acc.login || "" }) : t("Ready");
-  if (id === "tiktok" || id === "custom" || (id === "kick" && !d.key)) return id === "custom" && !d.url ? t("Add the server address") : t("Add the server address and stream key");
-  return t("Add your stream key, or sign in");
+  const st = siteState(id), acc = accountOf(c, id), was = { twitch: c.s.twitch, youtube: c.s.youtube, kick: c.s.kick }[id];
+  if (st) return siteWord(c, id);
+  const name = acc && (acc.name || acc.login || acc.slug);
+  if (siteUrl(c, id)) return name ? t("Signed in as {name}", { name }) : was && was.expired ? t("Needs sign in") : destsOf(c)[id].on ? t("Ready") : "";
+  if (acc) return destsOf(c)[id].on ? t("Needs attention") : t("Signed in as {name}", { name });
+  if (was && was.expired) return t("Needs sign in");
+  return destsOf(c)[id].on ? (id === "twitch" || id === "youtube" ? t("Needs sign in") : t("Needs attention")) : "";
 }
+const ARROW = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
 function siteHtml(c, id) {
-  const d = destsOf(c)[id];
-  const head = `<div class="st-site-head">${LOGO[id]}<span class="st-site-txt"><b>${esc(siteName(c, id))}</b><span class="st-site-sub">${esc(siteSub(c, id))}</span></span>${c.toggle(`dests.${id}.on`)}</div>`;
-  return `<div class="st-site${d.on ? " on" : ""}" data-site="${id}">${head}${d.on ? `<div class="st-site-body">${siteRows(c, id)}</div>` : ""}</div>`;
+  const d = destsOf(c)[id], open = !!(c.s.site_open || {})[id];
+  const head = `<div class="st-site-head"><button type="button" class="st-site-fold" data-pact="site-fold" data-site="${id}" aria-expanded="${open}"><i class="st-site-arrow">${ARROW}</i>${LOGO[id]}<span class="st-site-txt"><b>${esc(siteName(c, id))}</b><span class="st-site-sub">${esc(siteSub(c, id))}</span></span></button>${c.toggle(`dests.${id}.on`)}</div>`;
+  return `<div class="st-site${d.on ? " on" : ""}${open ? " open" : ""}" data-site="${id}">${head}${open ? `<div class="st-site-body">${siteRows(c, id)}</div>` : ""}</div>`;
 }
 /** A text box for one of a site's settings. */
 const siteText = (c, id, field, opts = {}) => `<input class="field" type="${opts.password ? "password" : "text"}" data-set="${c.key(`dests.${id}.${field}`)}" value="${esc(destsOf(c)[id][field] ?? "")}" placeholder="${esc(opts.placeholder || "")}" spellcheck="false" autocomplete="off" style="width:${opts.width || 300}px">`;
 const keyRow = (c, id, hint) => c.row(t("Stream key"), hint, `${siteText(c, id, "key", { password: !showKey, width: 260 })}<button class="btn sm" data-pact="showkey">${showKey ? t("Hide") : t("Show")}</button>`);
+const infoPart = (c, id) => (accountOf(c, id) ? `<div class="st-site-info">${infoFields(c, id)}</div>` : "");
 function siteRows(c, id) {
-  const d = destsOf(c)[id];
-  if (id === "twitch") return twRows(c) + (twAccount(c) ? "" : keyRow(c, id, t("From your Twitch dashboard, under Settings, Stream. Anyone who has it can stream as you. It is saved on this PC, in Glint's settings file"))) + infoRows(c);
+  const d = destsOf(c)[id], secret = t("Anyone who has it can stream as you");
+  if (id === "twitch") return twRows(c) + (twAccount(c) ? "" : keyRow(c, id, `${t("Twitch dashboard, Settings, Stream")}. ${secret}`)) + twServerRow(c) + protectRow(c, id) + infoPart(c, id);
   if (id === "youtube") {
-    const acc = ytOn(c) ? ytAccount(c) : null;
-    return ytRows(c) + (acc && acc.key ? "" : keyRow(c, id, t("From YouTube Studio, under Go live, Stream. Anyone who has it can stream as you. It is saved on this PC, in Glint's settings file"))) + (acc ? ytInfoRows(c) + c.row(t("Chat in Glint"), t("Off by default. An hour of chat uses about 1,800 of the 10,000 YouTube units Glint has each day, shared by everyone"), c.toggle("yt_chat")) : "");
+    const acc = accountOf(c, id);
+    return ytRows(c) + (acc && acc.key ? "" : keyRow(c, id, `${t("YouTube Studio, Go live, Stream")}. ${secret}`)) + (acc ? c.row(t("Chat in Glint"), t("Uses about 1,800 of the 10,000 units a day that all Glint users share, for each hour"), c.toggle("yt_chat")) : "") + infoPart(c, id);
   }
-  if (id === "kick") return kickRows(c) + c.row(t("Server address"), t("Stream URL on your Kick dashboard, under Settings, Stream URL and Key. Glint fills in Kick's usual one when this is empty"), siteText(c, id, "url", { placeholder: SITE.kick.url, width: 340 }))
-    + keyRow(c, id, t("From the same page. Anyone who has it can stream as you"))
-    + (kickAccount(c) ? kickInfoRows(c) : c.row(t("Channel name"), t("Your name on kick.com: for your link and to read your chat"), siteText(c, id, "channel", { placeholder: "kick.com/…", width: 220 })));
-  if (id === "tiktok") return c.row(t("Get your key"), t("TikTok gives a stream key to accounts it lets go live from a computer. On TikTok LIVE Center, set a title and press Go LIVE, then copy the Server URL and Stream Key here. The key changes when you log out of TikTok"), `<button class="btn sm" data-pact="tt-open">${t("Open LIVE Center")}</button>`)
-    + c.row(t("Server address"), t("Server URL, as TikTok shows it"), siteText(c, id, "url", { placeholder: "rtmp://", width: 340 }))
-    + keyRow(c, id, t("Stream Key, as TikTok shows it"))
-    + c.row(t("Bitrate"), t("For the tall picture. TikTok suggests about 2500 to 4000 kbps"), `<input class="field" type="number" data-set="${c.key("dests.tiktok.kbps")}" data-num min="1000" max="8000" step="250" value="${d.kbps}" style="width:100px"> kbps`)
-    + c.row(t("Vertical layout"), t("TikTok shows the tall picture. Arrange each scene's sources for it in the Studio or on the preview below, under Vertical"), `<button class="btn sm" data-pact="layout-tall">${t("Edit vertical layout")}</button>`)
-    + c.row(t("TikTok user name"), t("Optional. For your link while you are live"), siteText(c, id, "user", { placeholder: "@", width: 200 }));
-  return c.row(t("Name"), t("Optional. How this server is called in Glint"), siteText(c, id, "name", { placeholder: t("Custom server"), width: 220 }))
+  if (id === "kick") return kickRows(c) + c.row(t("Server address"), t("Kick dashboard, Settings, Stream URL and Key"), siteText(c, id, "url", { placeholder: SITE.kick.url, width: 340 }))
+    + keyRow(c, id, `${t("From the same page")}. ${secret}`) + protectRow(c, id)
+    + (kickAccount(c) ? "" : c.row(t("Channel name"), t("For your link and your chat"), siteText(c, id, "channel", { placeholder: "kick.com/…", width: 220 }))) + infoPart(c, id);
+  if (id === "tiktok") return c.row(t("Get your key"), t("Press Go LIVE on LIVE Center, then copy the Server URL and Stream Key. The key changes when you sign out of TikTok"), `<button class="btn sm" data-pact="tt-open">${t("Open LIVE Center")}</button>`)
+    + c.row(t("Server address"), "", siteText(c, id, "url", { placeholder: "rtmp://", width: 340 }))
+    + keyRow(c, id, secret)
+    + c.row(t("Bitrate"), t("TikTok suggests about 2500 to 4000 kbps"), `<input class="field" type="number" data-set="${c.key("dests.tiktok.kbps")}" data-num min="1000" max="8000" step="250" value="${d.kbps}" style="width:100px"> kbps`)
+    + c.row(t("Vertical layout"), t("TikTok shows a tall picture"), `<button class="btn sm" data-pact="layout-tall">${t("Edit vertical layout")}</button>`)
+    + c.row(t("TikTok user name"), t("Optional. For your link"), siteText(c, id, "user", { placeholder: "@", width: 200 }));
+  return c.row(t("Name"), t("Optional"), siteText(c, id, "name", { placeholder: t("Custom server"), width: 220 }))
     + c.row(t("Server address"), t("Starts with rtmp:// or rtmps://"), siteText(c, id, "url", { placeholder: "rtmp://", width: 340 }))
     + keyRow(c, id, t("If the server asks for one"))
-    + c.row(t("Your stream's link"), t("Optional. Where viewers watch you: Glint offers it to copy while you are live and after"), c.text("link", { placeholder: "https://", width: 340 }));
+    + c.row(t("Your stream's link"), t("Optional. Where viewers watch you"), c.text("link", { placeholder: "https://", width: 340 }));
 }
 /* ---------- chat (Twitch) ----------
    Read with Twitch's EventSub over a WebSocket (wss://eventsub.wss.twitch.tv): Glint opens it, Twitch sends a
@@ -1776,39 +2310,138 @@ function interAct(name, el, c) {
 }
 
 const inSight = () => document.visibilityState !== "hidden" && studioDocs().some((d) => d.hasFocus());
-async function go(c) {
-  const sites = readySites(c);
+/** `back`: the sites of a stream that was cut off, to go on with it. */
+async function go(c, back = null) {
+  let sites = back || readySites(c);
   if (!sites.length) return c.flash(t("Switch on where to stream and add its stream key first"), true);
   if (typeof c.proc.live !== "function") return c.flash(t("Update Glint to go live with this version of Stream"), true);
   // Nobody goes live with a whole screen without having said so.
-  if (!G.chosen() && typeof c.confirm === "function") {
+  if (!back && !G.chosen() && typeof c.confirm === "function") {
     // By a keybind while Glint is in the tray or behind a game nobody sees the question: only the game then.
     const a = !inSight() ? "yes" : await c.confirm({ title: t("Sources"), text: t("The stream shows your whole screen, including other windows and messages. Glint can show only the game instead."), ok: t("Only the game"), cancel: t("Whole screen") });
     if (!a) return;
     G.setSource(a === "yes" ? "game" : "monitor");
     await (typeof G.ctx.saveNow === "function" ? G.ctx.saveNow() : G.ctx.save());
   }
+  if (ytMaking) return;
+  ytMaking = true; // Starting saves the settings, which must not make a second broadcast.
+  G.prepare();
   try {
+    if (left && !back) await leaveBehind(c);
+    else if (!back && c.s.yt_open) ytFinish(c).catch(() => {});
     ended = null;
     // On YouTube with an account, Glint makes the broadcast first: title, description and who can watch are right from the start.
-    let made = null;
-    if (sites.includes("youtube") && ytMakes(c)) {
-      try { made = await ytCreate(c); } catch (e) { return c.flash(`${t("YouTube did not set up the stream:")} ${String(e.message || e)}`, true); }
+    let made = back && sites.includes("youtube") && ytMakes(c) ? await ytRejoin(c) : null;
+    const rejoined = !!made;
+    if (!made && sites.includes("youtube") && ytMakes(c)) {
+      try { made = await ytCreate(c); } catch (e) {
+        c.flash(`${t("YouTube did not set up the stream:")} ${String(e.message || e)}`, true);
+        sites = sites.filter((id) => id !== "youtube");
+        if (!sites.length) return;
+      }
     }
-    try { await G.startStream(sites); } catch (e) { if (made) ytDrop(c, made.id); throw e; }
-    if (made) { ytLive = { run: G.status().started, id: made.id, title: made.title, chat: made.chat, viewers: null, at: Date.now(), tries: 0, busy: false, error: "" }; c.save(); }
+    const without = readySites(c).includes("youtube") && !sites.includes("youtube");
+    ytLeftOut = without ? STARTING : 0;
+    goingTo = sites;
+    try { await G.startStream(sites, !!back); } catch (e) { ytLeftOut = 0; if (made && !rejoined) ytDrop(c, made.id); throw e; }
+    if (without) ytLeftOut = G.status().started;
+    if (made) { ytLive = { run: G.status().started, id: made.id, title: made.title, chat: made.chat, viewers: null, at: Date.now(), tries: 0, busy: false, error: "" }; c.save(); ytSendInfo(c, true); }
     chatTexts(c);
     live = G.shape();
     twSendInfo(c, true); // a title typed and not sent yet goes with the stream
-  } catch (e) { c.fail(e); }
+  } catch (e) { c.fail(e); } finally { ytMaking = false; if (!G.status().running) G.unprepare(); }
 }
+/** The broadcast of a stream that was cut off: the same one, so that viewers stay where they are. Null when YouTube has ended it. */
+async function ytRejoin(c) {
+  const id = c.s.yt_open;
+  if (!id) return null;
+  const r = await ytApi(c, "GET", `liveBroadcasts?part=snippet,status&id=${encodeURIComponent(id)}`).catch(() => ({ status: 0, data: {} }));
+  // Without an answer it is taken to be open: the video goes to the same key anyway.
+  if (r.status !== 200) return { id, title: "", chat: "" };
+  const b = (r.data.items || [])[0], state = b && b.status && b.status.lifeCycleStatus;
+  if (!b || state === "complete" || state === "revoked") { c.s.yt_open = ""; return null; }
+  return { id, title: (b.snippet && b.snippet.title) || "", chat: (b.snippet && b.snippet.liveChatId) || "" };
+}
+
+/* ---------- coming back after a crash or a restart ---------- */
+let left = null; // the stream an earlier Glint was cut off from
+let leftTimer = 0, leftSaid = "", leftTick = 0, restarting = false;
+const LEFT_ASKS_MS = 10 * 60000; // after this long without an answer the stream counts as ended
+const LEFT_AUTO_MS = 15 * 60000;
+const leftAge = () => left.ago + Date.now() - left.at;
+const leftSites = (c) => (Array.isArray(left.session.sites) ? left.session.sites : []).filter((id) => SITE[id]);
+const holdLeft = (c, on) => { if (typeof c.keepOpen === "function") c.keepOpen(on).catch(() => {}); };
+async function lookBack(c, asks = false) {
+  await G.refresh();
+  if (G.status().running) return;
+  const p = G.ctx.proc, l = typeof p.left === "function" ? await p.left() : null;
+  if (ytMaking || G.status().running) return; // a keybind opened Glint and goes live
+  if (!l || !l.session) return ytFinish(c);
+  left = { ...l, at: Date.now() };
+  if (l.closed || leftAge() > 12 * 3600000 || !leftSites(c).length) return leaveBehind(c);
+  holdLeft(c, true);
+  c.go("p:stream:stream");
+  if (!asks && (l.by_itself || c.s.resume_auto) && leftAge() < LEFT_AUTO_MS) return comeBack(c);
+  askBack(c);
+}
+function askBack(c) {
+  clearTimeout(leftTimer); clearInterval(leftTick);
+  leftTimer = setTimeout(() => leaveBehind(c), LEFT_ASKS_MS);
+  leftTick = setInterval(() => { if (!left) return clearInterval(leftTick); const now = leftNew(c).join(); if (now !== leftSaid) { leftSaid = now; c.render(); } }, 2000);
+  c.render();
+}
+/** Nobody stays live by accident: YouTube would keep the stream open. */
+async function leaveBehind(c) {
+  clearTimeout(leftTimer); left = null;
+  await G.ctx.proc.forget().catch(() => {});
+  c.render();
+  ytFinish(c).catch(() => {}).then(() => { if (!left) holdLeft(c, false); });
+}
+async function comeBack(c) {
+  if (!left || ytMaking) return;
+  const sites = leftSites(c).filter((id) => destsOf(c)[id].on && siteUrl(c, id));
+  if (!sites.length) { c.flash(t("Switch on where to stream and add its stream key first"), true); return askBack(c); }
+  clearTimeout(leftTimer);
+  const was = left; left = null;
+  if (!sites.includes("youtube")) ytFinish(c).catch(() => {});
+  c.render();
+  await go(c, sites);
+  if (G.status().running) return holdLeft(c, false);
+  left = was;
+  askBack(c);
+}
+function leftNew(c) { return leftSites(c).filter((id) => SITE[id].holds && leftAge() > SITE[id].holds * 1000); }
+function leftNote(c) {
+  if (!left || G.status().running) return "";
+  const names = (ids) => ids.map((id) => siteName(c, id)).join(", "), fresh = leftNew(c), when = new Date(left.seen).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return `<div class="note st-protect"><span><b>${esc(t("Your stream on {sites} was cut off at {time}.", { sites: names(leftSites(c)), time: when }))}</b>${fresh.length ? ` ${esc(t("A new stream starts on {sites}.", { sites: names(fresh) }))}` : ""}</span><span class="st-ended-links"><button class="btn sm primary" data-pact="left-back">${t("Resume stream")}</button><button class="btn sm" data-pact="left-end">${t("End stream")}</button></span></div>`;
+}
+async function askRestart(c) {
+  const a = await c.confirm({ title: t("Restart and resume"), text: `${t("The stream stays open, and Glint goes on with it after the restart. Twitch and Kick keep it only with Disconnect Protection on.")}${G.recording() ? ` ${t("The recording ends.")}` : ""}`, ok: t("Restart Glint"), cancel: t("Restart the PC") });
+  if (!a) return;
+  const pc = a !== "yes";
+  let failed = null;
+  restarting = true;
+  try { await G.ctx.proc.restart(pc); } catch (e) { failed = e; }
+  if (!pc && !failed) return;
+  for (let i = 0; pc && i < 30 && G.status().running; i++) { await new Promise((next) => setTimeout(next, 200)); await G.refresh(); }
+  restarting = false;
+  // The restart of the PC can still be called off, so the question stands until then.
+  await lookBack(c, !failed);
+  if (failed) throw failed;
+}
+const restartBtn = () => (typeof G.ctx.proc.restart === "function" ? `<button class="btn st-obs-c" data-pact="air-restart">${t("Restart and resume")}</button>` : "");
+
 /** With a YouTube account whose key is the one used, Glint makes each broadcast itself. */
 const ytMakes = (c) => ytOn(c) && !!ytAccount(c) && !!ytAccount(c).stream && siteKey(c, "youtube") === ytAccount(c).key;
-/** YouTube switched on while live: its broadcast is made first, as at Go live. */
+/** YouTube switched on while live: its broadcast is made first, as at Go live. One at a time, and not again right after a refusal. */
+let ytMaking = false, ytRefusedAt = 0;
 async function ytBefore(c) {
-  if (!ytMakes(c) || (ytLive.run === G.status().started && ytLive.id)) return;
-  try { const made = await ytCreate(c); ytLive = { run: G.status().started, id: made.id, title: made.title, chat: made.chat, viewers: null, at: Date.now(), tries: 0, busy: false, error: "" }; c.save(); }
-  catch (e) { c.flash(`${t("YouTube did not set up the stream:")} ${String(e.message || e)}`, true); }
+  if (ytMaking || Date.now() - ytRefusedAt < 60000 || !ytMakes(c) || (ytLive.run === G.status().started && ytLive.id)) return;
+  ytMaking = true;
+  try { const made = await ytCreate(c); ytLive = { run: G.status().started, id: made.id, title: made.title, chat: made.chat, viewers: null, at: Date.now(), tries: 0, busy: false, error: "" }; c.save(); ytSendInfo(c, true); }
+  catch (e) { ytRefusedAt = Date.now(); c.flash(`${t("YouTube did not set up the stream:")} ${String(e.message || e)}`, true); }
+  finally { ytMaking = false; }
 }
 /** Put the stream's link on the clipboard. */
 function copyLink(c, link) {
@@ -1832,12 +2465,24 @@ const goTitle = (c) => (readySites(c).length ? t("Go live on {sites}", { sites: 
 function streamAct(name, el, c) {
   if (chatAct(name, el, c) || interAct(name, el, c) || feedAct(name, el, c)) return true;
   const done = (v) => { if (v && typeof v.catch === "function") v.catch(c.fail); return true; };
+  if (name === "left-back") return done(comeBack(c));
+  if (name === "left-end") return done(leaveBehind(c));
+  if (name === "air-restart") return done(askRestart(c));
+  if (name === "tw-server") return done(twPickServer(c, true));
+  if (name === "site-fold") { const id = el.dataset.site; if (SITE[id]) { c.s.site_open = { ...(c.s.site_open || {}), [id]: !(c.s.site_open || {})[id] }; c.save(); c.render(); } return true; }
+  if (name === "menu") { if (SITE[el.dataset.site] || el.dataset.site === "all") menuSet(c, el.dataset.site); return true; }
+  if (name === "info-send") return done(INFO[el.dataset.site] && infoSend(c, el.dataset.site));
+  if (name === "info-last") { if (INFO[el.dataset.site]) useLast(c, el.dataset.site); return true; }
+  if (name === "all-send") return done(allSend(c));
+  if (name === "tag-del") { const id = el.dataset.site; if (INFO[id]) { const list = tagList(c, id); list.splice(+el.dataset.i, 1); tagSaid[id] = ""; c.s[INFO[id].tags] = list.join(", "); c.save(); c.render(); } return true; }
+  if (name === "protect") return done(PROTECT[el.dataset.site] && c.open(PROTECT[el.dataset.site].url));
+  if (name === "protect-on") { if (PROTECT[el.dataset.site]) { c.s[`protect_${el.dataset.site}`] = true; c.save(); c.render(); } return true; }
+  if (name === "site-again") { const id = el.dataset.site; if (SITE[id]) { again[id] = (again[id] || 0) + 1; G.pushLive(); } return true; }
   if (name === "tt-open") return done(c.open("https://livecenter.tiktok.com/producer"));
   if (name === "kk-on") return done(kickConnect(c));
   if (name === "kk-open") return done(kickSign && c.open(kickSign.uri));
   if (name === "kk-cancel") { kickStop(); c.render(); return true; }
   if (name === "kk-off") return done(kickOff(c));
-  if (name === "kk-info") return done(kickSendInfo(c));
   if (name === "tw-on") return done(twConnect(c));
   if (name === "tw-open") return done(twSign && c.open(twSign.uri));
   if (name === "tw-cancel") { twStop(); c.render(); return true; }
@@ -1847,13 +2492,11 @@ function streamAct(name, el, c) {
     if (acc && acc.access) twCall(c, { method: "POST", url: "https://id.twitch.tv/oauth2/revoke", headers: ["Content-Type: application/x-www-form-urlencoded"], body: new URLSearchParams({ client_id: twClient(c), token: acc.access }).toString() }).catch(() => {});
     c.s.twitch = null; c.save(); c.render(); return true;
   }
-  if (name === "tw-info") return done(twSendInfo(c, false));
   if (name === "yt-on") return done(ytConnect(c));
   if (name === "yt-privacy") return done(c.open(LEGAL.privacy));
   if (name === "yt-open") return done(ytSign && c.open(ytSign.uri));
   if (name === "yt-cancel") { ytStop(); c.render(); return true; }
   if (name === "yt-off") return done(ytOff(c));
-  if (name === "yt-info") return done(ytSendInfo(c, false));
   if (name === "go") {
     if (!readySites(c).length) { c.flash(t("Switch on where to stream and add its stream key first"), true); G.settings("stream", "stream"); return true; }
     return done(go(c));
@@ -2017,20 +2660,17 @@ const LANG = {
     "Connect again": "다시 연결",
     "Twitch did not take the change:": "Twitch가 변경을 받아들이지 않았어요:",
     "Updated on Twitch": "Twitch에 반영됐어요",
-    "Not on Twitch yet. It is also sent when you go live": "아직 Twitch에 반영되지 않았어요. 방송을 시작할 때도 전송돼요",
     "Works while you are live too": "방송 중에도 바꿀 수 있어요",
     "Title": "제목",
     "What viewers see above your stream": "시청자가 방송 위에서 보는 문구",
     "Stream title": "방송 제목",
     "Category": "카테고리",
-    "The game or kind of stream, by its name on Twitch": "게임이나 방송 종류를 Twitch에 있는 이름으로 적어 주세요",
     "Tags": "태그",
     "Up to 10, with commas between them": "최대 10개, 쉼표로 구분",
     "Update on Twitch": "Twitch에 반영",
     "Updating…": "반영하는 중…",
     "Update": "반영",
     "Your stream's link": "내 방송 링크",
-    "Optional. Where viewers watch you: Glint offers it to copy while you are live and after": "선택 사항이에요. 시청자가 방송을 보는 주소로, 방송 중과 방송 후에 Glint에서 복사할 수 있어요",
     "Update Glint to go live with this version of Stream": "이 버전의 방송 플러그인으로 방송하려면 Glint를 업데이트해 주세요",
     "Link copied: {link}": "링크를 복사했어요: {link}",
     "YouTube did not say whose channel this is": "YouTube가 어떤 채널인지 알려 주지 않았어요",
@@ -2050,7 +2690,6 @@ const LANG = {
     "YouTube did not take the change": "YouTube가 변경을 받아들이지 않았어요",
     "YouTube did not take the change:": "YouTube가 변경을 받아들이지 않았어요:",
     "Updated on YouTube": "YouTube에 반영됐어요",
-    "Changes the stream that is live now": "지금 방송 중인 스트림에 반영돼요",
     "Update on YouTube": "YouTube에 반영",
     "Code copied": "코드를 복사했어요",
     "Press <b>Open page in new tab</b> below. Google's sign-in page opens in your browser.": "아래의 <b>새 탭에서 페이지 열기</b>를 눌러 주세요. 브라우저에 Google 로그인 페이지가 열려요.",
@@ -2065,16 +2704,11 @@ const LANG = {
     "Signed in as {name}. Live streaming is not switched on for this channel: switch it on in YouTube Studio (it can take a day), then connect again. Or paste a stream key below": "{name}(으)로 로그인됨. 이 채널은 실시간 스트리밍이 켜져 있지 않아요. YouTube 스튜디오에서 켠 다음(하루쯤 걸릴 수 있어요) 다시 연결해 주세요. 아래에 스트림 키를 붙여 넣어도 돼요",
     "{name} live": "{name} 라이브",
     "YouTube did not answer": "YouTube가 응답하지 않았어요",
-    "Not on YouTube yet": "아직 YouTube에 반영되지 않았어요",
     "Used when you go live. While live, Update sends changes": "방송을 시작할 때 적용돼요. 방송 중에는 반영을 누르면 바뀌어요",
     "Description": "설명",
     "Optional": "선택 사항",
-    "Stream Title": "방송 제목",
     "Signed in as: {name}": "로그인한 계정: {name}",
     "Visibility": "공개 범위",
-    "Only you, and people you invite on YouTube": "나와 YouTube에서 초대한 사람만",
-    "Anyone with the link. It is not listed on your channel": "링크가 있는 누구나. 채널에는 표시되지 않아요",
-    "Everyone. It is listed on your channel": "모두. 채널에 표시돼요",
     "Public": "공개",
     "Unlisted": "일부 공개",
     "Private": "비공개",
@@ -2116,8 +2750,6 @@ const LANG = {
     "Whole screen": "화면 전체",
     "The stream shows your whole screen, including other windows and messages. Glint can show only the game instead.": "방송에 다른 창과 메시지까지 화면 전체가 보여요. 게임만 보여 줄 수도 있어요.",
     "A game in a window that cannot be captured by itself is not shown either: set it to fullscreen or borderless.": "단독으로 캡처할 수 없는 창 모드 게임도 나가지 않아요. 전체 화면이나 테두리 없는 창으로 바꿔 주세요.",
-    "Connecting again…": "다시 연결 중…",
-    "Connecting": "연결 중",
     "Copy your {site} link": "{site} 링크 복사",
     "Copy link": "링크 복사",
     "Sign in to Kick again": "Kick에 다시 로그인해 주세요",
@@ -2131,7 +2763,6 @@ const LANG = {
     "Kick asks you to sign in again": "Kick에 다시 로그인해야 해요",
     "Sign in to send chat messages, moderate, and set the title from Glint": "로그인하면 Glint에서 채팅을 보내고, 채팅을 관리하고, 제목을 정할 수 있어요",
     "Connect Kick": "Kick 연결",
-    "Kick did not take the change:": "Kick에 변경 사항이 반영되지 않았어요:",
     "Updated on Kick": "Kick에 반영됐어요",
     "Update on Kick": "Kick에 반영",
     "Kick has no category called {name}": "Kick에 {name}(이)라는 카테고리가 없어요",
@@ -2139,29 +2770,15 @@ const LANG = {
     "TikTok gets its own tall picture. It uses more of your graphics card.": "TikTok에는 별도의 세로 화면을 보내요. 그래픽 카드를 더 써요.",
     "Signed in as {name}": "{name}(으)로 로그인됨",
     "Ready": "준비됨",
-    "Add the server address": "서버 주소를 추가하세요",
-    "Add the server address and stream key": "서버 주소와 스트림 키를 추가하세요",
-    "Add your stream key, or sign in": "스트림 키를 추가하거나 로그인하세요",
-    "From your Twitch dashboard, under Settings, Stream. Anyone who has it can stream as you. It is saved on this PC, in Glint's settings file": "Twitch 대시보드의 설정, 스트림에 있어요. 이 키를 아는 사람은 누구나 내 이름으로 방송할 수 있어요. 이 PC의 Glint 설정 파일에 저장돼요",
-    "From YouTube Studio, under Go live, Stream. Anyone who has it can stream as you. It is saved on this PC, in Glint's settings file": "YouTube 스튜디오의 라이브 스트리밍 시작, 스트림에 있어요. 이 키를 아는 사람은 누구나 내 이름으로 방송할 수 있어요. 이 PC의 Glint 설정 파일에 저장돼요",
     "Chat in Glint": "Glint에서 채팅 보기",
-    "Off by default. An hour of chat uses about 1,800 of the 10,000 YouTube units Glint has each day, shared by everyone": "기본으로 꺼져 있어요. 채팅을 한 시간 쓰면 모든 사용자가 함께 쓰는 Glint의 하루 YouTube 사용량 10,000 중 약 1,800을 써요",
-    "Stream URL on your Kick dashboard, under Settings, Stream URL and Key. Glint fills in Kick's usual one when this is empty": "Kick 대시보드의 설정, 스트림 URL 및 키에 있는 스트림 URL이에요. 비워 두면 Glint가 Kick의 기본 주소를 사용해요",
-    "From the same page. Anyone who has it can stream as you": "같은 페이지에 있어요. 이 키를 아는 사람은 누구나 내 이름으로 방송할 수 있어요",
     "Channel name": "채널 이름",
     "Your name on kick.com: for your link and to read your chat": "kick.com에서 쓰는 이름이에요. 내 링크를 만들고 채팅을 읽는 데 써요",
     "Get your key": "키 받기",
-    "TikTok gives a stream key to accounts it lets go live from a computer. On TikTok LIVE Center, set a title and press Go LIVE, then copy the Server URL and Stream Key here. The key changes when you log out of TikTok": "TikTok은 컴퓨터 방송이 허용된 계정에 스트림 키를 줘요. TikTok LIVE Center에서 제목을 정하고 Go LIVE를 누른 다음, 서버 URL과 스트림 키를 여기에 복사하세요. TikTok에서 로그아웃하면 키가 바뀌어요",
     "Open LIVE Center": "LIVE Center 열기",
-    "Server URL, as TikTok shows it": "TikTok에 표시된 서버 URL",
-    "Stream Key, as TikTok shows it": "TikTok에 표시된 스트림 키",
-    "For the tall picture. TikTok suggests about 2500 to 4000 kbps": "세로 화면에 적용돼요. TikTok은 약 2500~4000 kbps를 권장해요",
     "Vertical layout": "세로 배치",
     "TikTok shows the tall picture. Arrange each scene's sources for it in the Studio or on the preview below, under Vertical": "TikTok에는 세로 화면이 나가요. 스튜디오나 아래 미리 보기의 세로에서 장면마다 소스를 배치하세요",
     "Edit vertical layout": "세로 배치 편집",
     "TikTok user name": "TikTok 사용자 이름",
-    "Optional. For your link while you are live": "선택 사항. 방송 중에 내 링크를 만드는 데 써요",
-    "Optional. How this server is called in Glint": "선택 사항. Glint에서 이 서버를 부르는 이름이에요",
     "If the server asks for one": "서버가 요구하는 경우에만 필요해요",
     "{name} followed": "{name} 님이 팔로우했어요",
     "{name} subscribed": "{name} 님이 구독했어요",
@@ -2261,6 +2878,97 @@ const LANG = {
     "Member": "회원",
     "OG": "OG",
     "Founder": "창립 구독자",
+    "1 minute": "1분",
+    "{n} minutes": "{n}분",
+    "Until I end the stream": "방송을 끝낼 때까지",
+    "Keep reconnecting for": "재연결 시도 시간",
+    "When the connection to a site breaks. The others go on meanwhile": "한 사이트의 연결이 끊겼을 때예요. 다른 사이트는 그동안 계속 방송돼요",
+    "Adapt the bitrate": "비트레이트 자동 조절",
+    "Lowers it when your internet is slow, and raises it again when it is steady": "인터넷이 느리면 낮추고, 안정되면 다시 올려요",
+    "Connection sounds": "연결 알림음",
+    "When a site's connection breaks, and when it is back": "사이트 연결이 끊겼을 때와 다시 연결됐을 때",
+    "Disconnect Protection": "연결 끊김 보호",
+    "Check Disconnect Protection.": "연결 끊김 보호를 확인하세요.",
+    "Without it, {sites} may end your stream as soon as the connection breaks. Glint cannot see whether it is on.": "꺼져 있으면 연결이 끊기는 즉시 {sites}에서 방송이 끝날 수 있어요. 켜져 있는지는 Glint가 알 수 없어요.",
+    "Keeps your stream up for {n} s when the connection breaks. Glint cannot see whether it is on": "연결이 끊겨도 {n}초 동안 방송을 유지해요. 켜져 있는지는 Glint가 알 수 없어요",
+    "Keeps your stream up for {n} s when the connection breaks. On Kick it is under Stream URL and Key, Advanced, while you are offline. Glint cannot see whether it is on": "연결이 끊겨도 {n}초 동안 방송을 유지해요. Kick에서는 방송 중이 아닐 때 Stream URL and Key의 Advanced에 있어요. 켜져 있는지는 Glint가 알 수 없어요",
+    "It is on": "켜져 있어요",
+    "Open settings": "설정 열기",
+    "Slow connection": "느린 연결",
+    "Offline": "오프라인",
+    "Reconnecting in {n} s": "{n}초 후 재연결",
+    "Connecting again in {n} s": "{n}초 후 다시 연결",
+    "No connection to {site}.": "{site}에 연결할 수 없어요.",
+    "The server address is not a streaming server.": "이 서버 주소는 방송 서버가 아니에요.",
+    "{site} refused the stream. Check the stream key.": "{site}에서 방송을 거부했어요. 스트림 키를 확인하세요.",
+    "{site} closed the connection. Check the stream key.": "{site}에서 연결을 끊었어요. 스트림 키를 확인하세요.",
+    "{site} could not be reached securely.": "{site}에 안전하게 연결할 수 없어요.",
+    "{site} could not be reached for the whole time set for reconnecting.": "설정한 재연결 시간 동안 {site}에 연결하지 못했어요.",
+    "{sites} is offline.": "{sites} 오프라인.",
+    "Not connected: {name}. Viewers do not hear it until it is back.": "연결되지 않음: {name}. 다시 연결될 때까지 시청자에게 들리지 않아요.",
+    "Viewers on {sites} may see a new stream when the connection is back.": "다시 연결되면 {sites} 시청자에게 새 방송으로 보일 수 있어요.",
+    "Your internet is slow. The bitrate is at {n}% until it is steady again.": "인터넷이 느려요. 안정될 때까지 비트레이트가 {n}%로 낮아져요.",
+    "The picture fails, so viewers see a plain one until it is back. The stream is still up.": "화면을 가져오지 못해 돌아올 때까지 시청자에게 단색 화면이 보여요. 방송은 계속돼요.",
+    "Your stream on {sites} was cut off at {time}.": "{sites} 방송이 {time}에 끊겼어요.",
+    "A new stream starts on {sites}.": "{sites}에서는 새 방송으로 시작돼요.",
+    "Resume stream": "방송 이어가기",
+    "End stream": "방송 끝내기",
+    "Restart and resume": "재시작 후 이어가기",
+    "Restart Glint": "Glint 재시작",
+    "Restart the PC": "PC 재시작",
+    "The recording ends.": "녹화는 끝나요.",
+    "The stream stays open, and Glint goes on with it after the restart. Twitch and Kick keep it only with Disconnect Protection on.": "방송은 열린 채로 있고, 재시작 후 Glint가 이어가요. Twitch와 Kick은 연결 끊김 보호가 켜져 있을 때만 방송을 유지해요.",
+    "Resume by itself": "자동으로 이어가기",
+    "When Glint or the PC went down while you were live. When it is off, Glint asks first": "방송 중에 Glint나 PC가 꺼졌을 때예요. 꺼 두면 Glint가 먼저 물어봐요",
+    "A custom server has no title or category.": "사용자 지정 서버에는 제목이나 카테고리가 없어요.",
+    "Add a tag": "태그 추가",
+    "All tags together: up to {n} characters": "태그 전체 합계 최대 {n}자",
+    "Already there": "이미 있어요",
+    "Anyone who has it can stream as you": "이 키를 가진 사람은 누구나 내 이름으로 방송할 수 있어요",
+    "Edit all": "모두 편집",
+    "For your link and your chat": "내 링크와 채팅에 사용돼요",
+    "From the same page": "같은 페이지에 있어요",
+    "Kick dashboard, Settings, Stream URL and Key": "Kick 대시보드, Settings, Stream URL and Key",
+    "Last time in {game}": "지난번 {game}",
+    "More results": "검색 결과 더 보기",
+    "Needs attention": "확인 필요",
+    "Needs sign in": "로그인 필요",
+    "No spaces or special characters": "공백과 특수문자는 쓸 수 없어요",
+    "Not saved yet": "아직 저장되지 않음",
+    "Not set": "설정 안 함",
+    "Nothing found": "결과 없음",
+    "Of the 10,000 a day that all Glint users share": "모든 Glint 사용자가 함께 쓰는 하루 10,000 중",
+    "Optional. For your link": "선택 사항. 내 링크용",
+    "Optional. Where viewers watch you": "선택 사항. 시청자가 보는 곳",
+    "Playing now": "지금 플레이 중",
+    "Popular": "인기",
+    "Press Go LIVE on LIVE Center, then copy the Server URL and Stream Key. The key changes when you sign out of TikTok": "LIVE Center에서 Go LIVE를 누른 뒤 Server URL과 Stream Key를 복사하세요. TikTok에서 로그아웃하면 키가 바뀌어요",
+    "Recent": "최근",
+    "Saved": "저장됨",
+    "Saving…": "저장 중…",
+    "Search categories": "카테고리 검색",
+    "Sign in": "로그인",
+    "Sign in to set the title and category here.": "로그인하면 여기서 제목과 카테고리를 정할 수 있어요.",
+    "That character is not allowed": "쓸 수 없는 문자예요",
+    "TikTok has no way for apps to set the title or the topic.": "TikTok은 앱에서 제목이나 주제를 정하는 기능을 제공하지 않아요.",
+    "TikTok shows a tall picture": "TikTok은 세로 화면으로 보여요",
+    "TikTok suggests about 2500 to 4000 kbps": "TikTok 권장값은 약 2500~4000kbps예요",
+    "Twitch dashboard, Settings, Stream": "Twitch 대시보드, Settings, Stream",
+    "Type to search": "입력해서 검색",
+    "Up to {n} characters": "최대 {n}자",
+    "Up to {n} tags": "태그는 최대 {n}개",
+    "Update all": "모두 업데이트",
+    "Used when you go live": "방송을 시작할 때 적용돼요",
+    "Uses about 1,800 of the 10,000 units a day that all Glint users share, for each hour": "시간당 약 1,800유닛을 써요. 하루 10,000유닛을 모든 Glint 사용자가 함께 써요",
+    "YouTube Studio, Go live, Stream": "YouTube 스튜디오, 라이브 스트리밍 시작, 스트림",
+    "YouTube did not take the tags": "YouTube에서 태그를 받지 않았어요",
+    "YouTube gets the title only.": "YouTube에는 제목만 적용돼요.",
+    "YouTube has no field for a single game.": "YouTube에는 게임을 따로 정하는 항목이 없어요.",
+    "{n} units": "{n}유닛",
+    "Server": "서버",
+    "Picked by Twitch": "Twitch가 선택",
+    "Find the fastest": "가장 빠른 서버 찾기",
+    "Testing…": "확인 중…",
   },
   el: {
     "offline": "εκτός σύνδεσης",
@@ -2412,20 +3120,17 @@ const LANG = {
     "Connect again": "Σύνδεση ξανά",
     "Twitch did not take the change:": "Το Twitch δεν δέχτηκε την αλλαγή:",
     "Updated on Twitch": "Ενημερώθηκε στο Twitch",
-    "Not on Twitch yet. It is also sent when you go live": "Δεν έχει σταλεί ακόμη στο Twitch. Στέλνεται και όταν ξεκινάς μετάδοση",
     "Works while you are live too": "Λειτουργεί και κατά τη μετάδοση",
     "Title": "Τίτλος",
     "What viewers see above your stream": "Αυτό που βλέπουν οι θεατές πάνω από τη μετάδοσή σου",
     "Stream title": "Τίτλος μετάδοσης",
     "Category": "Κατηγορία",
-    "The game or kind of stream, by its name on Twitch": "Το παιχνίδι ή το είδος της μετάδοσης, με το όνομά του στο Twitch",
     "Tags": "Ετικέτες",
     "Up to 10, with commas between them": "Έως 10, χωρισμένες με κόμματα",
     "Update on Twitch": "Ενημέρωση στο Twitch",
     "Updating…": "Ενημέρωση…",
     "Update": "Ενημέρωση",
     "Your stream's link": "Ο σύνδεσμος της μετάδοσής σου",
-    "Optional. Where viewers watch you: Glint offers it to copy while you are live and after": "Προαιρετικό. Εκεί όπου σε βλέπουν οι θεατές: το Glint τον προσφέρει για αντιγραφή κατά τη μετάδοση και μετά",
     "Update Glint to go live with this version of Stream": "Ενημέρωσε το Glint για να μεταδώσεις με αυτή την έκδοση της Μετάδοσης",
     "Link copied: {link}": "Ο σύνδεσμος αντιγράφηκε: {link}",
     "YouTube did not say whose channel this is": "Το YouTube δεν είπε ποιανού είναι το κανάλι",
@@ -2445,7 +3150,6 @@ const LANG = {
     "YouTube did not take the change": "Το YouTube δεν δέχτηκε την αλλαγή",
     "YouTube did not take the change:": "Το YouTube δεν δέχτηκε την αλλαγή:",
     "Updated on YouTube": "Ενημερώθηκε στο YouTube",
-    "Changes the stream that is live now": "Αλλάζει τη μετάδοση που είναι τώρα ζωντανή",
     "Update on YouTube": "Ενημέρωση στο YouTube",
     "Code copied": "Ο κωδικός αντιγράφηκε",
     "Press <b>Open page in new tab</b> below. Google's sign-in page opens in your browser.": "Πάτησε <b>Άνοιγμα σελίδας σε νέα καρτέλα</b> παρακάτω. Η σελίδα σύνδεσης της Google ανοίγει στον περιηγητή σου.",
@@ -2460,16 +3164,11 @@ const LANG = {
     "Signed in as {name}. Live streaming is not switched on for this channel: switch it on in YouTube Studio (it can take a day), then connect again. Or paste a stream key below": "Συνδεδεμένος ως {name}. Η ζωντανή μετάδοση δεν είναι ενεργή σε αυτό το κανάλι: ενεργοποίησέ τη στο YouTube Studio (μπορεί να πάρει μια μέρα) και σύνδεσε ξανά. Ή επικόλλησε ένα κλειδί μετάδοσης παρακάτω",
     "{name} live": "{name} ζωντανά",
     "YouTube did not answer": "Το YouTube δεν απάντησε",
-    "Not on YouTube yet": "Δεν έχει σταλεί ακόμη στο YouTube",
     "Used when you go live. While live, Update sends changes": "Ισχύει όταν ξεκινάς μετάδοση. Κατά τη μετάδοση, η Ενημέρωση στέλνει τις αλλαγές",
     "Description": "Περιγραφή",
     "Optional": "Προαιρετικό",
-    "Stream Title": "Τίτλος μετάδοσης",
     "Signed in as: {name}": "Συνδεδεμένος ως: {name}",
     "Visibility": "Ορατότητα",
-    "Only you, and people you invite on YouTube": "Μόνο εσύ και όσοι προσκαλέσεις στο YouTube",
-    "Anyone with the link. It is not listed on your channel": "Όποιος έχει τον σύνδεσμο. Δεν εμφανίζεται στο κανάλι σου",
-    "Everyone. It is listed on your channel": "Όλοι. Εμφανίζεται στο κανάλι σου",
     "Public": "Δημόσια",
     "Unlisted": "Μη καταχωρισμένη",
     "Private": "Ιδιωτική",
@@ -2511,11 +3210,223 @@ const LANG = {
     "Whole screen": "Ολόκληρη η οθόνη",
     "The stream shows your whole screen, including other windows and messages. Glint can show only the game instead.": "Η μετάδοση δείχνει όλη την οθόνη σας, μαζί με άλλα παράθυρα και μηνύματα. Το Glint μπορεί να δείχνει μόνο το παιχνίδι.",
     "A game in a window that cannot be captured by itself is not shown either: set it to fullscreen or borderless.": "Ούτε ένα παιχνίδι σε παράθυρο που δεν καταγράφεται μόνο του φαίνεται: βάλε το σε πλήρη οθόνη ή σε παράθυρο χωρίς περίγραμμα.",
+    "1 minute": "1 λεπτό",
+    "{n} minutes": "{n} λεπτά",
+    "Until I end the stream": "Μέχρι να τελειώσω τη μετάδοση",
+    "Keep reconnecting for": "Διάρκεια επανασύνδεσης",
+    "When the connection to a site breaks. The others go on meanwhile": "Όταν κόβεται η σύνδεση με έναν ιστότοπο. Οι υπόλοιποι συνεχίζουν",
+    "Adapt the bitrate": "Προσαρμογή του bitrate",
+    "Lowers it when your internet is slow, and raises it again when it is steady": "Μειώνεται όταν το ίντερνετ είναι αργό και ανεβαίνει ξανά όταν σταθεροποιηθεί",
+    "Connection sounds": "Ήχοι σύνδεσης",
+    "When a site's connection breaks, and when it is back": "Όταν κόβεται η σύνδεση με έναν ιστότοπο και όταν επανέρχεται",
+    "Disconnect Protection": "Προστασία αποσύνδεσης",
+    "Check Disconnect Protection.": "Έλεγξε την προστασία αποσύνδεσης.",
+    "Without it, {sites} may end your stream as soon as the connection breaks. Glint cannot see whether it is on.": "Χωρίς αυτήν, η μετάδοση στο {sites} μπορεί να τελειώσει μόλις κοπεί η σύνδεση. Το Glint δεν μπορεί να δει αν είναι ενεργή.",
+    "Keeps your stream up for {n} s when the connection breaks. Glint cannot see whether it is on": "Κρατά τη μετάδοση ζωντανή για {n} δ. όταν κόβεται η σύνδεση. Το Glint δεν μπορεί να δει αν είναι ενεργή",
+    "Keeps your stream up for {n} s when the connection breaks. On Kick it is under Stream URL and Key, Advanced, while you are offline. Glint cannot see whether it is on": "Κρατά τη μετάδοση ζωντανή για {n} δ. όταν κόβεται η σύνδεση. Στο Kick βρίσκεται στο Stream URL and Key, Advanced, όσο δεν μεταδίδεις. Το Glint δεν μπορεί να δει αν είναι ενεργή",
+    "It is on": "Είναι ενεργή",
+    "Open settings": "Άνοιγμα ρυθμίσεων",
+    "Slow connection": "Αργή σύνδεση",
+    "Offline": "Εκτός σύνδεσης",
+    "Reconnecting in {n} s": "Επανασύνδεση σε {n} δ.",
+    "Connecting again in {n} s": "Νέα σύνδεση σε {n} δ.",
+    "No connection to {site}.": "Δεν υπάρχει σύνδεση με {site}.",
+    "The server address is not a streaming server.": "Η διεύθυνση δεν ανήκει σε διακομιστή μετάδοσης.",
+    "{site} refused the stream. Check the stream key.": "Το {site} απέρριψε τη μετάδοση. Έλεγξε το κλειδί μετάδοσης.",
+    "{site} closed the connection. Check the stream key.": "Το {site} έκλεισε τη σύνδεση. Έλεγξε το κλειδί μετάδοσης.",
+    "{site} could not be reached securely.": "Δεν ήταν δυνατή ασφαλής σύνδεση με {site}.",
+    "{site} could not be reached for the whole time set for reconnecting.": "Το {site} δεν ήταν προσβάσιμο σε όλη τη διάρκεια επανασύνδεσης.",
+    "{sites} is offline.": "{sites}: εκτός σύνδεσης.",
+    "Not connected: {name}. Viewers do not hear it until it is back.": "Δεν είναι συνδεδεμένο: {name}. Οι θεατές δεν το ακούν μέχρι να επανέλθει.",
+    "Viewers on {sites} may see a new stream when the connection is back.": "Όταν επανέλθει η σύνδεση, οι θεατές στο {sites} ίσως δουν νέα μετάδοση.",
+    "Your internet is slow. The bitrate is at {n}% until it is steady again.": "Το ίντερνετ είναι αργό. Το bitrate μένει στο {n}% μέχρι να σταθεροποιηθεί.",
+    "The picture fails, so viewers see a plain one until it is back. The stream is still up.": "Η εικόνα απέτυχε, οπότε οι θεατές βλέπουν μια απλή μέχρι να επανέλθει. Η μετάδοση συνεχίζεται.",
+    "Your stream on {sites} was cut off at {time}.": "Η μετάδοσή σου στο {sites} κόπηκε στις {time}.",
+    "A new stream starts on {sites}.": "Στο {sites} θα ξεκινήσει νέα μετάδοση.",
+    "Resume stream": "Συνέχιση μετάδοσης",
+    "End stream": "Τέλος μετάδοσης",
+    "Restart and resume": "Επανεκκίνηση και συνέχιση",
+    "Restart Glint": "Επανεκκίνηση Glint",
+    "Restart the PC": "Επανεκκίνηση υπολογιστή",
+    "The recording ends.": "Η εγγραφή τελειώνει.",
+    "The stream stays open, and Glint goes on with it after the restart. Twitch and Kick keep it only with Disconnect Protection on.": "Η μετάδοση μένει ανοιχτή και το Glint τη συνεχίζει μετά την επανεκκίνηση. Το Twitch και το Kick την κρατούν μόνο με ενεργή προστασία αποσύνδεσης.",
+    "Resume by itself": "Αυτόματη συνέχιση",
+    "When Glint or the PC went down while you were live. When it is off, Glint asks first": "Όταν το Glint ή ο υπολογιστής έκλεισε ενώ μετέδιδες. Όταν είναι ανενεργό, το Glint ρωτά πρώτα",
+    "!clip in chat": "!clip στη συνομιλία",
+    "A custom server has no title or category.": "Ένας προσαρμοσμένος διακομιστής δεν έχει τίτλο ή κατηγορία.",
+    "Add a tag": "Προσθήκη ετικέτας",
+    "Add an Alerts box to a scene to see it on the stream": "Πρόσθεσε ένα πλαίσιο ειδοποιήσεων σε μια σκηνή για να φαίνεται στη μετάδοση",
+    "Add command": "Προσθήκη εντολής",
+    "Add message": "Προσθήκη μηνύματος",
+    "Add reward": "Προσθήκη ανταμοιβής",
+    "Add your Kick channel name on the Stream page to see your chat here.": "Πρόσθεσε το όνομα του καναλιού σου στο Kick στη σελίδα Μετάδοση για να βλέπεις εδώ τη συνομιλία.",
+    "Alert delay": "Καθυστέρηση ειδοποίησης",
+    "Alert duration": "Διάρκεια ειδοποίησης",
+    "Alerts show in the chat, and on the stream in the scene's Alerts box. Pick an event on the left to set what it shows.": "Οι ειδοποιήσεις φαίνονται στη συνομιλία και στη μετάδοση, στο πλαίσιο ειδοποιήσεων της σκηνής. Διάλεξε ένα συμβάν αριστερά για να ορίσεις τι δείχνει.",
+    "Alerts show in the chat. Add an Alerts box to a scene to show them on the stream too.": "Οι ειδοποιήσεις φαίνονται στη συνομιλία. Πρόσθεσε ένα πλαίσιο ειδοποιήσεων σε μια σκηνή για να φαίνονται και στη μετάδοση.",
+    "All alerts are off": "Όλες οι ειδοποιήσεις είναι ανενεργές",
+    "All tags together: up to {n} characters": "Όλες οι ετικέτες μαζί: έως {n} χαρακτήρες",
+    "Already there": "Υπάρχει ήδη",
+    "Anyone who has it can stream as you": "Όποιος το έχει μπορεί να μεταδίδει ως εσύ",
+    "Approve Glint on Kick": "Έγκριση του Glint στο Kick",
+    "Bits and Super Chats": "Bits και Super Chat",
+    "Channel name": "Όνομα καναλιού",
+    "Channel points": "Πόντοι καναλιού",
+    "Chat in Glint": "Συνομιλία στο Glint",
+    "Chat is switched off for this stream on YouTube.": "Η συνομιλία είναι ανενεργή για αυτή τη μετάδοση στο YouTube.",
+    "Chat works with Twitch, Kick and YouTube.": "Η συνομιλία λειτουργεί με Twitch, Kick και YouTube.",
+    "Chat works with Twitch, Kick and YouTube. TikTok chat is not in Glint yet.": "Η συνομιλία λειτουργεί με Twitch, Kick και YouTube. Η συνομιλία του TikTok δεν υπάρχει ακόμη στο Glint.",
+    "Choose…": "Επιλογή…",
+    "Clip saved for {name}'s reward": "Το κλιπ αποθηκεύτηκε για την ανταμοιβή: {name}",
+    "Clip saved from chat by {name}": "Το κλιπ αποθηκεύτηκε από τη συνομιλία: {name}",
+    "Connect Kick": "Σύνδεση Kick",
+    "Connect your Kick account": "Σύνδεσε τον λογαριασμό σου στο Kick",
+    "Connect your Twitch account": "Σύνδεσε τον λογαριασμό σου στο Twitch",
+    "Copy link": "Αντιγραφή συνδέσμου",
+    "Copy your {site} link": "Αντιγραφή του συνδέσμου σου στο {site}",
+    "Could not save the clip:": "Το κλιπ δεν αποθηκεύτηκε:",
+    "Edit alerts": "Επεξεργασία ειδοποιήσεων",
+    "Edit all": "Επεξεργασία όλων",
+    "Edit vertical layout": "Επεξεργασία κάθετης διάταξης",
+    "Follow me on…": "Ακολούθησέ με στο…",
+    "Follows": "Ακόλουθοι",
+    "Follows, subs, gifts, bits and raids show here.": "Εδώ φαίνονται ακόλουθοι, συνδρομές, δώρα, bits και raids.",
+    "For your link and your chat": "Για τον σύνδεσμο και τη συνομιλία σου",
+    "From the same page": "Από την ίδια σελίδα",
+    "General Settings": "Γενικές ρυθμίσεις",
+    "Get your key": "Πάρε το κλειδί σου",
+    "Gifted subs": "Δωρεάν συνδρομές",
+    "Glint's YouTube allowance for today is used up. YouTube chat comes back after midnight Pacific time.": "Το σημερινό όριο του Glint στο YouTube εξαντλήθηκε. Η συνομιλία του YouTube επιστρέφει μετά τα μεσάνυχτα, ώρα Ειρηνικού.",
+    "Go live on {sites}": "Έναρξη μετάδοσης στο {sites}",
+    "Going live on {n} sites at once needs about {mbps} Mbps of steady upload.": "Η ταυτόχρονη μετάδοση σε {n} ιστότοπους χρειάζεται περίπου {mbps} Mbps σταθερής αποστολής.",
+    "How long it stays on screen, fades included": "Πόσο μένει στην οθόνη, μαζί με τις μεταβάσεις",
+    "If the server asks for one": "Αν το ζητά ο διακομιστής",
+    "Interactions": "Αλληλεπιδράσεις",
+    "Kick account": "Λογαριασμός Kick",
+    "Kick asks you to sign in again": "Το Kick ζητά να συνδεθείς ξανά",
+    "Kick dashboard, Settings, Stream URL and Key": "Πίνακας ελέγχου Kick, Settings, Stream URL and Key",
+    "Kick did not let Glint read the chat ({status})": "Το Kick δεν άφησε το Glint να διαβάσει τη συνομιλία ({status})",
+    "Kick did not say whose account this is": "Το Kick δεν είπε σε ποιον ανήκει ο λογαριασμός",
+    "Kick has no category called {name}": "Το Kick δεν έχει κατηγορία με όνομα {name}",
+    "Kick has no channel called {name}": "Το Kick δεν έχει κανάλι με όνομα {name}",
+    "Kick refused the sign-in": "Το Kick απέρριψε τη σύνδεση",
+    "Last time in {game}": "Την προηγούμενη φορά στο {game}",
+    "Message": "Μήνυμα",
+    "Mini Feed": "Μίνι ροή",
+    "More results": "Περισσότερα αποτελέσματα",
+    "Needs attention": "Χρειάζεται έλεγχο",
+    "Needs sign in": "Χρειάζεται σύνδεση",
+    "No spaces or special characters": "Χωρίς κενά ή ειδικούς χαρακτήρες",
+    "Not saved yet": "Δεν έχει αποθηκευτεί ακόμη",
+    "Not set": "Δεν έχει οριστεί",
+    "Nothing found": "Δεν βρέθηκε τίποτα",
+    "Of the 10,000 a day that all Glint users share": "Από τις 10.000 την ημέρα που μοιράζονται όλοι οι χρήστες του Glint",
+    "Only PNG, JPEG, GIF and WebP pictures can be used": "Επιτρέπονται μόνο εικόνες PNG, JPEG, GIF και WebP",
+    "Open Kick": "Άνοιγμα Kick",
+    "Open LIVE Center": "Άνοιγμα LIVE Center",
+    "Optional. For your link": "Προαιρετικό. Για τον σύνδεσμό σου",
+    "Optional. Where viewers watch you": "Προαιρετικό. Εκεί όπου σε βλέπουν οι θεατές",
+    "Pick a scene": "Επιλογή σκηνής",
+    "Pick a source": "Επιλογή πηγής",
+    "Picture or GIF": "Εικόνα ή GIF",
+    "Play the alert again": "Επανάληψη ειδοποίησης",
+    "Playing now": "Παίζεις τώρα",
+    "Plays on the preview, and on the stream while live": "Παίζει στην προεπισκόπηση και, όσο μεταδίδεις, στη μετάδοση",
+    "Pop": "Αναπήδηση",
+    "Popular": "Δημοφιλή",
+    "Press Allow on kick.com, then come back": "Πάτησε Allow στο kick.com και μετά επίστρεψε",
+    "Press Go LIVE on LIVE Center, then copy the Server URL and Stream Key. The key changes when you sign out of TikTok": "Πάτησε Go LIVE στο LIVE Center και αντίγραψε το Server URL και το Stream Key. Το κλειδί αλλάζει όταν αποσυνδέεσαι από το TikTok",
+    "Raids": "Raids",
+    "Ready": "Έτοιμο",
+    "Recent": "Πρόσφατα",
+    "Reply, delete, timeout or ban": "Απάντηση, διαγραφή, προσωρινός ή μόνιμος αποκλεισμός",
+    "Reward name on Twitch": "Όνομα ανταμοιβής στο Twitch",
+    "Saved": "Αποθηκεύτηκε",
+    "Saving…": "Αποθήκευση…",
+    "Search categories": "Αναζήτηση κατηγοριών",
+    "Send to {site}": "Αποστολή στο {site}",
+    "Sent while you are live, in every chat Glint can write to": "Στέλνεται όσο μεταδίδεις, σε κάθε συνομιλία όπου μπορεί να γράψει το Glint",
+    "Session": "Συνεδρία",
+    "Show a source": "Εμφάνιση πηγής",
+    "Show this alert": "Εμφάνιση αυτής της ειδοποίησης",
+    "Shown above the text": "Φαίνεται πάνω από το κείμενο",
+    "Shows while the chat is read: when you are live or the Chat dock is open.": "Φαίνεται όσο διαβάζεται η συνομιλία: όταν μεταδίδεις ή είναι ανοιχτό το πλαίσιο συνομιλίας.",
+    "Shows {list}": "Δείχνει: {list}",
+    "Sign in": "Σύνδεση",
+    "Sign in on the Stream page to answer and moderate": "Συνδέσου στη σελίδα Μετάδοση για να απαντάς και να συντονίζεις",
+    "Sign in to Kick again": "Συνδέσου ξανά στο Kick",
+    "Sign in to Kick to send messages": "Συνδέσου στο Kick για να στέλνεις μηνύματα",
+    "Sign in to send chat messages, moderate, and set the title from Glint": "Συνδέσου για να στέλνεις μηνύματα, να συντονίζεις και να ορίζεις τον τίτλο από το Glint",
+    "Sign in to set the title and category here.": "Συνδέσου για να ορίσεις εδώ τον τίτλο και την κατηγορία.",
+    "Signed in as {name}": "Συνδεδεμένος λογαριασμός: {name}",
+    "Slide in": "Ολίσθηση",
+    "Smaller ones show in the chat and the Mini Feed only": "Τα μικρότερα φαίνονται μόνο στη συνομιλία και στη μίνι ροή",
+    "Smallest": "Ελάχιστο",
+    "Someone": "Κάποιος",
+    "Subs and members": "Συνδρομητές και μέλη",
+    "Switch on where to stream and add its stream key first": "Πρώτα ενεργοποίησε πού θα μεταδίδεις και πρόσθεσε το κλειδί μετάδοσης",
+    "Switch scene": "Αλλαγή σκηνής",
+    "Test alert": "Δοκιμή ειδοποίησης",
+    "That character is not allowed": "Αυτός ο χαρακτήρας δεν επιτρέπεται",
+    "The sign-in ran out before it was approved. Try again.": "Η σύνδεση έληξε πριν εγκριθεί. Δοκίμασε ξανά.",
+    "This stream's YouTube chat has ended.": "Η συνομιλία YouTube αυτής της μετάδοσης τελείωσε.",
+    "TikTok gets its own tall picture. It uses more of your graphics card.": "Το TikTok παίρνει δική του κάθετη εικόνα. Χρησιμοποιεί περισσότερο την κάρτα γραφικών.",
+    "TikTok has no way for apps to set the title or the topic.": "Το TikTok δεν επιτρέπει στις εφαρμογές να ορίζουν τίτλο ή θέμα.",
+    "TikTok shows a tall picture": "Το TikTok δείχνει κάθετη εικόνα",
+    "TikTok suggests about 2500 to 4000 kbps": "Το TikTok προτείνει περίπου 2500 έως 4000 kbps",
+    "TikTok user name": "Όνομα χρήστη TikTok",
+    "Timed messages": "Προγραμματισμένα μηνύματα",
+    "Twitch dashboard, Settings, Stream": "Πίνακας ελέγχου Twitch, Settings, Stream",
+    "Type to search": "Πληκτρολόγησε για αναζήτηση",
+    "Up to {n} characters": "Έως {n} χαρακτήρες",
+    "Up to {n} tags": "Έως {n} ετικέτες",
+    "Update all": "Ενημέρωση όλων",
+    "Used when you go live": "Ισχύει όταν ξεκινήσεις μετάδοση",
+    "Uses about 1,800 of the 10,000 units a day that all Glint users share, for each hour": "Κάθε ώρα χρησιμοποιεί περίπου 1.800 από τις 10.000 μονάδες την ημέρα που μοιράζονται όλοι οι χρήστες του Glint",
+    "Vertical layout": "Κάθετη διάταξη",
+    "Waits this long before an alert shows, so it lines up with a stream that runs behind": "Περιμένει τόσο πριν δείξει μια ειδοποίηση, ώστε να ταιριάζει με μετάδοση που καθυστερεί",
+    "When a reward with this name is redeemed on Twitch": "Όταν εξαργυρώνεται στο Twitch ανταμοιβή με αυτό το όνομα",
+    "Words it can use: {list}. Empty: Glint's own wording.": "Λέξεις που μπορεί να χρησιμοποιήσει: {list}. Κενό: το κείμενο του Glint.",
+    "You and your moderators type !clip and Glint saves a clip": "Εσύ και οι συντονιστές σου γράφετε !clip και το Glint αποθηκεύει κλιπ",
+    "YouTube Studio, Go live, Stream": "YouTube Studio, Go live, Stream",
+    "YouTube chat is off. Switch on Chat in Glint under YouTube on the Stream page.": "Η συνομιλία YouTube είναι ανενεργή. Ενεργοποίησε τη Συνομιλία στο Glint, στο YouTube της σελίδας Μετάδοση.",
+    "YouTube did not take the tags": "Το YouTube δεν δέχτηκε τις ετικέτες",
+    "YouTube gets the title only.": "Το YouTube παίρνει μόνο τον τίτλο.",
+    "YouTube has no field for a single game.": "Το YouTube δεν έχει πεδίο για συγκεκριμένο παιχνίδι.",
+    "YouTube's chat is not open yet": "Η συνομιλία του YouTube δεν έχει ανοίξει ακόμη",
+    "Your YouTube chat shows here once you are live on YouTube.": "Η συνομιλία YouTube φαίνεται εδώ μόλις μεταδίδεις στο YouTube.",
+    "bits, or money for a Super Chat": "bits ή χρήματα για Super Chat",
+    "every": "κάθε",
+    "gifts": "δώρα",
+    "min": "λεπ.",
+    "now": "τώρα",
+    "viewers": "θεατές",
+    "{name} became a member": "Νέο μέλος: {name}",
+    "{name} cheered {n} bits": "{name}: {n} bits",
+    "{name} followed": "Νέος ακόλουθος: {name}",
+    "{name} gifted {n} memberships": "Δώρο {n} συνδρομές μέλους από {name}",
+    "{name} gifted {n} subs": "Δώρο {n} συνδρομές από {name}",
+    "{name} has been a member for {n} months": "{name}: μέλος για {n} μήνες",
+    "{name} is raiding with {n} viewers": "Raid από {name} με {n} θεατές",
+    "{name} redeemed {reward}": "{name}: εξαργύρωση {reward}",
+    "{name} sent a Super Chat ({amount})": "Super Chat από {name} ({amount})",
+    "{name} sent a Super Sticker ({amount})": "Super Sticker από {name} ({amount})",
+    "{name} subscribed": "Νέα συνδρομή: {name}",
+    "{name} subscribed for {n} months": "{name}: συνδρομή για {n} μήνες",
+    "{n} bits": "{n} bits",
+    "{n} h": "{n} ώ.",
+    "{n} units": "{n} μονάδες",
+    "{site} did not send it:": "Το {site} δεν το έστειλε:",
+    "{site} said no:": "Το {site} αρνήθηκε:",
+    "Server": "Διακομιστής",
+    "Picked by Twitch": "Επιλογή του Twitch",
+    "Find the fastest": "Εύρεση του ταχύτερου",
+    "Testing…": "Δοκιμή…",
   },
 };
 
 Glint.register({
-  defaults: { service: "twitch", url: "", key: "", link: "", twitch: null, tw_title: "", tw_category: "", tw_tags: "", tw_sent: "", youtube: null, yt_title: "", yt_desc: "", yt_privacy: "public", yt_sent: "", dests: null, kick: null, kk_title: "", kk_category: "", yt_chat: false, alerts: null, commands: [], timers: [], rewards: [], clip_cmd: true },
+  defaults: { service: "twitch", url: "", key: "", link: "", twitch: null, tw_title: "", tw_category: "", tw_tags: "", tw_sent: "", youtube: null, yt_title: "", yt_desc: "", yt_privacy: "public", yt_sent: "", dests: null, kick: null, kk_title: "", kk_category: "", yt_chat: false, alerts: null, commands: [], timers: [], rewards: [], clip_cmd: true, retry_secs: 300, adapt: true, drop_sounds: true, resume_auto: false, protect_twitch: false, protect_kick: false, yt_open: "", yt_ends: [], tw_cat: null, kk_cat: null, kk_tags: "", kk_tags_sent: "", yt_cat: "", yt_tags: "", yt_tags_sent: "", yt_cats: null, tw_server: null, cat_recent: {}, per_game: {}, site_open: {} },
   pages: [{
     id: "stream",
     title: "Stream",
@@ -2530,26 +3441,29 @@ Glint.register({
     toggle: (c) => G.refresh().then(() => (G.status().running ? G.stopStream() : go(c))),
   },
   busy: () => G.status().running,
-  onSave: (c) => { destsOf(c); alertsOf(c); commandsOf(c); timersOf(c); rewardsOf(c); chatSites(c); G.pushLive(); },
+  onSave: (c) => { if (!destsOf(c).youtube.on) { ytLeftOut = ytRefusedAt = 0; if (G.status().running) ytFinish(c); } alertsOf(c); commandsOf(c); timersOf(c); rewardsOf(c); chatSites(c); G.pushLive(); },
   onAct: (name, el, c) => { if (!streamAct(name, el, c)) G.act(name, el); },
   start: (c) => {
     destsOf(c);
     G.join({
       ready: () => readySites(c),
-      outs: (sites) => sites.map((id) => ({ id, args: G.outArgs(siteUrl(c, id), !!SITE[id].tall) })),
+      onAir: () => airSites(c),
+      line: () => lineOf(c),
+      outs: (sites, sizes) => sites.map((id) => outOf(c, id, sizes)),
       tall: (sites) => sites.includes("tiktok"),
       tallKbps: () => destsOf(c).tiktok.kbps,
       texts: () => textsOf(c),
       added: (sites) => { if (sites.includes("youtube")) ytBefore(c); },
-      ended: (started) => noteEnded(c, started),
-      refreshed: () => { live = G.status().running ? live || G.shape() : null; },
-      tick: () => { ytWatch(c); twWatch(c); },
-      live: () => chatStart(c),
+      ended: (started) => { if (restarting) return; noteEnded(c, started); ytFinish(c); },
+      refreshed: (was) => { live = G.status().running ? live || G.shape() : null; if (was && !G.status().running && !restarting) ytFinish(c); },
+      tick: () => { ytWatch(c); twWatch(c); if (Date.now() - twKeptAt > 45 * 60000) twKeep(c); },
+      live: () => { chatStart(c); wordsRun(); },
       studio: (open) => { if (open) chatStart(c); else if (!G.status().running) chatStop(); },
       chatLines: () => chat.msgs.filter((x) => !x.gone && x.kind !== "event").slice(-12).map((m) => [m.name, plainText(m)]),
       alertNow: () => chat.alertNow,
       alertCur: () => chat.alertCur,
       siteName: (id) => siteName(c, id),
+      siteWord: (id) => ((siteState(id) || {}).state === "live" && !siteState(id).slow ? `${Math.round(+siteState(id).kbps || 0)} kbps` : shortWord(id)),
       tallOn: () => destsOf(c).tiktok.on,
       tallIcon: () => LOGO.tiktok,
       air: () => streamAirHtml(c),
@@ -2557,6 +3471,9 @@ Glint.register({
         ? `<button class="btn st-stop" data-pact="stop">${t("Stop streaming")}</button>`
         : `<button class="btn primary st-go" data-pact="go"${readySites(c).length ? "" : " disabled"} title="${esc(goTitle(c))}">${readySites(c).length ? `<span class="st-go-logos">${readySites(c).map((id) => LOGO[id]).join("")}</span>` : ""}${t("Go live")}</button>`),
       studioSide: () => `<aside class="st-chat">${chatHtml(c)}</aside>`,
+      previewTop: () => previewTop(c),
+      previewMenu: () => previewMenu(c),
+      pageAfter: (root) => { menuPlace(root); prepare(c); },
       studioAfter: (root) => { chatAfter(c, root); chatStart(c); },
       docks: () => [{ id: "chat", title: t("Chat"), cls: "st-obs-chat", w: 1.5, body: () => `<aside class="st-chat st-chat-dock">${chatHtml(c)}</aside>`,
         after: (root) => { const box = root.querySelector(".st-chat-dock"); if (box) chatAfter(c, box); chatStart(c); } },
@@ -2566,7 +3483,7 @@ Glint.register({
       tab: (id) => (id === "stream" ? whereRows(c) : id === "inter" ? interactionsHtml(c).replace(/^<div class="section st-inter"><h2>[^<]*<\/h2>/, '<div class="st-inter">') : ""),
       hotkeys: () => [["plugin:stream:toggle", t("Start / stop streaming")], ["record", t("Start / stop recording")]],
       controls: () => (G.status().running
-        ? `<button class="btn st-obs-c on-air" data-pact="stop">${t("Stop Streaming")}</button>`
+        ? `<button class="btn st-obs-c on-air" data-pact="stop">${t("Stop Streaming")}</button>${restartBtn()}`
         : `<button class="btn st-obs-c" data-pact="go" title="${esc(goTitle(c))}">${t("Start Streaming")}</button>`),
       statusBar: () => streamStatusHtml(c),
       act: (name, el) => streamAct(name, el, c),
@@ -2575,6 +3492,8 @@ Glint.register({
     G.refresh().then(() => { if (G.status().running) chatStart(c); });
     twRenew(c);
     ytRenew(c);
+    infoBind(c);
+    lookBack(c).catch(() => {});
   },
   lang: LANG,
 });

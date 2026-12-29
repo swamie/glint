@@ -8,7 +8,6 @@ let idleRun = 0;
 let liveSince = { run: 0, at: 0 };
 let recWas = "";
 let poll = 0;
-let liveKey = "";
 const ON_LINUX = typeof navigator !== "undefined" && /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
 const even = (v) => Math.max(2, Math.floor(v / 2) * 2);
 
@@ -18,13 +17,21 @@ function monitorOf(c) {
   return list.find((m) => m.index === c.s.monitor) || list.find((m) => m.index === g.settings.monitor) || list[0] || { index: 0, name: "", width: 1920, height: 1080 };
 }
 
+/** While a run lasts its picture keeps the size, rate and encoder it began with: platforms cut the stream off, or
+    a recording breaks, when they change. */
+const asBegun = (c) => { const air = c.s.on_air; return run.running && air && air.run === run.started ? Object.create(c, { air: { value: air } }) : c; };
+const shapeNow = (c) => ({ size: sizeOf(c), fps: streamFps(c), enc: encoderOf(c), kbps: streamKbps(c) });
+const streamKbps = (c) => (c.air ? c.air.kbps : Math.min(51000, Math.max(500, +c.s.bitrate || 6000)));
+function keepShape(c, shape) { c.s.on_air = { ...shape, run: run.started }; c.save(); }
 function encoderOf(c) {
+  if (c.air) return c.air.enc;
   const g = c.glint;
   const e = c.s.encoder && c.s.encoder !== "auto" ? c.s.encoder : (g.hardware && g.hardware.encoder) || (g.status && g.status.encoder) || "x264";
   return ["nvenc", "amf", "qsv", "x264"].includes(e) ? e : "x264";
 }
 
 function sizeOf(c) {
+  if (c.air) return c.air.size;
   const mon = monitorOf(c);
   const h = c.s.height > 0 && c.s.height < mon.height ? c.s.height : mon.height;
   const w = even((mon.width * h) / mon.height);
@@ -177,15 +184,16 @@ const webOk = (url) => /^https?:\/\/\S+$/i.test(url || "");
 const webKey = (x) => [x.url, x.pw, x.ph, x.css].join("\n");
 const webOpen = new Map();
 let webBusy = null, webSyncedAt = 0;
+const WEB_AGAIN_MS = 20000;
 async function webSync(c) {
   if (ON_LINUX) return;
   const want = [...new Map([...shown(c), ...shown(c, liveScene(c), true)].filter((x) => x.type === "web").map((x) => [x.id, x])).values()];
   const run1 = async () => {
     for (const x of want) {
       const had = webOpen.get(x.id);
-      if (had && had.key === webKey(x)) continue;
+      if (had && had.key === webKey(x) && (had.hwnd || Date.now() - had.at < WEB_AGAIN_MS)) continue;
       try { webOpen.set(x.id, { key: webKey(x), hwnd: await c.invoke("web_source_open", { id: x.id, url: x.url, width: x.pw, height: x.ph, css: x.css }) }); }
-      catch (e) { webOpen.set(x.id, { key: webKey(x), hwnd: 0 }); c.flash(`${nameOf(x)}: ${e && e.message ? e.message : e}`, true); }
+      catch (e) { webOpen.set(x.id, { key: webKey(x), hwnd: 0, at: Date.now() }); c.flash(`${nameOf(x)}: ${e && e.message ? e.message : e}`, true); }
     }
     const keep = want.map((x) => x.id);
     if ([...webOpen.keys()].some((id) => !keep.includes(id))) {
@@ -204,7 +212,7 @@ function webCloseAll(c) {
 }
 const webNeedsSync = (c) => {
   const want = [...shown(c), ...shown(c, liveScene(c), true)].filter((x) => x.type === "web");
-  return want.some((x) => (webOpen.get(x.id) || {}).key !== webKey(x)) || [...webOpen.keys()].some((id) => !want.some((x) => x.id === id));
+  return want.some((x) => { const had = webOpen.get(x.id); return !had || had.key !== webKey(x) || (!had.hwnd && Date.now() - had.at > WEB_AGAIN_MS); }) || [...webOpen.keys()].some((id) => !want.some((x) => x.id === id));
 };
 const isGif = (x) => /\.gif$/i.test(x.file || "");
 const sigmaOf = (x) => 2 + x.strength * 0.4;
@@ -244,6 +252,11 @@ function tallView(x, A) {
 
 const CHAT_FILE = "chat", ALERT_FILE = "alert";
 
+/**
+ * A decoder holds back as many pictures as it has threads, half a second of a 30 fps video. The scene waits for them,
+ * and the screen loses its pictures meanwhile. Above 1440p one thread may not keep up.
+ */
+const oneThread = (x) => (x.aw * x.ah <= 2560 * 1440 ? ["-threads", "1"] : []);
 function sceneGraph(c, fps, w, h, T = null) {
   const sc = liveScene(c), A = w / h;
   const wide = shown(c, sc), tall = T ? shown(c, sc, true) : [];
@@ -266,7 +279,7 @@ function sceneGraph(c, fps, w, h, T = null) {
       src = `[${cam++}:v]`;
     } else {
       if (x.type === "camera") inputs.push("-f", "dshow", "-rtbufsize", "256M", "-thread_queue_size", "512", "-i", `video=${x.device}`);
-      else if (x.type === "video") inputs.push(...(x.loop ? ["-stream_loop", "-1"] : []), "-re", "-i", x.file);
+      else if (x.type === "video") inputs.push(...(x.loop ? ["-stream_loop", "-1"] : []), ...oneThread(x), "-re", "-i", x.file);
       else if (isGif(x)) inputs.push("-stream_loop", "-1", "-i", x.file);
       else inputs.push("-loop", "1", "-framerate", "2", "-i", x.file);
       src = `[${cam++}:v]`;
@@ -345,7 +358,11 @@ function sceneGraph(c, fps, w, h, T = null) {
 
 const KINDS = ["monitor", "game", "window"];
 const kindOf = (c) => (KINDS.includes(c.s.source) ? c.s.source : "monitor");
-const DISCORD = ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"];
+const exeKey = (exe) => String(exe || "").split(/[\\/]/).pop().trim().toLowerCase().replace(/\.exe$/, "");
+/** Discord's programs as sound parts. Glint tells them all with `record_status`. */
+let discord = ["discord.exe", "discordptb.exe", "discordcanary.exe"];
+const isDiscord = (exe) => discord.includes(`${exeKey(exe)}.exe`);
+function discordFrom(st) { if (st && Array.isArray(st.discord) && st.discord.length) discord = st.discord.map((x) => `${exeKey(x)}.exe`); }
 let wins = null;
 let winsBusy = false;
 let audioDevs = null;
@@ -396,25 +413,61 @@ function fxOf(x) {
 }
 const fxCount = (x) => { const f = fxOf(x); return [f.denoise, f.gate, f.comp, f.limit, f.delay_ms > 0].filter(Boolean).length; };
 let pttDown = false;
+const separate = (c) => recOpts(c).tracks === "separate";
+/** The programs that Glint's Audio settings give a track of their own beside Desktop, as in a clip. */
+function ownParts(c) {
+  const g = c.glint.settings, list = [];
+  // A recording keeps the tracks it began with.
+  if (!mixOf(c).desktop.on || !(separate(c) || recording())) return list;
+  const add = (title, all, db) => {
+    const parts = all.filter((x) => !list.some((y) => y.parts.includes(x)));
+    if (parts.length) list.push({ title, parts, gain: 10 ** (clamp(num(db, 0), -40, 12) / 20) });
+  };
+  if (g.game_audio) add("Game", ["game"], g.game_gain_db);
+  if (g.discord_audio) add("Discord", discord, g.discord_gain_db);
+  for (const a of Array.isArray(g.app_sources) ? g.app_sources : []) if (a.on && a.id && exeKey(a.exe)) add(String(a.name || "").trim() || exeKey(a.exe), [`${exeKey(a.exe)}.exe`], a.gain_db);
+  const apps = list.findIndex((x) => x.parts[0] !== "game");
+  return apps < 0 ? list : [...list.slice(0, apps), ...appTitles(list.slice(apps))];
+}
+const TAKEN = ["Desktop", "Desktop audio", "All PC Audio", "PC Audio", "System", "System Audio", "Computer", "Game + Desktop", "Microphone", "Mic", "Mic audio", "Voice", "Input", "Game", "Game audio", "Mix", "All Audio", "Master", "Full Mix", "Audio", "Clip audio"];
+/** As `app_titles` in tracks.rs: no program is called like one of Glint's own tracks, no two alike. */
+function appTitles(apps) {
+  const key = (x) => x.toLowerCase().replace(/[\s_-]/g, ""), used = new Set(TAKEN.map(key));
+  return apps.map((a) => {
+    const base = [...String(a.title).replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim()].slice(0, 40).join("") || "App";
+    let title = base;
+    for (let k = 2; used.has(key(title)); k++) title = `${base} (${k})`;
+    used.add(key(title));
+    return { ...a, title };
+  });
+}
+const mixApps = (m) => m.apps.filter((a, i) => a.exe && !isDiscord(a.exe) && m.apps.findIndex((x) => exeKey(x.exe) === exeKey(a.exe)) === i);
+/** Each device once: two rows with the same one would be heard twice. */
+function mixInputs(m) {
+  const same = (a, b) => a.device === b.device && a.out === b.out, on = m.inputs.filter((x) => x.device && x.on);
+  return m.inputs.filter((x, i) => x.device && (on.some((y) => same(x, y)) ? on.find((y) => same(x, y)) === x : m.inputs.findIndex((y) => same(x, y)) === i));
+}
 function audioSpec(c) {
   const m = mixOf(c), one = (x, on = x.on) => ({ on, gain: x.vol / 100, fx: { ...fxOf(x) } });
-  const split = !m.desktop.on, apps = [];
-  if (split && m.discord.on) for (const exe of DISCORD) apps.push({ exe, ...one(m.discord) });
-  for (const a of m.apps) if (split && a.exe && !DISCORD.includes(a.exe) && !apps.some((x) => x.exe.toLowerCase() === a.exe.toLowerCase())) apps.push({ exe: a.exe, ...one(a) });
-  const inputs = m.inputs.filter((x) => x.device).map((x) => ({ device: x.device, out: x.out, ...one(x) }));
+  const split = !m.desktop.on, own = ownParts(c), apps = [];
+  if (split && m.discord.on) for (const exe of discord) apps.push({ exe, ...one(m.discord) });
+  if (split) for (const a of mixApps(m)) apps.push({ exe: a.exe, ...one(a) });
+  for (const x of own) for (const exe of x.parts) if (exe !== "game") apps.push({ exe, on: true, gain: x.gain, own: true });
+  const ownGame = own.find((x) => x.parts[0] === "game");
+  const inputs = mixInputs(m).map((x) => ({ device: x.device, out: x.out, ...one(x) }));
   const media = shown(c).filter((x) => x.type === "video" && x.file).map((x) => ({ id: x.id, file: x.file, on: x.sound, gain: x.vol / 100, loop: x.loop }));
   for (const x of alertSounds) media.push({ id: x.id, file: x.file, on: true, gain: x.gain, loop: false });
   const mon = [];
   if (m.desktop.mon && m.desktop.on) mon.push("desktop");
   if (m.mic.mon) mon.push("mic");
   if (split && m.game.mon) mon.push("game");
-  if (split && m.discord.mon) mon.push(...DISCORD.map((x) => x.toLowerCase()));
+  if (split && m.discord.mon) mon.push(...discord);
   if (split) for (const a of m.apps) if (a.mon && a.exe) mon.push(a.exe.toLowerCase());
   for (const x of m.inputs) if (x.mon && x.device) mon.push(`in:${x.device}`);
   for (const x of shown(c)) if (x.type === "video" && x.mon) mon.push(`media:${x.id}`);
   for (const x of alertSounds) mon.push(`media:${x.id}`);
   const monitor = { device: m.monitor.device, gain: m.monitor.vol / 100, parts: mon };
-  return { desktop: { ...one(m.desktop), device: m.desktop.device }, mic: { ...one(m.mic, m.mic.on && (!m.mic.ptt || pttDown)), device: m.mic.device }, game: one(m.game, split && m.game.on), apps, inputs, media, monitor };
+  return { desktop: { ...one(m.desktop), device: m.desktop.device }, mic: { ...one(m.mic, m.mic.on && (!m.mic.ptt || pttDown)), device: m.mic.device }, game: ownGame ? { on: true, gain: ownGame.gain, own: true } : one(m.game, split && m.game.on), web: { on: split && shown(c).some((x) => x.type === "web"), gain: 1 }, apps, inputs, media, monitor };
 }
 function syncWindow(c) {
   const w = (wins || []).find((x) => x.hwnd === c.s.window_hwnd);
@@ -435,7 +488,6 @@ const sendIn = (map = `1:i:${PIC.wide}`, channels = "2") => ["-hide_banner", "-l
   "-f", "s16le", "-ar", "{audio_rate}", "-ac", channels, "-thread_queue_size", "1024", "-itsoffset", "{offset}", "-i", "pipe:0",
   "-fflags", "+discardcorrupt", "-probesize", "500000", "-analyzeduration", "500000", "-thread_queue_size", "1024", "-f", "mpegts", "-i", "{video}",
   "-map", map, ...(channels === "2" ? ["-map", "0:a"] : []), "-c:v", "copy"];
-const idleSend = () => [...sendIn("1:v:0"), "-c:a", "copy", "-f", "null", "-"];
 const recFolder = (c) => String(c.glint.settings.record_folder || "").trim() || "Recordings";
 
 const REC_DEF = { video: "own", encoder: "auto", codec: "h264", rc: "cqp", cq: 20, kbps: 40000, height: 0, fps: 0, format: "mp4", audio_kbps: 192, tracks: "separate", auto: false };
@@ -462,7 +514,7 @@ function recOpts(c) {
 const ownPic = (c) => recOpts(c).video !== "stream";
 const clipsMode = (c) => recOpts(c).video === "clips";
 const recEncoder = (c) => { const r = recOpts(c); return r.encoder === "auto" ? encoderOf(c) : r.encoder; };
-const streamFps = (c) => ([30, 60].includes(+c.s.fps) ? +c.s.fps : 60);
+const streamFps = (c) => (c.air ? c.air.fps : [30, 60].includes(+c.s.fps) ? +c.s.fps : 60);
 const recFps = (c) => recOpts(c).fps || streamFps(c);
 function recSize(c) {
   const { w, h } = sizeOf(c), r = recOpts(c);
@@ -483,16 +535,25 @@ function recEncArgs(c, i) {
   return [`-c${s}`, lib, `-preset${s}`, "veryfast", `-bf${s}`, "0", `-pix_fmt${s}`, "yuv420p", ...(cbr ? rate(r.kbps) : [`-crf${s}`, String(r.cq)])];
 }
 function recTracks(c) {
-  if (recOpts(c).tracks !== "separate") return [];
-  const m = mixOf(c), split = !m.desktop.on, list = [{ title: "Mix", parts: ["*"] }];
+  if (!separate(c)) return [];
+  const m = mixOf(c), split = !m.desktop.on, list = [];
   if (m.desktop.on) list.push({ title: "Desktop", parts: ["desktop"] });
   if (m.mic.on) list.push({ title: "Microphone", parts: ["mic"] });
   if (split && m.game.on) list.push({ title: "Game", parts: ["game"] });
-  if (split && m.discord.on) list.push({ title: "Discord", parts: DISCORD.map((x) => x.toLowerCase()) });
-  if (split) for (const a of m.apps) if (a.on && a.exe && !DISCORD.includes(a.exe)) list.push({ title: a.exe.replace(/\.exe$/i, ""), parts: [a.exe.toLowerCase()] });
-  for (const x of m.inputs) if (x.on && x.device) list.push({ title: x.device, parts: [`in:${x.device}`] });
+  if (split) {
+    const apps = m.discord.on ? [{ title: "Discord", parts: discord }] : [];
+    for (const a of mixApps(m)) if (a.on) apps.push({ title: a.exe.replace(/\.exe$/i, ""), parts: [a.exe.toLowerCase()] });
+    list.push(...appTitles(apps));
+  }
+  const own = ownParts(c).map(({ title, parts }) => ({ title, parts }));
+  const at = list.length;
+  for (const x of mixInputs(m)) if (x.on) list.push({ title: x.device, parts: [`in:${x.device}`] });
   for (const x of shown(c)) if (x.type === "video" && x.file && x.sound) list.push({ title: x.name || String(x.file).split(/[\\/]/).pop(), parts: [`media:${x.id}`] });
-  return list.slice(0, 16);
+  // A mix of one source would be that source's track a second time.
+  const mixed = list.length + (split && shown(c).some((x) => x.type === "web") ? 1 : 0);
+  list.splice(at, 0, ...own);
+  if (mixed > 1 || (mixed && !list.length)) list.unshift({ title: "Mix", parts: ["*"] });
+  return list.slice(0, 16).map((x) => ({ ...x, title: tagSafe(x.title) }));
 }
 const tagSafe = (v) => String(v).replace(/[\r\n]/g, " ").slice(0, 60);
 function recordArgs(c) {
@@ -511,7 +572,7 @@ function recordArgs(c) {
   else a.push("-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-n", "{file}");
   return a;
 }
-const recordSpec = (c) => ({ record: recordArgs(c), record_folder: recFolder(c), record_ext: recOpts(c).format, record_tracks: recTracks(c) });
+const recordSpec = (c) => ({ record: recordArgs(asBegun(c)), record_folder: recFolder(c), record_ext: recOpts(c).format, record_tracks: recTracks(c) });
 const outArgs = (url, tall) => [...sendIn(`1:i:${tall ? PIC.tall : PIC.wide}`), "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-output_ts_offset", "-{offset}", "-f", "flv", url];
 function streamEncArgs(enc, sfx, rates) {
   const o = (k) => `-${k}${sfx}`;
@@ -524,11 +585,42 @@ function firstPictureOnTime(fps) {
   const waited = "eq(N,0)*gt(NEXT_PTS,PTS)", shift = `max(0,NEXT_PTS-PTS-1/(${fps}*TB))`;
   return ["-bsf:v", `setts=pts='if(${waited},PTS+${shift},PTS)':dts='if(${waited},min(DTS+${shift},NEXT_DTS-1),DTS)'`];
 }
-function specOf(c, sites = [], withRec = recPic) {
-  const s = c.s;
+/** A plain dark picture made by the processor alone, for as long as the real one fails while live. */
+function standInOf(c, wide, T, R, fps, rfps, only) {
+  const card = (w, h, f, out) => `color=c=0x16181d:s=${w}x${h}:r=${f},realtime,format=yuv420p,settb=1/90000,${STAMP}[${out}]`;
+  const list = [!only && [PIC.wide, wide.w, wide.h, fps, wide.kbps], T && [PIC.tall, T.w, T.h, fps, T.kbps], R && [PIC.rec, R.w, R.h, rfps, 8000]].filter(Boolean);
+  const a = ["-hide_banner", "-loglevel", "error", "-nostats", "-nostdin", "-filter_complex", list.map(([, w, h, f], i) => card(w, h, f, `c${i}`)).join(";")];
+  list.forEach((_, i) => a.push("-map", `[c${i}]`));
+  // A recording keeps its codec: its file has room for one only.
+  list.forEach(([id, , , , k], i) => a.push(...(id === PIC.rec && recOpts(c).codec === "hevc"
+    ? [`-c:v:${i}`, "libx265", `-preset:v:${i}`, "ultrafast", `-bf:v:${i}`, "0", `-pix_fmt:v:${i}`, "yuv420p", ...rateArgs(`:v:${i}`, k)]
+    : streamEncArgs("x264", `:v:${i}`, rateArgs(`:v:${i}`, k)))));
+  list.forEach(([id], i) => a.push("-streamid", `${i}:${id}`));
+  return [...a, ...keyframes(fps), ...tsOut(fps)];
+}
+/**
+ * When a picture was taken, on Windows' clock. A page or a video in the scene can hold pictures up: they then leave
+ * together, and those with the same time would be dropped. So they keep the capture's own steps, and the clock is read
+ * from the one that waited least in the last 0.2 to 0.4 s. A stamp is never ahead of the clock, so none goes back.
+ * The first two only set it: the encoder opens between them. When the first was taken goes to the log, for the sound of
+ * the scene's videos (`first_taken` in media.rs): its own stamp moves in `firstPictureOnTime`.
+ */
+const STAMP = `setpts='${[
+  "st(1,(RTCTIME-{t0})/(TB*1000000)-PTS)", "if(eq(N,0),print((PTS+ld(1))*TB,16))", "st(5,floor((ld(1)+PTS)*TB*5))",
+  "if(lte(N,1),st(0,ld(1));st(2,ld(5));st(3,ld(1));st(4,ld(1)))",
+  "if(ld(5)-ld(2),st(2,ld(5));st(4,ld(3));st(3,ld(1)))",
+  "st(3,min(ld(3),ld(1)))", "st(1,min(ld(3),ld(4)))",
+  "st(0,if(lt(ld(1),ld(0)),ld(1),ld(0)+(ld(1)-ld(0))*0.2))", "PTS+ld(0)",
+].join(";")}'`;
+const rateArgs = (sfx, k) => [`-b${sfx}`, `{kbps:${k}}k`, `-maxrate${sfx}`, `{kbps:${k}}k`, `-bufsize${sfx}`, `{kbps:${k * 2}}k`];
+const keyframes = (fps) => ["-g", String(fps * KEYFRAME_SECS), "-force_key_frames", `expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+${KEYFRAME_SECS}))`, "-fps_mode", "vfr"];
+const tsOut = (fps) => [...firstPictureOnTime(fps), "-f", "mpegts", "-flush_packets", "1", "-muxdelay", "0", "-muxpreload", "0", "pipe:1"];
+/** `next`: for a run of its own, not a change of the one that lasts now. */
+function specOf(from, sites = [], withRec = recPic, next = false) {
+  const c = next ? from : asBegun(from);
   const enc = encoderOf(c);
   const fps = streamFps(c);
-  const kbps = Math.min(51000, Math.max(500, +s.bitrate || 6000));
+  const kbps = streamKbps(c);
   const { w, h } = sizeOf(c);
   const T = sites.length && X("tall", sites) ? tallSize(c) : null;
   const R = withRec && ownPic(c) ? recSize(c) : null;
@@ -536,7 +628,7 @@ function specOf(c, sites = [], withRec = recPic) {
   const rfps = R ? recFps(c) : fps, cap = only ? rfps : Math.max(fps, rfps);
   const slow = (want) => (want < cap ? `fps=${want},` : "");
   const scene = plain(c) && !T && !R ? null : sceneGraph(c, cap, w, h, T);
-  const stamp = "settb=1/90000,setpts=(RTCTIME-{t0})/(TB*1000000)";
+  const stamp = `settb=1/90000,${STAMP}`;
   const fade = c.s.transition === "fade" ? `fade=t=in:s=0:n=${Math.round(fps / 2)},` : "";
   const fmt = (e) => `format=${e === "x264" ? "yuv420p" : "nv12"}`;
   const pixfmt = fmt(enc);
@@ -549,7 +641,6 @@ function specOf(c, sites = [], withRec = recPic) {
     graph = [scene.parts.join(";"), head + [wide, T ? `[${scene.tlast}]${slow(fps)}${fade}${pixfmt},${stamp}[vv]` : "", recPart].filter(Boolean).join(";")].join(";");
   }
   const tk = +X("tallKbps") || kbps;
-  const rate = (sfx, k) => [`-b${sfx}`, `${k}k`, `-maxrate${sfx}`, `${k}k`, `-bufsize${sfx}`, `${k * 2}k`];
   const feed = ["-hide_banner", "-loglevel", "error", "-nostats", "-nostdin"];
   if (scene) feed.push(...scene.inputs);
   feed.push("-filter_complex", graph);
@@ -558,24 +649,24 @@ function specOf(c, sites = [], withRec = recPic) {
   if (T) { feed.push("-map", "[vv]"); ids.push(PIC.tall); }
   if (R) { feed.push("-map", "[vr]"); ids.push(PIC.rec); }
   if (!R) {
-    const rates = T ? [...rate(":v:0", kbps), ...rate(":v:1", tk)] : rate(":v", kbps);
+    const rates = T ? [...rateArgs(":v:0", kbps), ...rateArgs(":v:1", tk)] : rateArgs(":v", kbps);
     feed.push(...streamEncArgs(enc, "", rates));
   } else {
-    if (!only) feed.push(...streamEncArgs(enc, ":v:0", rate(":v:0", kbps)));
-    if (T) feed.push(...streamEncArgs(enc, ":v:1", rate(":v:1", tk)));
+    if (!only) feed.push(...streamEncArgs(enc, ":v:0", rateArgs(":v:0", kbps)));
+    if (T) feed.push(...streamEncArgs(enc, ":v:1", rateArgs(":v:1", tk)));
     feed.push(...recEncArgs(c, ids.length - 1));
   }
   ids.forEach((id, i) => feed.push("-streamid", `${i}:${id}`));
-  feed.push("-g", String(fps * KEYFRAME_SECS), "-force_key_frames", `expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+${KEYFRAME_SECS}))`, "-fps_mode", "vfr");
+  feed.push(...keyframes(fps));
   if (R && rfps !== fps) feed.push(`-g:v:${ids.length - 1}`, String(rfps * 2));
-  feed.push(...firstPictureOnTime(cap), "-f", "mpegts", "-flush_packets", "1", "-muxdelay", "0", "-muxpreload", "0", "pipe:1");
+  feed.push(...tsOut(cap));
+  const stand_in = sites.length ? standInOf(c, { w, h, kbps }, T && { ...T, kbps: tk }, R, fps, rfps, only) : [];
   const texts = X("texts") || {};
   textSent = JSON.stringify(texts);
   const box = alertBox(c), images = box ? { [ALERT_FILE]: alertNow ? alertPng(c, box) : ALERT_IDLE } : {};
   alertClear = !alertNow;
-  return { send: idleSend(), feed, source: sourceSpec(c, !!scene, cap), audio: audioSpec(c), idle: !sites.length, idle_send: idleSend(), outs: sites.length ? X("outs", sites) || [] : [], texts, images, record: [], record_folder: recFolder(c) };
+  return { feed, stand_in, ...(X("line") || {}), source: sourceSpec(c, !!scene, cap), audio: audioSpec(c), idle: !sites.length, outs: sites.length ? X("outs", sites, { wide: { w, h, kbps }, tall: T && { ...T, kbps: tk }, next }) || [] : [], texts, images, record: [], record_folder: recFolder(c) };
 }
-const shapeKey = (c) => { const { w, h } = sizeOf(c); return [w, h, [30, 60].includes(+c.s.fps) ? +c.s.fps : 60, encoderOf(c), +c.s.bitrate].join(" "); };
 let textSent = "";
 function pushTexts(c, texts) {
   if (!run.running || typeof c.proc.update !== "function") return;
@@ -704,16 +795,18 @@ function alertSound(c, obj) {
   el.addEventListener("loadedmetadata", () => end(el.duration), { once: true });
   el.addEventListener("error", () => end(15), { once: true });
 }
+const airSites = () => (status.running ? X("onAir") : []);
 function pushLive(c) {
   if (!run.running || typeof c.proc.update !== "function") return;
   if (webNeedsSync(c)) { webSync(c).then(() => pushLive(c)); return; }
-  const sites = status.running ? X("ready") || [] : [];
+  const sites = airSites();
+  // Without an answer nothing is known: only the player's own switches end a stream.
+  if (!sites) return;
   if (status.running && !sites.length) { stopStream(c); return; }
   const spec = specOf(c, sites);
-  const change = { audio: spec.audio };
-  if (liveKey && liveKey === shapeKey(c)) { change.source = spec.source; change.feed = spec.feed; }
+  const change = { audio: spec.audio, source: spec.source, feed: spec.feed };
   if (status.running) {
-    change.outs = spec.outs; change.idle = false;
+    Object.assign(change, { stand_in: spec.stand_in, ...(X("line") || {}), outs: spec.outs, idle: false });
     X("added", sites);
   }
   c.proc.update(PROC, change).catch(() => {});
@@ -758,9 +851,20 @@ function take(st) {
   const forNobody = recPic && status.running && rec.state === "failed";
   if (!run.running || ["done", "failed"].includes(rec.state)) recPic = false;
   if (forNobody) pushLive(ctx);
+  tellUnsplit(rec);
   holdWindow(ctx);
   barTell();
   return status;
+}
+const toldUnsplit = new Set();
+function tellUnsplit(rec) {
+  if (!["starting", "on"].includes(rec.state) || !rec.file) return;
+  for (const name of run.live.unsplit || []) {
+    const key = `${rec.file}|${name}`;
+    if (toldUnsplit.has(key)) continue;
+    toldUnsplit.add(key);
+    ctx.flash(name === "Game" ? t("Game audio couldn't be separated") : t("{name} audio couldn't be separated", { name }), true);
+  }
 }
 let lrec = { state: "" };
 const lrecOn = () => ["starting", "on", "stopping"].includes(lrec.state);
@@ -783,16 +887,17 @@ async function recStart(c) {
   try {
     if (run.running) {
       await webSync(c);
-      const change = recordSpec(c);
-      if (ownPic(c)) { recPic = true; const spec = specOf(c, status.running ? X("ready") || [] : [], true); change.feed = spec.feed; change.source = spec.source; }
+      const change = { ...recordSpec(c), audio: audioSpec(c) };
+      if (ownPic(c)) { recPic = true; const spec = specOf(c, airSites() || [], true); change.feed = spec.feed; change.stand_in = spec.stand_in; change.source = spec.source; }
       take(await c.proc.update(PROC, change));
     } else {
       if (liveKind(c) === "window" && !+c.s.window_hwnd && !c.s.window_exe) return c.flash(t("Pick the window to show first, under Video"), true);
       await freeCams();
       await webSync(c);
       recPic = ownPic(c);
+      const shape = shapeNow(c);
       take(await c.proc.live(PROC, { ...specOf(c, [], recPic), ...recordSpec(c), pause_clips }));
-      liveKey = shapeKey(c);
+      keepShape(c, shape);
     }
     recWas = recOf().state || "starting";
     watch(c);
@@ -820,7 +925,8 @@ function recStop(c) {
   // The recording's own picture goes with it: else it is encoded for nobody until the stream ends.
   if (status.running && ownPic(c)) {
     recPic = false;
-    if (liveKey === shapeKey(c)) { const spec = specOf(c, X("ready") || []); change.feed = spec.feed; change.source = spec.source; }
+    const sites = airSites();
+    if (sites && sites.length) { const spec = specOf(c, sites); change.feed = spec.feed; change.stand_in = spec.stand_in; change.source = spec.source; }
   }
   (status.running ? c.proc.update(PROC, change) : c.proc.stop(PROC)).then((st) => { take(st); c.render(); }).catch(c.fail);
 }
@@ -834,7 +940,6 @@ const uptime = () => {
 async function refresh(c) {
   const was = status.running, wasRec = recording();
   try { take(await c.proc.status(PROC)); } catch (e) { return; }
-  if (run.running) liveKey = liveKey || shapeKey(c); else liveKey = "";
   X("refreshed", was);
   if (was !== status.running || wasRec !== recording()) c.render(); else c.chrome();
 }
@@ -923,11 +1028,11 @@ function recQualityRows(c) {
 }
 function recSoundRows(c) {
   const r = recOpts(c);
-  return c.row(t("Audio tracks"), r.tracks === "separate" ? t("The mix first, then each sound source on its own track, as in Glint's clips") : t("Everything mixed into one track"),
+  return c.row(t("Audio tracks"), r.tracks === "separate" ? t("Mix first, then each source on its own track") : t("Everything mixed into one track"),
     c.select("rec.tracks", [["separate", t("Separate tracks")], ["mixed", t("One mixed track")]]))
     + (r.video === "clips" ? "" : c.row(t("Audio bitrate"), "", c.select("rec.audio_kbps", [128, 160, 192, 256, 320].map((k) => [k, `${k} kbps`]), true)));
 }
-const recFormatRow = (c) => c.row(t("Format"), t("Stays playable if the PC stops in the middle"), c.select("rec.format", [["mp4", "MP4"], ["mkv", "MKV"]]));
+const recFormatRow = (c) => c.row(t("Recording format"), t("Stays playable if the PC stops in the middle"), c.select("rec.format", [["mp4", "MP4"], ["mkv", "MKV"]]));
 const recRows = (c) => recSameRow(c) + recFromRow(c) + recQualityRows(c) + recSoundRows(c) + recFormatRow(c)
   + (clipsMode(c) ? "" : (ext ? c.row(t("Start recording when going live"), "", c.toggle("rec.auto")) : "") + pauseClipsRow(c));
 const clipsRow = (c) => c.row(t("From the clip settings"), esc(capSummary()), `<button class="btn sm" data-act="cap-side" data-side="recording">${t("Open Clips")}</button>`);
@@ -939,6 +1044,11 @@ function cameraRows(c) {
   if (!["ask", "allow", "deny"].includes(c.s.camera_access)) c.s.camera_access = "ask";
   return c.row(t("Camera in the preview"), t("A camera in your scene is recorded either way"),
     c.select("camera_access", [["ask", t("Ask me")], ["allow", t("Allowed")], ["deny", t("Not allowed")]]));
+}
+/** What the page says of a program while Desktop is on. */
+function deskNote(c) {
+  const own = ownParts(c).flatMap((x) => x.parts);
+  return (exe) => (own.includes(exe === "game" ? exe : `${exeKey(exe)}.exe`) ? t("Part of desktop audio, and on its own track") : t("Part of desktop audio"));
 }
 function audioRows(c) {
   askAudioDevs(c);
@@ -952,9 +1062,10 @@ function audioRows(c) {
   const dev = (key, list) => { const cur = m[key].device, names = list.map((d) => d.name); return c.select(`mix.${key}.device`, [["", t("Windows default")], ...(cur && !names.includes(cur) ? [[cur, `${cur} (${t("not connected")})`]] : []), ...names.map((n) => [n, n])]); };
   const part = (title, hint, key, extra = "") => `<div class="st-part${split ? "" : " off"}">${c.row(title, hint, `${extra}${vol(key, !split || !m[key].on)}${sw(key, !split)}`)}</div>${pane(key)}`;
   const game = (g.status && g.status.game) || "";
-  const exes = [...new Set([...(wins || []).map((x) => x.exe), ...m.apps.map((x) => x.exe).filter(Boolean)])].filter((x) => !DISCORD.includes(x)).sort((a, b) => a.localeCompare(b));
+  const exes = [...new Set([...(wins || []).map((x) => x.exe), ...m.apps.map((x) => x.exe).filter(Boolean)])].filter((x) => !isDiscord(x)).sort((a, b) => a.localeCompare(b));
   const del = (pact, i) => `<button class="st-ib" data-pact="${pact}" data-i="${i}" title="${esc(t("Remove"))}">${ICON.bin}</button>`;
-  const appRow = (a, i) => `<div class="st-part${split ? "" : " off"}">${c.row(t("Program"), !split ? t("Part of desktop audio") : "",
+  const inDesk = deskNote(c);
+  const appRow = (a, i) => `<div class="st-part${split ? "" : " off"}">${c.row(t("Program"), !split ? inDesk(a.exe) : "",
     `<select class="field st-app" data-set="${c.key(`mix.apps.${i}.exe`)}"${split ? "" : " disabled"}><option value="">${esc(t("Pick a program"))}</option>${exes.map((x) => `<option${x === a.exe ? " selected" : ""}>${esc(x)}</option>`).join("")}</select>${vol(`apps.${i}`, !split || !a.on)}${sw(`apps.${i}`, !split)}${del("mix-app-del", i)}`)}</div>${pane(`apps.${i}`)}`;
   const inRow = (x, i) => { const names = (x.out ? audioDevs.outputs : audioDevs.inputs).map((d) => d.name);
     return c.row(x.out ? t("Audio output capture") : t("Audio input capture"), x.out ? t("What plays on this output") : "", `<select class="field st-app" data-set="${c.key(`mix.inputs.${i}.device`)}"><option value="">${esc(t("Pick a device"))}</option>${[...new Set([...names, ...(x.device ? [x.device] : [])])].map((n) => `<option value="${esc(n)}"${n === x.device ? " selected" : ""}>${esc(names.includes(n) ? n : `${n} (${t("not connected")})`)}</option>`).join("")}</select>${vol(`inputs.${i}`, !x.on)}${sw(`inputs.${i}`)}${del("mix-in-del", i)}`) + pane(`inputs.${i}`); };
@@ -962,17 +1073,17 @@ function audioRows(c) {
   return c.row(t("Desktop audio"), "", `${dev("desktop", audioDevs.outputs)}${vol("desktop", !m.desktop.on)}${sw("desktop")}`) + pane("desktop")
     + c.row(t("Microphone"), "", `${dev("mic", audioDevs.inputs)}${vol("mic", !m.mic.on)}${sw("mic")}`) + pane("mic")
     + c.row(t("Push to talk"), m.mic.ptt ? t("Set the key on the Keybinds page") : "", c.toggle("mix.mic.ptt"))
-    + part(t("Game audio"), !split ? t("Part of desktop audio") : game ? t("Only the sound of {game}", { game }) : t("Only the sound of the game Glint sees"), "game")
-    + part(t("Discord"), !split ? t("Part of desktop audio") : t("Voice chat and Discord's own sounds"), "discord")
+    + part(t("Game audio"), !split ? inDesk("game") : game ? t("Only the sound of {game}", { game }) : t("Only the sound of the game Glint sees"), "game")
+    + part(t("Discord"), !split ? inDesk("discord") : t("Voice chat and Discord's own sounds"), "discord")
     + m.apps.map(appRow).join("")
-    + c.row(t("Other programs"), !split ? t("Switch desktop audio off to add programs one by one") : "", `<button class="btn sm" data-pact="mix-app-add"${split && m.apps.length < 8 ? "" : " disabled"}>${t("Add a program")}</button>`)
+    + c.row(t("Other programs"), split ? "" : separate(c) ? t("Programs from Glint's Audio settings get a track of their own") : t("Switch desktop audio off to add programs one by one"), `<button class="btn sm" data-pact="mix-app-add"${split && m.apps.length < 8 ? "" : " disabled"}>${t("Add a program")}</button>`)
     + m.inputs.map(inRow).join("")
     + c.row(t("More inputs"), "", `<button class="btn sm" data-pact="mix-in-add"${m.inputs.length < MAX_INPUTS ? "" : " disabled"}>${t("Add an input")}</button><button class="btn sm" data-pact="mix-out-add"${m.inputs.length < MAX_INPUTS ? "" : " disabled"}>${t("Add an output")}</button>`)
     + c.row(t("Monitoring"), t("Sources with the headphones button on in the Studio's mixer are heard here while live or recording"),
       `${c.select("mix.monitor.device", [["", t("Windows default")], ...(mo && !outNames.includes(mo) ? [[mo, `${mo} (${t("not connected")})`]] : []), ...outNames.map((n) => [n, n])])}<input class="range st-vol" type="range" min="0" max="150" step="5" data-set="${c.key("mix.monitor.vol")}" data-num value="${m.monitor.vol}"><span class="range-val">${m.monitor.vol}%</span>`);
 }
 
-let sel = "";
+let sel = "", urlShown = ""; // urlShown: the source whose link the player asked to see
 let layout = "wide";
 const tallEdit = () => layout === "tall";
 const editList = (c, sc, edit = true) => (edit && tallEdit() ? sources(c, sc).map((x) => tallView(x, aspectOf(c))) : sources(c, sc));
@@ -983,7 +1094,8 @@ function layoutHtml(c) {
 }
 let devices = null;
 let asking = false;
-let shot = "";
+/** The screen as the preview last showed it. */
+let shot = null;
 let shotBusy = false;
 let feedTimer = 0;
 let visBound = false, feedCtx = null;
@@ -1142,7 +1254,8 @@ function paintCams(c) {
     if (msg && x) msg.textContent = camMsg(x, c);
   }
 }
-let mov = null;
+let mov = null, movTag = 0, movBound = false;
+const MOV_HEAD = 16;
 function previewFps(c) {
   if (obsMode === "stream") return streamFps(c);
   if (clipsMode(c)) return clamp(Math.round(+((c.glint.status || {}).fps) || +c.glint.settings.fps || 60), 1, 240);
@@ -1153,52 +1266,103 @@ function previewWidth(c) {
   const outW = obsMode === "stream" || recOpts(c).video === "stream" ? sizeOf(c).w : recSize(c).w;
   return clamp(Math.ceil(shown / 320) * 320, 640, Math.max(640, Math.min(outW, 1920)));
 }
+/** WebView2 hands the page the memory into which Glint writes the newest picture (livepreview.rs, Slot): nothing is sent for a picture. */
+function movBind() {
+  const wv = window.chrome && window.chrome.webview;
+  if (!wv || typeof wv.addEventListener !== "function" || typeof wv.releaseBuffer !== "function" || typeof ImageDecoder !== "function") return null;
+  if (movBound) return wv;
+  movBound = true;
+  wv.addEventListener("sharedbufferreceived", (e) => {
+    const tag = e.additionalData && e.additionalData.glintPreview;
+    if (!tag) return;
+    const buf = e.getBuffer(), me = mov;
+    if (!me || me.tag !== tag || me.failed || me.buf) return wv.releaseBuffer(buf);
+    me.buf = buf; me.head = new Int32Array(buf, 0, 2);
+    me.raf = requestAnimationFrame(() => movStep(me));
+  });
+  return wv;
+}
 function movStart(c) {
   const index = monitorOf(c).index, fps = previewFps(c), width = previewWidth(c), key = `${index}/${fps}/${width}`;
   if (mov && mov.key === key) return;
   movStop(c);
-  if (typeof T !== "object" || !T || !T.core || typeof T.core.Channel !== "function") return;
-  const me = (mov = { id: 0, key, t0: Date.now(), got: 0, failed: false, busy: false, next: null, url: "", keep: 0 });
-  const ch = new T.core.Channel();
-  ch.onmessage = (data) => {
-    if (mov !== me) return;
-    me.next = data instanceof ArrayBuffer ? data : ArrayBuffer.isView(data) ? data : new Uint8Array(data || []);
-    if (!me.busy) movShow(me);
-  };
-  c.invoke("live_preview_start", { index, fps, width, onFrame: ch })
-    .then((id) => { if (mov === me) me.id = id; else c.invoke("live_preview_stop", { id }).catch(() => {}); })
+  const wv = movBind();
+  if (!wv) return;
+  const me = (mov = { wv, id: 0, tag: (movTag = Math.max(movTag + 1, Date.now())), key, t0: Date.now(), got: 0, bad: 0, failed: false, busy: false, buf: null, head: null, seq: 0, raf: 0, keep: 0 });
+  c.invoke("live_preview_start", { index, fps, width, tag: me.tag })
+    .then((id) => { if (mov === me && !me.failed) me.id = id; else c.invoke("live_preview_stop", { id }).catch(() => {}); })
     .catch(() => { me.failed = true; });
 }
-async function movShow(me) {
+function movStep(me) {
+  if (mov !== me || !me.buf) return;
+  me.raf = requestAnimationFrame(() => movStep(me));
+  if (me.busy) return;
+  const seq = Atomics.load(me.head, 0), len = me.head[1];
+  if (seq === me.seq || seq & 1 || len <= 0 || len > me.buf.byteLength - MOV_HEAD) return;
+  let pic;
+  try { pic = unpack(new Uint8Array(me.buf, MOV_HEAD, len)); } catch (e) { pic = Promise.reject(e); }
+  // Glint may have written the next picture under the copy `unpack` took.
+  const whole = Atomics.load(me.head, 0) === seq;
+  if (whole) me.seq = seq;
   me.busy = true;
-  while (me.next && mov === me) {
-    const buf = me.next; me.next = null;
-    const url = URL.createObjectURL(new Blob([buf], { type: "image/jpeg" })), imgs = [...document.querySelectorAll(".st-stage img[data-shot]")];
-    for (const img of imgs) img.src = url;
-    if (imgs[0] && typeof imgs[0].decode === "function") await imgs[0].decode().catch(() => {});
-    if (me.url) URL.revokeObjectURL(me.url);
-    me.url = shot = url; me.got++;
+  pic.then((p) => {
+    if (whole && mov === me) { showShot(p); me.got++; } else p.close();
+  }, () => {
+    if (whole && !me.got && ++me.bad >= 30 && mov === me && feedCtx) { me.failed = true; movEnd(me, feedCtx); }
+  }).finally(() => { me.busy = false; });
+}
+/** Takes its copy of the JPEG before it returns; the picture comes later. */
+function unpack(bytes) {
+  const dec = new ImageDecoder({ data: bytes, type: "image/jpeg" });
+  return dec.decode().then((r) => r.image).finally(() => dec.close());
+}
+function showShot(pic) {
+  if (shot) shot.close();
+  shot = pic;
+  paintShot();
+}
+function paintShot() {
+  if (!shot) return;
+  const w = shot.displayWidth || shot.width, h = shot.displayHeight || shot.height;
+  for (const cv of document.querySelectorAll(".st-stage canvas[data-shot]")) {
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    cv.getContext("2d").drawImage(shot, 0, 0);
   }
-  me.busy = false;
+}
+function movEnd(me, c) {
+  cancelAnimationFrame(me.raf);
+  if (me.buf) me.wv.releaseBuffer(me.buf);
+  me.buf = me.head = null;
+  if (me.id) c.invoke("live_preview_stop", { id: me.id }).catch(() => {});
+  me.id = 0;
 }
 function movStop(c) {
   if (!mov) return;
   const me = mov; mov = null;
-  if (me.id) c.invoke("live_preview_stop", { id: me.id }).catch(() => {});
+  movEnd(me, c);
+}
+/** Glint ended the pictures (its ffmpeg stopped, or the page was not heard from): start again if they ever came. */
+function movKeep(c, me) {
+  c.invoke("live_preview_keep", { id: me.id }).then((on) => {
+    if (on !== false || mov !== me) return;
+    if (me.got) movStop(c); else { me.failed = true; movEnd(me, c); }
+  }).catch(() => {});
 }
 function feed(c) {
   const tick = () => {
     if (!document.querySelector(".st-stage") || c.s.preview === false) return stopFeed(c);
-    if (document.hidden || !document.querySelector(".st-stage img[data-shot]")) return movStop(c);
+    if (document.hidden || !document.querySelector(".st-stage canvas[data-shot]")) return movStop(c);
     movStart(c);
-    if (mov && mov.id && ++mov.keep % 4 === 0) c.invoke("live_preview_keep", { id: mov.id }).catch(() => {});
+    if (mov && mov.id && ++mov.keep % 4 === 0) movKeep(c, mov);
     if (mov && !mov.failed && (mov.got || Date.now() - mov.t0 < 3000)) return;
     if (shotBusy) return;
     shotBusy = true;
-    c.invoke("monitor_preview", { index: monitorOf(c).index, width: previewWidth(c) }).then((url) => {
+    c.invoke("monitor_preview", { index: monitorOf(c).index, width: previewWidth(c) }).then(async (url) => {
       if (!url) return;
-      shot = url;
-      for (const img of document.querySelectorAll(".st-stage img[data-shot]")) img.src = url;
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      showShot(await createImageBitmap(img));
     }).catch(() => {}).finally(() => { shotBusy = false; });
   };
   feedCtx = c;
@@ -1210,6 +1374,7 @@ function feed(c) {
     });
   }
   paintCams(c);
+  paintShot();
   if (c.s.preview === false) return stopFeed(c);
   if (document.hidden) return;
   if (!feedTimer) feedTimer = setInterval(tick, 500);
@@ -1235,7 +1400,7 @@ function stageHtml(c, sc = workScene(c), edit = true) {
   const boxes = editList(c, sc, edit).map((x) => {
     if (!x.visible) return "";
     const pic = x.type === "screen"
-      ? (on ? `<img data-shot alt="" draggable="false" style="${picStyle(x)}"${shot ? ` src="${shot}"` : ""}>` : "")
+      ? (on ? `<canvas data-shot style="${picStyle(x)}"></canvas>` : "")
       : x.type === "blur" ? `<i class="st-blur" style="--blur:${f4((sigmaOf(x) / w) * 100)}cqw"></i>`
       : x.type === "text" ? `<span class="st-tval" style="${textStyle(c, x, dims)}">${esc(x.text)}</span>`
       : x.type === "chat" ? `<div class="st-chatbox${x.bg ? " bg" : ""}" style="${textStyle(c, { ...x, bg: false }, dims)}">${chatPreview(c)}</div>`
@@ -1243,7 +1408,7 @@ function stageHtml(c, sc = workScene(c), edit = true) {
       : x.type === "image" ? `<img alt="" draggable="false" style="${picStyle(x)}" src="${esc(c.fileSrc(x.file))}">`
       : x.type === "video" ? `<video data-vid muted autoplay playsinline${x.loop ? " loop" : ""} style="${picStyle(x)}" src="${esc(c.fileSrc(x.file))}"></video>`
       : x.type === "color" ? `<i class="st-fill" style="background:${x.color}"></i>`
-      : x.type === "web" ? (webOk(x.url) && on ? `<iframe class="st-webpg" data-pw="${x.pw}" data-ph="${x.ph}" style="width:${x.pw}px;height:${x.ph}px" src="${esc(x.url)}" tabindex="-1" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin"></iframe>` : `<span class="st-msg">${esc(webOk(x.url) ? nameOf(x) : t("Type the page's address in Properties"))}</span>`)
+      : x.type === "web" ? (webOk(x.url) && on ? `<iframe class="st-webpg" data-pw="${x.pw}" data-ph="${x.ph}" style="width:${x.pw}px;height:${x.ph}px" src="${esc(x.url)}" tabindex="-1" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin"${run.running ? "" : ` allow="autoplay"`}></iframe>` : `<span class="st-msg">${esc(webOk(x.url) ? nameOf(x) : t("Type the page's address in Properties"))}</span>`)
       : `<video data-cam="${esc(x.id)}" muted autoplay playsinline style="${picStyle(x)}"></video><span class="st-msg">${esc(camMsg(x, c))}</span>`;
     const handles = edit && !x.locked ? [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]].map(([hx, hy]) => `<i class="st-h" data-h="${hx},${hy}" style="left:${50 + hx * 50}%;top:${50 + hy * 50}%"></i>`).join("") : "";
     const picked = edit && x.id === sel;
@@ -1270,10 +1435,11 @@ function listHtml(c, sc = workScene(c)) {
 }
 function addHtml(c, sc = workScene(c)) {
   const b = (pact, icon, label) => `<button class="btn sm" data-pact="${pact}">${icon}${label}</button>`;
-  return [sources(c, sc).some((x) => x.type === "screen") ? "" : b("scr-add", ICON.screen, t("Screen")), ON_LINUX ? "" : b("cam-add", ICON.camera, t("Camera")), b("img-add", ICON.image, t("Picture")), b("vid-add", ICON.video, t("Video")), b("txt-add", ICON.text, t("Text")), b("color-add", ICON.color, t("Colour")), b("blur-add", ICON.blur, t("Blur")), ON_LINUX ? "" : b("web-add", ICON.web, t("Browser")),
+  return [sources(c, sc).some((x) => x.type === "screen") ? "" : b("scr-add", ICON.screen, t("Screen")), ON_LINUX ? "" : b("cam-add", ICON.camera, t("Camera")), b("img-add", ICON.image, t("Picture")), b("vid-add", ICON.video, t("Video")), b("txt-add", ICON.text, t("Text")), b("color-add", ICON.color, t("Colour")), b("blur-add", ICON.blur, t("Blur")), ON_LINUX ? "" : b("web-add", ICON.web, t("Browser")), ON_LINUX ? "" : b("wid-open", ICON.alert, "Streamlabs"),
     !ext || sources(c, sc).some((x) => x.type === "chat") ? "" : b("chatbox-add", ICON.chat, t("Chat")), !ext || sources(c, sc).some((x) => x.type === "alert") ? "" : b("alertbox-add", ICON.alert, t("Alerts"))].join("");
 }
 function propsHtml(c, sc = workScene(c), withVf = true) {
+  if (urlShown !== sel || !document.querySelector('[data-st="url"]')) urlShown = "";
   const x = editList(c, sc).find((v) => v.id === sel);
   if (!x) return `<div class="st-none">${t("Click a source to move, size, crop or turn it.")}</div>`;
   const { w, h } = canvasOf(c), unit = Math.min(w, h);
@@ -1285,12 +1451,12 @@ function propsHtml(c, sc = workScene(c), withVf = true) {
   const size = row(t("Size"), `${n("w", Math.round(x.w * w), 8, w * 4, "W")}${n("h", Math.round(x.h * h), 8, h * 4, "H")}`);
   if (x.type === "blur") return `${name}${locked}${place}${size}${row(t("Strength"), n("strength", x.strength, 1, 100, "%"))}`;
   if (x.type === "web") return `${name}${locked}
-    ${row(t("URL"), `<input class="field st-tx" data-native data-st="url" value="${esc(x.url)}" placeholder="https://streamlabs.com/alert-box/…" spellcheck="false" autocomplete="off">`)}
+    ${row(t("URL"), `<input class="field st-tx" type="${urlType(x.url)}" data-native data-st="url" value="${esc(x.url)}" placeholder="https://" spellcheck="false" autocomplete="off">${secretUrl(x.url) ? `<button class="btn sm" data-pact="url-show">${urlShown ? t("Hide") : t("Show")}</button>` : ""}`)}
     ${row(t("Page size"), `${n("pw", x.pw, 16, 3840, "W")}${n("ph", x.ph, 16, 2160, "H")}`)}
     ${row(t("Custom CSS"), `<textarea class="field st-css" data-native data-st="css" rows="3" spellcheck="false">${esc(x.css)}</textarea>`)}
     ${place}${size}
     ${row(t("Opacity"), n("opacity", x.opacity, 5, 100, "%"))}
-    ${row("", `<button class="btn sm" data-pact="web-reload">${t("Refresh page")}</button><button class="btn sm" data-pact="fit">${t("Fit")}</button><button class="btn sm" data-pact="reset">${t("Reset")}</button>`)}
+    ${row("", `<button class="btn sm" data-pact="web-reload">${t("Refresh page")}</button>${secretUrl(x.url) ? `<button class="btn sm" data-pact="wid-test">${t("Test alert")}</button>` : ""}<button class="btn sm" data-pact="fit">${t("Fit")}</button><button class="btn sm" data-pact="reset">${t("Reset")}</button>`)}
     <div class="st-none">${t("Shows a web page, such as a Streamlabs or StreamElements widget. For a solid background, use Filters, Colour key.")}</div>`;
   if (x.type === "color") return `${name}${locked}${row(t("Colour"), `<input type="color" class="st-color" data-native data-st="color" value="${x.color}" title="${esc(t("Colour"))}">`)}${place}${size}
     ${row(t("Turn"), n("rot", x.rot, -180, 180, "°"))}${row(t("Opacity"), n("opacity", x.opacity, 5, 100, "%"))}`;
@@ -1367,7 +1533,7 @@ function setProp(c, el) {
   if (key === "device") { x.device = el.value; closeCam(x.id); }
   else if (key === "label") x.label = el.value.trim();
   else if (key === "text") x.text = el.value;
-  else if (key === "url") { const u = el.value.trim(); x.url = !u || /^https?:\/\//i.test(u) ? u : `https://${u}`; }
+  else if (key === "url") x.url = fullUrl(el.value);
   else if (key === "css") x.css = el.value;
   else if (key === "pw" || key === "ph") x[key] = v;
   else if (key === "font" || key === "color" || key === "kind") x[key] = el.value;
@@ -1433,7 +1599,7 @@ function pointerDown(e, c, stage) {
       x.w = w / SW; x.h = h / SH; x.x = (cx - w / 2) / SW; x.y = (cy - h / 2) / SH;
     }
     box.style.cssText = boxStyle(x);
-    const pic = box.querySelector("img, video");
+    const pic = box.querySelector("img, canvas, video");
     if (pic) pic.style.cssText = picStyle(x);
     const txt = box.querySelector(".st-tval");
     if (txt) txt.style.cssText = textStyle(c, x, dims);
@@ -1464,6 +1630,7 @@ function after(c, root) {
     if (el.closest("[data-st]") && el.closest(".st-studio, .st-obs")) { e.stopPropagation(); return setProp(c, el.closest("[data-st]")); }
     if (el.matches("[data-studio]")) return studioSet(c, el);
   });
+  root.addEventListener("input", (e) => { if (e.target.matches('[data-st="url"]')) e.target.type = urlType(e.target.value); });
   for (const stage of root.querySelectorAll(".st-stage")) stage.addEventListener("pointerdown", (e) => pointerDown(e, c, stage));
   if (studio) studioAfter(c, root);
   if (root.querySelector(".st-stage")) feed(c);
@@ -1498,6 +1665,8 @@ async function addVideo(c, path, at, sc, step = 0) {
   return true;
 }
 function onDrop(paths, point, c) {
+  const scenes = paths.find((p) => /\.(overlay|json)$/i.test(p));
+  if (scenes) { importScenes(c, scenes).catch(c.fail); return; }
   const stage = document.querySelector('.st-stage[data-role="edit"]');
   if (!stage) return;
   const r = stage.getBoundingClientRect(), sc = scenesOf(c).find((v) => v.id === stage.dataset.scene);
@@ -1505,7 +1674,274 @@ function onDrop(paths, point, c) {
   addImages(c, paths, inside ? { x: (point.x - r.left) / r.width, y: (point.y - r.top) / r.height } : null, sc);
 }
 function dropUnused(c, file) {
-  if (file && !scenesOf(c).some((sc) => (sc.sources || []).some((v) => v.file === file || (v.vf && v.vf.lut === file)))) c.files.drop(file).catch(() => {});
+  if (file && ![...scenesOf(c), ...setsOf(c).flatMap((x) => x.scenes), { sources: clipboard.source ? [clipboard.source] : [] }].some((sc) => (sc.sources || []).some((v) => v.file === file || (v.vf && v.vf.lut === file)))) c.files.drop(file).catch(() => {});
+}
+
+/* ---------- widgets of Streamlabs and StreamElements ----------
+   Each is a web page, shown as it is. Its address is as good as a password. */
+const WIDGETS = [
+  ["alert-box", "Alert box", 800, 600, "top"], ["chat-box", "Chat box", 600, 600, "left"], ["event-list", "Event list", 600, 600, "topright"], ["tip-jar", "Tip jar", 600, 600, "right"],
+  ["donation-goal", "Tip goal", 600, 200, "bottom"], ["follower-goal", "Follower goal", 600, 200, "bottom"], ["sub-goal", "Subscriber goal", 600, 200, "bottom"], ["bit-goal", "Bit goal", 600, 200, "bottom"], ["super-chat-goal", "Super Chat goal", 600, 200, "bottom"], ["streamlabs-charity-donation-goal", "Charity goal", 600, 200, "bottom"],
+  ["donation-ticker", "Tip ticker", 600, 200, "bottomright"], ["streamboss", "Stream boss", 600, 200, "bottom"], ["sponsor-banner", "Sponsor banner", 600, 200, "bottom"], ["viewer-count", "Viewer count", 600, 200, "bottom"], ["wheel", "Wheel", 600, 800, "bottom"], ["end-credits", "Credits", 1280, 720, "middle"],
+  ["custom-widget", "Custom widget", 400, 750, "top"], ["media", "Media share", 800, 600, "middle"], ["poll", "Poll", 800, 400, "middle"], ["emote-wall", "Emote wall", 1280, 720, "topleft"], ["chat-highlight", "Chat highlight", 600, 300, "bottom"], ["game-pulse", "Game Pulse", 600, 200, "topleft"],
+];
+/** The numbers a theme file has for them. */
+const WIDGET_NO = { 0: "alert-box", 1: "donation-goal", 2: "follower-goal", 3: "follower-goal", 4: "bit-goal", 5: "donation-ticker", 6: "chat-box", 7: "event-list", 8: "tip-jar", 9: "viewer-count", 10: "streamboss", 11: "end-credits", 12: "wheel", 13: "sponsor-banner", 14: "media", 15: "sub-goal", 18: "streamlabs-charity-donation-goal", 19: "poll", 20: "emote-wall", 21: "chat-highlight", 22: "super-chat-goal", 24: "custom-widget", 25: "game-pulse" };
+const secretUrl = (url) => { try { return /(^|\.)(streamlabs|streamelements)\.com\.?$/.test(new URL(url).hostname); } catch { return false; } };
+const fullUrl = (text) => { const u = text.trim(); return !u || /^https?:\/\//i.test(u) ? u : `https://${u}`; };
+const urlType = (text) => (secretUrl(fullUrl(text)) && urlShown !== sel ? "password" : "text");
+/** What a pasted address shows: { url, name, w, h, at }, or { url, why }. */
+function widgetOf(text) {
+  const url = String(text).trim();
+  let u;
+  try { u = new URL(url); } catch { return { url, why: t("This is not a web address") }; }
+  const host = u.hostname.toLowerCase().replace(/^www\./, ""), parts = u.pathname.split("/").filter(Boolean);
+  if (u.protocol !== "https:" || !/^(streamlabs|streamelements)\.com$/.test(host)) return { url, why: t("Only Streamlabs and StreamElements widgets go here. Use Browser for other pages") };
+  if (host === "streamelements.com") {
+    if (parts[0] !== "overlay" || parts.length !== 3 || parts[2] === "editor") return { url, why: t("This is not an overlay's link. In StreamElements, use Copy link on the overlay") };
+    return { url, name: "StreamElements", w: 1920, h: 1080, at: "full" };
+  }
+  const kind = parts[0] === "widgets" ? parts[1] : parts[0], had = WIDGETS.find((x) => x[0] === kind);
+  if (!["widgets", "alert-box"].includes(parts[0]) || !(u.searchParams.get("token") || parts.length > (parts[0] === "widgets" ? 2 : 1))) return { url, why: t("This is not a widget's link. In Streamlabs, use Copy next to Widget URL") };
+  return had ? { url, name: t(had[1]), w: had[2], h: had[3], at: had[4] } : { url, name: "Streamlabs", w: 800, h: 600, at: "middle" };
+}
+/** A page of that many pixels, as large as on a 1920x1080 canvas, at its usual place. */
+function widgetBox(c, at, w, h) {
+  const size = canvasOf(c), k = Math.min(size.w / 1920, size.h / 1080), bw = Math.min(1, (w * k) / size.w), bh = Math.min(1, (h * k) / size.h);
+  return { w: bw, h: bh, x: /left/.test(at) ? 0 : /right/.test(at) ? 1 - bw : at === "full" ? 0 : (1 - bw) / 2, y: /top/.test(at) ? 0 : /bottom/.test(at) ? 1 - bh : at === "full" ? 0 : (1 - bh) / 2 };
+}
+const webSource = (o) => ({ id: rid("web"), type: "web", url: "", pw: 800, ph: 600, css: WEB_CSS, crop: [0, 0, 0, 0], rot: 0, flip: false, opacity: 100, visible: true, label: "", ...o });
+let widgetText = "";
+const widgetLinks = () => [...new Set(widgetText.split(/\s+/).filter(Boolean))].slice(0, 20).map(widgetOf);
+const widgetListHtml = () => widgetLinks().map((x) => `<div class="st-wid${x.why ? " bad" : ""}">${ICON.web}<span>${esc(x.why || x.name)}</span>${x.why ? "" : `<em>${x.w} × ${x.h}</em>`}</div>`).join("");
+function widgetWinHtml() {
+  const n = widgetLinks().filter((x) => !x.why).length;
+  return modalHtml("st-wid-dlg", t("Streamlabs and StreamElements"), `<div class="st-wid-b"><p class="st-dim">${t("Paste one or more widget links, one on each line. They stay hidden, because anyone who has one can use your widget.")}</p>
+    <textarea class="field st-wid-in" data-native data-wid-in rows="4" spellcheck="false" autocomplete="off" placeholder="https://streamlabs.com/alert-box/…">${esc(widgetText)}</textarea><div class="st-wid-list">${widgetListHtml()}</div>
+    <p class="st-dim">${t("Themes and OBS scenes: drop a .overlay or .json file on the preview.")}</p></div>`,
+    `<div class="st-dlg-f"><button class="btn" data-pact="wid-import">${t("Import a file…")}</button><span class="st-grow"></span><button class="btn" data-pact="rp-close">${t("Cancel")}</button><button class="btn primary" data-pact="wid-take"${n ? "" : " disabled"}>${n > 1 ? t("Add {n}", { n }) : t("Add")}</button></div>`);
+}
+function widgetsTake(c, sc) {
+  const list = sources(c, sc), n = {};
+  for (const x of widgetLinks().filter((v) => !v.why)) {
+    const box = widgetBox(c, x.at, x.w, x.h), off = (n[x.at] = (n[x.at] || 0) + 1) - 1;
+    const src = webSource({ url: x.url, label: x.name, pw: x.w, ph: x.h, ...box, y: clamp(box.y + (/bottom/.test(x.at) ? -off : off) * (box.h + 0.01), 0, 1 - box.h) });
+    list.push(src); sel = src.id;
+  }
+  widgetText = ""; rpPane = "";
+}
+const testPage = (url) => (/streamelements\.com/i.test(url) ? "https://streamelements.com/dashboard/overlays" : "https://streamlabs.com/dashboard#/alertbox");
+
+/* ---------- scenes from Streamlabs themes and OBS ---------- */
+const FONT_NAMES = { "segoe ui": "segoe", arial: "arial", impact: "impact", consolas: "consolas", georgia: "georgia" };
+const colourOf = (n) => `#${[n & 255, (n >> 8) & 255, (n >> 16) & 255].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+const pictureSize = (c, path) => new Promise((done) => { const im = new Image(); im.onload = () => done({ w: im.naturalWidth, h: im.naturalHeight }); im.onerror = () => done(null); im.src = c.fileSrc(path); });
+/** Where an item ends up: `at` is its anchor, `size` the picture's own, `k` its scale, all in the pixels of `canvas`. Glint turns a source around its middle, OBS around the anchor. */
+function placeOf(it, size, canvas) {
+  const [l, top, r, b] = it.crop, sw = Math.max(1, size.w - l - r), sh = Math.max(1, size.h - top - b);
+  let w = sw * Math.abs(it.kx), h = sh * Math.abs(it.ky), boxW = w, boxH = h, shiftX = 0, shiftY = 0;
+  const side = (align, room) => [align & 1 ? 0 : align & 2 ? room[0] : room[0] / 2, align & 4 ? 0 : align & 8 ? room[1] : room[1] / 2];
+  if (it.bounds) {
+    [boxW, boxH] = [it.bounds.w, it.bounds.h];
+    const kw = boxW / sw, kh = boxH / sh, k = { 2: Math.min(kw, kh), 3: Math.max(kw, kh), 4: kw, 5: kh, 6: Math.min(kw, kh, Math.max(Math.abs(it.kx), Math.abs(it.ky))) }[it.bounds.type];
+    [w, h] = it.bounds.type === 1 ? [boxW, boxH] : [sw * k, sh * k];
+    [shiftX, shiftY] = side(it.bounds.align, [boxW - w, boxH - h]);
+  }
+  const [ax, ay] = side(it.align, [boxW, boxH]), a = (it.rot * Math.PI) / 180, dx = shiftX + w / 2 - ax, dy = shiftY + h / 2 - ay;
+  const mx = it.x + dx * Math.cos(a) - dy * Math.sin(a), my = it.y + dx * Math.sin(a) + dy * Math.cos(a);
+  return { x: (mx - w / 2) / canvas.w, y: (my - h / 2) / canvas.h, w: w / canvas.w, h: h / canvas.h, rot: Math.round(((it.rot + 180) % 360 + 360) % 360 - 180), flip: it.kx < 0, vflip: it.ky < 0,
+    crop: [l / size.w, top / size.h, r / size.w, b / size.h], visible: it.visible, locked: it.locked, opacity: 100 };
+}
+const ITEM = { x: 0, y: 0, kx: 1, ky: 1, rot: 0, crop: [0, 0, 0, 0], align: 5, bounds: null, visible: true, locked: false };
+
+/** A scene can show itself: this many items are read from a file, however they are nested. */
+const MOST_ITEMS = 10000;
+/** Everything both formats have in common, as [{ name, items: [{ ...ITEM, name, kind, ... }] }], first item at the bottom. */
+function readObs(cfg, files, say) {
+  let room = MOST_ITEMS;
+  const all = [...(cfg.sources || []), ...(cfg.groups || [])].filter((x) => x && typeof x === "object"), byId = new Map(all.map((x) => [x.uuid, x])), byName = new Map(all.map((x) => [x.name, x]));
+  const res = cfg.resolution || {}, canvas = { w: num(res.x, 1920) || 1920, h: num(res.y, 1080) || 1080 };
+  const of = (it) => (it.source_uuid && byId.get(it.source_uuid)) || byName.get(it.name);
+  const itemOf = (it) => {
+    const p = it.pos || (it.pos_rel ? { x: (it.pos_rel.x * canvas.h + canvas.w) / 2, y: (it.pos_rel.y * canvas.h + canvas.h) / 2 } : {}), k = it.scale || it.scale_rel || {}, type = +it.bounds_type || 0;
+    return { ...ITEM, name: String(it.name || ""), x: num(p.x, 0), y: num(p.y, 0), kx: num(k.x, 1), ky: num(k.y, 1), rot: num(it.rot, 0), align: num(it.align, 5), visible: it.visible !== false, locked: !!it.locked,
+      crop: [num(it.crop_left, 0), num(it.crop_top, 0), num(it.crop_right, 0), num(it.crop_bottom, 0)], bounds: type && it.bounds ? { type, w: num(it.bounds.x, 0), h: num(it.bounds.y, 0), align: num(it.bounds_align, 0) } : null };
+  };
+  const what = (src, scene, deep) => {
+    const s = src.settings || {}, id = String(src.id || ""), name = src.name;
+    for (const f of src.filters || []) if (f && f.enabled !== false) say(scene, name, t("The filter \"{filter}\" was left out. Set it again under Filters", { filter: f.name || f.id }));
+    if (id === "scene" || id === "group") return { kind: "scene", group: id === "group", size: id === "group" ? { w: num(s.cx, canvas.w), h: num(s.cy, canvas.h) } : canvas, items: deep > 4 ? [] : itemsOf(src, scene, deep + 1) };
+    if (id === "image_source") return { kind: "file", path: s.file, there: files[s.file] };
+    if (id === "slideshow") { const first = ((s.files || [])[0] || {}).value; say(scene, name, t("Only the first picture of the slideshow was brought over")); return { kind: "file", path: first, there: files[first] }; }
+    if (id === "ffmpeg_source" && s.is_local_file !== false) return { kind: "file", path: s.local_file, there: files[s.local_file], loop: !!s.looping, vol: src.muted ? 0 : num(src.volume, 1) };
+    if (id === "browser_source") return s.is_local_file ? { why: t("It shows a file from the PC. Glint shows web addresses") } : { kind: "web", url: s.url, w: num(s.width, 800), h: num(s.height, 600), css: s.css };
+    if (id === "color_source") { const v3 = /_v[23]$/.test(src.versioned_id || ""), n = num(s.color, 0xffffffff); return { kind: "color", color: colourOf(n), opacity: Math.round((((n >>> 24) & 255) / 255) * 100), size: { w: num(s.width, v3 ? 1920 : 400), h: num(s.height, v3 ? 1080 : 400) } }; }
+    if (id.startsWith("text_")) { const f = s.font || {}; return s.read_from_file ? { why: t("Its text comes from a file") } : { kind: "text", text: s.text, face: f.face, bold: !!(f.flags & 1) || /bold/i.test(f.style || ""), px: num(f.size, /_v[23]$/.test(src.versioned_id || "") ? 256 : 36), color: colourOf(num(s.color, 0xffffff)), opacity: num(s.opacity, 100), bg: num(s.bk_opacity, 0) > 0 }; }
+    if (["monitor_capture", "game_capture", "window_capture"].includes(id)) return { kind: "screen", shows: { monitor_capture: "monitor", game_capture: "game", window_capture: "window" }[id] };
+    if (id === "dshow_input") return { kind: "camera", device: String(s.video_device_id || "").split(":")[0].replace(/#3A/g, ":").replace(/#22/g, "#") };
+    if (/^wasapi_/.test(id)) return { why: t("Sound devices are set in Glint's mixer") };
+    if (id === "vlc_source") return { why: t("Glint has no playlists") };
+    return { why: t("Glint has no source of this kind ({kind})", { kind: id || "?" }) };
+  };
+  const itemsOf = (src, scene, deep) => (room > 0 ? (src.settings || {}).items || [] : []).filter((it) => it && !it.group_item_backup && room-- > 0).map((it) => { const from = of(it); return { ...itemOf(it), ...(from ? what(from, scene, deep) : { why: t("The file does not say what it is") }) }; });
+  const order = (cfg.scene_order || []).map((x) => x.name), scenes = (cfg.sources || []).filter((x) => x && x.id === "scene").sort((a, b) => (order.indexOf(a.name) + 1 || 1e3) - (order.indexOf(b.name) + 1 || 1e3));
+  const main = scenes.filter((x) => !x.canvas_uuid || !cfg.canvases || x.canvas_uuid === (scenes[0] || {}).canvas_uuid);
+  for (const x of scenes) if (!main.includes(x)) say(x.name, "", t("It belongs to another canvas"));
+  for (const k of Object.keys(cfg)) if (/^(Desktop|Aux)AudioDevice\d$/.test(k)) say("", (cfg[k] || {}).name || k, t("Sound devices are set in Glint's mixer"));
+  const fades = (cfg.transitions || []).find((x) => x && x.name === cfg.current_transition), tr = fades ? fades.id : /fade/i.test(cfg.current_transition || "") ? "fade_transition" : "cut_transition";
+  return { canvas, scenes: main.map((x) => ({ name: x.name, items: itemsOf(x, x.name, 0) })), transition: tr };
+}
+function readTheme(cfg, files, say) {
+  let room = MOST_ITEMS;
+  const nodes = (n) => (Array.isArray(n) ? n : n && Array.isArray(n.items) ? n.items : []), canvas = { w: 1920, h: 1080 }, list = nodes(cfg.scenes);
+  const byId = new Map(list.map((s) => [s.sceneId, s]));
+  const what = (x, scene, deep) => {
+    const n = x.content || {}, d = n.data || n, s = d.settings || {}, type = n.nodeType, file = (f) => ({ kind: "file", path: f, there: files[f] });
+    for (const f of nodes(x.filters && (x.filters.items ? x.filters : x.filters.data))) say(scene, x.name, t("The filter \"{filter}\" was left out. Set it again under Filters", { filter: f.name || f.type }));
+    if (type === "ImageNode") return file(d.filename);
+    if (type === "VideoNode") return { ...file(d.filename), loop: s.looping !== false, vol: x.mixerHidden ? 0 : 1 };
+    if (type === "IconLibraryNode") return file(Object.keys(files).filter((k) => k.startsWith(`${d.folder}/`)).sort()[0]);
+    if (type === "TextNode") { const f = s.font || {}; return { kind: "text", text: s.text, face: f.face, bold: !!(f.flags & 1) || /bold/i.test(f.style || ""), px: num(f.size, 256), color: colourOf(num(s.color, 0xffffff)), opacity: num(s.opacity, 100), bg: num(s.bk_opacity, 0) > 0 }; }
+    if (type === "WidgetNode") { const w = WIDGETS.find((v) => v[0] === WIDGET_NO[d.type]); if (!w) return { why: t("Streamlabs no longer has this widget") }; say(scene, x.name, t("A theme does not hold widget links. Paste yours in its Properties")); return { kind: "web", url: "", label: t(w[1]), w: num(s.width, w[2]), h: num(s.height, w[3]), css: s.css }; }
+    if (type === "SmartBrowserNode") { say(scene, x.name, t("A theme does not hold widget links. Paste yours in its Properties")); return { kind: "web", url: "", w: num(s.width, 800), h: num(s.height, 600), css: s.css }; }
+    if (type === "WebcamNode") return { kind: "camera", device: "", box: { w: num(d.width, 0.25), h: num(d.height, 0.25) } };
+    if (type === "GameCaptureNode") return { kind: "screen", shows: "game", was: { w: num(d.width, 1920), h: num(d.height, 1080) } };
+    if (type === "SceneSourceNode") { const from = byId.get(d.sceneId); return from ? { kind: "scene", size: canvas, was: { w: num(d.width, 1920), h: num(d.height, 1080) }, items: deep > 4 ? [] : itemsOf(from, scene, deep + 1) } : { why: t("The scene it shows is not in the file") }; }
+    if (type === "StreamlabelNode") return { why: t("Streamlabs fills in this text. Use one of its widgets instead") };
+    return { why: t("Glint has no source of this kind ({kind})", { kind: type || "?" }) };
+  };
+  const itemsOf = (sc, scene, deep) => (room > 0 ? nodes(sc.slots) : []).filter((x) => x && x.sceneNodeType !== "folder" && x.display !== "vertical" && room-- > 0).map((x) => {
+    const k = x.crop || {}, n = what(x, scene, deep), was = n.was ? { x: n.was.w / canvas.w, y: n.was.h / canvas.h } : { x: 1, y: 1 };
+    return { ...ITEM, name: String(x.name || ""), x: num(x.x, 0) * canvas.w, y: num(x.y, 0) * canvas.h, kx: num(x.scaleX, 1 / canvas.w) * canvas.w * was.x, ky: num(x.scaleY, 1 / canvas.h) * canvas.h * was.y, rot: num(x.rotation, 0), visible: x.visible !== false, locked: !!x.locked, crop: [num(k.left, 0), num(k.top, 0), num(k.right, 0), num(k.bottom, 0)], ...n };
+  });
+  return { canvas, scenes: list.map((x) => ({ name: x.name, items: itemsOf(x, x.name, 0) })), transition: `${((cfg.transition || {}).type || (cfg.transition || {}).id || "cut").replace(/_transition$/, "")}_transition` };
+}
+/** What a scene or a group inside another one shows, as items of the outer one. */
+function takeApart(it, scene, say) {
+  if (it.rot) { say(scene, it.name, t("A scene inside a scene that is turned cannot be taken apart")); return []; }
+  const box = placeOf(it, it.size, { w: 1, h: 1 }), kx = box.w / Math.max(1, it.size.w), ky = box.h / Math.max(1, it.size.h);
+  if (it.crop.some(Boolean)) say(scene, it.name, t("Its crop was left out"));
+  return it.items.map((x) => ({ ...x, x: box.x + x.x * kx, y: box.y + x.y * ky, kx: x.kx * kx, ky: x.ky * ky, bounds: x.bounds ? { ...x.bounds, w: x.bounds.w * kx, h: x.bounds.h * ky } : null, visible: x.visible && it.visible, locked: x.locked || it.locked }));
+}
+async function sceneSources(c, scene, canvas, say, own) {
+  const out = [];
+  let queue = [...scene.items], screen = false;
+  while (queue.length && out.length < 200) {
+    const it = queue.shift(), name = it.name.slice(0, 40);
+    if (it.why) { say(scene.name, it.name, it.why); continue; }
+    if (it.kind === "scene") { queue = [...takeApart(it, scene.name, say), ...queue]; continue; }
+    if (it.kind === "screen") {
+      if (screen) { say(scene.name, it.name, t("A scene has one screen or game in Glint")); continue; }
+      screen = true;
+      out.push({ ...newScreen(), kind: it.shows, label: name, ...placeOf(it, canvas, canvas) });
+      if (it.shows === "window") say(scene.name, it.name, t("Pick the window again in Settings, Video"));
+      continue;
+    }
+    if (it.kind === "file") {
+      const file = String(it.path || "").split(/[\\/]/).pop();
+      if (!it.there) { say(scene.name, it.name, file ? t("The file {file} is not on this PC", { file }) : t("It has no file")); continue; }
+      const video = VIDEO_RE.test(it.there);
+      // A picture from elsewhere is copied, as one that is added by hand.
+      if (!video && it.there === it.path) it.there = await c.files.keep(it.there).then((k) => { own.push(k.path); return k.path; }, () => it.there);
+      const info = video ? await c.invoke("editor_media_info", { path: it.there }).catch(() => null) : await pictureSize(c, it.there);
+      const size = info && { w: info.w || info.width, h: info.h || info.height };
+      if (!size || !size.w || !size.h) { say(scene.name, it.name, t("The file {file} could not be opened", { file })); continue; }
+      out.push({ id: rid(video ? "vid" : "img"), type: video ? "video" : "image", file: it.there, name: file, label: name, aw: size.w, ah: size.h, ...(video ? { duration: info.duration, audio: !!info.audio, sound: !!info.audio && it.vol !== 0, loop: it.loop !== false, vol: Math.round(clamp(num(it.vol, 1), 0, 1.5) * 100) } : {}), ...placeOf(it, size, canvas) });
+      continue;
+    }
+    if (it.kind === "web") {
+      const place = placeOf(it, it, canvas), ok = webOk(it.url);
+      if (!ok && it.url) say(scene.name, it.name, t("Its address cannot be shown"));
+      out.push(webSource({ label: name || it.label || "", url: ok ? it.url : "", pw: it.w, ph: it.h, css: typeof it.css === "string" ? it.css : WEB_CSS, ...place }));
+      continue;
+    }
+    if (it.kind === "color") { out.push({ id: rid("col"), type: "color", color: it.color, label: name, ...placeOf(it, it.size, canvas), crop: [0, 0, 0, 0], opacity: Math.max(5, it.opacity) }); continue; }
+    if (it.kind === "camera") {
+      const size = it.box ? { w: it.box.w * canvas.w, h: it.box.h * canvas.h } : { w: 1920, h: 1080 };
+      out.push({ id: rid("cam"), type: "camera", device: it.device, label: name, ...placeOf(it.box ? { ...it, kx: 1, ky: 1, crop: [0, 0, 0, 0] } : it, size, canvas) });
+      if (!it.device) say(scene.name, it.name, t("Pick your camera in its Properties"));
+      continue;
+    }
+    if (it.kind === "text") {
+      const face = String(it.face || "").toLowerCase(), key = FONT_NAMES[face], h = it.px * Math.abs(it.ky);
+      if (face && !key) say(scene.name, it.name, t("Glint does not have the font {font}", { font: it.face }));
+      const src = { id: rid("txt"), type: "text", text: String(it.text || " "), label: name, font: key === "segoe" || !key ? (it.bold ? "segoeb" : "segoe") : key, size: h / Math.min(canvas.w, canvas.h), color: it.color, bg: it.bg, shadow: false, opacity: clamp(it.opacity, 5, 100), visible: it.visible, locked: it.locked };
+      if (/\n/.test(src.text.trim())) say(scene.name, it.name, t("Text has one line in Glint"));
+      textFit(c, src);
+      const box = it.bounds ? { w: it.bounds.w / canvas.w, h: it.bounds.h / canvas.h } : src;
+      src.x = it.x / canvas.w - (it.align & 1 ? 0 : it.align & 2 ? box.w : box.w / 2); src.y = it.y / canvas.h - (it.align & 4 ? 0 : it.align & 8 ? box.h : box.h / 2);
+      if (it.rot) say(scene.name, it.name, t("Text cannot be turned"));
+      out.push(src);
+    }
+  }
+  return out;
+}
+let imported = null; // what the last import brought over and what it could not: { set, scenes, left: [{ scene, name, why }] }
+async function importScenes(c, path) {
+  let got;
+  try { got = await c.invoke("scene_import", { path }); } catch (e) { return c.fail(e); }
+  const own = got.kind === "overlay" ? Object.values(got.files || {}) : []; // the files this import made
+  try { await takeScenes(c, got, own); } finally { for (const f of own) dropUnused(c, f); }
+}
+async function takeScenes(c, got, own) {
+  const left = new Map(), say = (scene, name, why) => left.set([scene, name, why].join("\n"), { scene, name, why });
+  const read = (got.kind === "overlay" ? readTheme : readObs)(got.config, got.files || {}, say);
+  const list = [];
+  for (const sc of read.scenes) list.push({ id: rid("scene"), name: String(sc.name || "").slice(0, 40), sources: await sceneSources(c, sc, read.canvas, say, own) });
+  if (!list.length) return c.flash(t("There are no scenes in this file"), true);
+  if (!/^(cut|fade)_/.test(read.transition)) say("", read.transition.replace(/_transition$/, "").replace(/_/g, " "), t("Glint has Cut and Fade. Fade is used instead"));
+  if (got.kind === "overlay") say("", "", t("Streamlabs leaves browser sources, colour sources, screens and sound devices out of its theme files"));
+  setAdd(c, got.name, list, /^cut_/.test(read.transition) ? "cut" : "fade");
+  imported = { set: got.name, scenes: list.length, left: [...left.values()] };
+  rpPane = "imported"; sel = "";
+  c.save(); c.render();
+}
+function importedHtml() {
+  const by = new Map();
+  for (const x of imported.left) by.set(x.scene, [...(by.get(x.scene) || []), x]);
+  const list = [...by].map(([scene, l]) => `<h5>${esc(scene || t("Whole file"))}</h5>${l.map((x) => `<div class="st-left"><b>${esc(x.name)}</b><span>${esc(x.why)}</span></div>`).join("")}`).join("");
+  return modalHtml("st-imp-dlg", t("Import"), `<div class="st-wid-b"><p>${esc(t("{n} scenes are in the new scene set \"{name}\". Your own scenes are unchanged.", { n: imported.scenes, name: imported.set }))}</p>${list ? `<p class="st-dim">${t("What could not be brought over as it was:")}</p><div class="st-left-list">${list}</div>` : `<p class="st-dim">${t("Everything was brought over.")}</p>`}</div>`, `<div class="st-dlg-f"><button class="btn primary" data-pact="rp-close">${t("Done")}</button></div>`);
+}
+
+const importWinHtml = () => (rpPane === "widgets" ? widgetWinHtml() : rpPane === "imported" && imported ? importedHtml() : "");
+
+/* ---------- scene sets ----------
+   The scenes of the set in use are c.s.scenes. The others wait in c.s.scene_sets. */
+const setsOf = (c) => (Array.isArray(c.s.scene_sets) ? c.s.scene_sets.filter((x) => x && Array.isArray(x.scenes)) : []);
+const setNow = (c) => (c.s.scene_set && c.s.scene_set.id ? c.s.scene_set : (c.s.scene_set = { id: "set-1", name: t("My scenes") }));
+function setPut(c) { return { ...setNow(c), scenes: scenesOf(c), scene_live: c.s.scene_live, transition: c.s.transition }; }
+function setTake(c, x) {
+  Object.assign(c.s, { scene_set: { id: x.id, name: x.name }, scenes: x.scenes, scene_live: x.scene_live || "", scene_edit: "", transition: x.transition || "cut" });
+  sel = ""; scenesOf(c);
+}
+function setAdd(c, name, scenes, transition) {
+  const others = setsOf(c), names = new Set([setNow(c).name, ...others.map((x) => x.name)]);
+  let own = String(name || t("Import")).slice(0, 40), n = 2;
+  while (names.has(own)) own = `${String(name).slice(0, 36)} ${n++}`;
+  c.s.scene_sets = [...others, setPut(c)];
+  setTake(c, { id: rid("set"), name: own, scenes, transition });
+}
+function setUse(c, id) {
+  const others = setsOf(c), x = others.find((v) => v.id === id);
+  if (!x) return;
+  c.s.scene_sets = [...others.filter((v) => v !== x), setPut(c)];
+  setTake(c, x);
+}
+async function setDrop(c) {
+  const others = setsOf(c);
+  if (!others.length) return;
+  if ((await c.confirm({ title: t("Delete scene set"), text: t("Delete \"{name}\" with its {n} scenes?", { name: setNow(c).name, n: scenesOf(c).length }), ok: t("Delete"), cancel: t("Cancel") })) !== "yes") return;
+  const files = scenesOf(c).flatMap((sc) => sc.sources || []).map((x) => x.file).filter(Boolean);
+  c.s.scene_sets = others.slice(0, -1);
+  setTake(c, others[others.length - 1]);
+  for (const f of new Set(files)) dropUnused(c, f);
+  c.save(); c.render();
+}
+function setHtml(c) {
+  const others = setsOf(c);
+  if (!others.length) return "";
+  const all = [setNow(c), ...others].sort((a, b) => a.name.localeCompare(b.name));
+  return `<div class="st-sets"><select class="field" data-native data-set-use title="${esc(t("Scene set"))}">${all.map((x) => `<option value="${esc(x.id)}"${x.id === setNow(c).id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}</select><button class="st-ib" data-pact="set-del" title="${esc(t("Delete scene set"))}">${ICON.bin}</button></div>`;
 }
 
 function sceneAct(name, el, c) {
@@ -1557,6 +1993,12 @@ function sceneAct(name, el, c) {
     if (obsPage && !studio) { paneBack = ""; rpPane = "props"; }
     return done();
   }
+  if (name === "wid-open") { rpPane = "widgets"; widgetText = ""; c.render(); const el = document.querySelector("[data-wid-in]"); if (el) el.focus(); return true; }
+  if (name === "wid-take") { widgetsTake(c, sc); return done(); }
+  if (name === "wid-import") { c.invoke("pick_scene_file").then((path) => path && importScenes(c, path)).catch(c.fail); return true; }
+  if (name === "wid-test" && x) { c.open(testPage(x.url)).catch(c.fail); return true; }
+  if (name === "url-show") { urlShown = urlShown ? "" : sel; c.render(); return true; }
+  if (name === "set-del") { setDrop(c).catch(c.fail); return true; }
   if (name === "web-reload" && x && x.type === "web") {
     if (webOpen.has(x.id)) c.invoke("web_source_reload", { id: x.id }).catch(c.fail);
     for (const f of document.querySelectorAll(`.st-src[data-src="${CSS.escape(x.id)}"] iframe.st-webpg`)) f.src = x.url;
@@ -1578,7 +2020,7 @@ function sceneAct(name, el, c) {
   if (name === "src-down" && i > 0) { list.splice(i, 1); list.splice(i - 1, 0, x); return done(); }
   if (name === "src-del") {
     list.splice(i, 1); closeCam(x.id);
-    if (x.type === "image") dropUnused(c, x.file);
+    dropUnused(c, x.file);
     if (x.vf && x.vf.lut) dropUnused(c, x.vf.lut);
     if (sel === x.id) sel = "";
     return done();
@@ -1659,7 +2101,7 @@ function toggleFull() {
   else document.documentElement.requestFullscreen().catch(() => {});
 }
 function studioKey(e) {
-  if (!studio || !document.querySelector(".st-studio") || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (!studio || !document.querySelector(".st-studio") || document.querySelector(".st-modal") || e.ctrlKey || e.altKey || e.metaKey) return;
   if (e.target.closest && e.target.closest("input, textarea, select, [contenteditable]")) return;
   const c = ctx;
   const d = /^Digit([1-9])$/.exec(e.code) || /^Numpad([1-9])$/.exec(e.code);
@@ -1701,14 +2143,15 @@ function mixerHtml(c) {
       ${video ? "" : `<button class="st-ib st-fxb${n ? " on" : ""}${fxOpen === key ? " open" : ""}" data-pact="fx-open" data-k="${esc(key)}" title="${esc(t("Filters"))}${n ? ` (${n})` : ""}"${off ? " disabled" : ""}>${ICON.fx}${n ? `<em>${n}</em>` : ""}</button>`}</div></div>`
       + (fxOpen === key && (studio || !obsPage) ? fxPanelHtml(c, key, label) : "");
   };
+  const inDesk = deskNote(c);
   const si = scenesOf(c).indexOf(liveScene(c));
   const videos = sources(c, liveScene(c)).map((x, j) => [x, j]).filter(([x]) => x.type === "video" && x.visible && x.audio !== false);
   return `<div class="st-strip st-master"><div class="st-strip-top"><span>${t("Output")}</span><b></b></div>${meterHtml("master")}</div>`
     + strip("desktop", t("Desktop audio"), t("Everything this PC plays"), false)
     + strip("mic", t("Microphone"), "", false)
-    + strip("game", game || t("Game audio"), split ? "" : t("Part of desktop audio"), !split)
-    + strip("discord", t("Discord"), split ? "" : t("Part of desktop audio"), !split)
-    + m.apps.map((a, i) => (a.exe ? strip(`apps.${i}`, a.exe, split ? "" : t("Part of desktop audio"), !split, `app:${a.exe.toLowerCase()}`) : "")).join("")
+    + strip("game", game || t("Game audio"), split ? "" : inDesk("game"), !split)
+    + strip("discord", t("Discord"), split ? "" : inDesk("discord"), !split)
+    + m.apps.map((a, i) => (a.exe ? strip(`apps.${i}`, a.exe, split ? "" : inDesk(a.exe), !split, `app:${a.exe.toLowerCase()}`) : "")).join("")
     + m.inputs.map((x, i) => (x.device ? strip(`inputs.${i}`, x.device, "", false, `in:${x.device}`) : "")).join("")
     + videos.map(([x, j]) => strip(`video:${x.id}`, nameOf(x), t("The sound of this video file"), false, `media:${x.id}`, x, x.sound, `scenes.${si}.sources.${j}.vol`)).join("")
     + `<div class="st-none st-mix-note">${t("Devices and programs are picked in Settings, under Audio.")}</div>`;
@@ -1770,7 +2213,7 @@ function paintMeters(c, lv) {
   const peak = (keys) => Math.max(0, ...keys.map((k) => +lv[k] || 0));
   for (const el of qsAll(".st-meter[data-meter]")) {
     const k = el.dataset.meter;
-    const v = k === "discord" ? Math.max(+lv.discord || 0, peak(DISCORD.map((x) => x.toLowerCase()))) : k.startsWith("app:") ? peak([k.slice(4)]) : peak([k]);
+    const v = k === "discord" ? Math.max(+lv.discord || 0, peak(discord)) : k.startsWith("app:") ? peak([k.slice(4)]) : peak([k]);
     const was = meterShown.get(el), now = performance.now();
     const db = Math.max(v > 0 ? 20 * Math.log10(v) : -99, was ? was.db - METER_FALL_DB : -99);
     const hold = !was || db >= was.hold || now - was.holdAt > METER_HOLD_MS ? { hold: db, holdAt: now } : { hold: was.hold, holdAt: was.holdAt };
@@ -1806,13 +2249,14 @@ function studioHtml(c) {
         <div class="st-screen live"><div class="st-cap"><span class="st-red">${t("Live")}</span><b>${esc(lv.name)}</b></div>${stageHtml(c, lv, false)}</div>
       </div>
       <div class="st-dock">
-        <section class="st-panel"><h3><span>${t("Scenes")}</span><span><button class="st-ib" data-pact="sc-add" title="${esc(t("New scene"))}">${ICON.plus}</button><button class="st-ib" data-pact="sc-dup" title="${esc(t("Duplicate"))}">${ICON.copy}</button><button class="st-ib" data-pact="sc-del" title="${esc(t("Delete scene"))}"${scenesOf(c).length < 2 ? " disabled" : ""}>${ICON.bin}</button></span></h3><div class="st-plist">${scenesHtml(c)}</div><div class="st-foot">${t("1 to 9 pick a scene, Enter switches")}</div></section>
+        <section class="st-panel"><h3><span>${t("Scenes")}</span><span><button class="st-ib" data-pact="sc-add" title="${esc(t("New scene"))}">${ICON.plus}</button><button class="st-ib" data-pact="sc-dup" title="${esc(t("Duplicate"))}">${ICON.copy}</button><button class="st-ib" data-pact="sc-del" title="${esc(t("Delete scene"))}"${scenesOf(c).length < 2 ? " disabled" : ""}>${ICON.bin}</button></span></h3>${setHtml(c)}<div class="st-plist">${scenesHtml(c)}</div><div class="st-foot">${t("1 to 9 pick a scene, Enter switches")}</div></section>
         <section class="st-panel"><h3><span>${t("Sources")}</span></h3><div class="st-plist">${listHtml(c, ed)}</div><div class="st-add">${addHtml(c, ed)}</div></section>
         <section class="st-panel st-props-panel"><h3><span>${t("Properties")}</span></h3><div class="st-props">${propsHtml(c, ed)}</div></section>
         <section class="st-panel"><h3><span>${t("Mixer")}</span></h3><div class="st-mixer">${mixerHtml(c)}</div></section>
       </div>
     </div>
     ${X("studioSide") || ""}
+    ${importWinHtml()}
   </div>`;
 }
 function studioSet(c, el) {
@@ -1950,7 +2394,7 @@ function studioAct(name, el, c) {
     if (sc.id === c.s.scene_live && run.running) { c.flash(t("Switch to another scene before deleting the live one"), true); return true; }
     (typeof c.confirm === "function" ? c.confirm({ title: t("Delete {name}?", { name: sc.name }), text: t("Its sources go with it."), ok: t("Delete"), cancel: t("Cancel") }) : Promise.resolve("yes")).then((a) => {
       if (a !== "yes") return;
-      const files = (sc.sources || []).flatMap((x) => [x.type === "image" ? x.file : "", x.vf && x.vf.lut ? x.vf.lut : ""]).filter(Boolean);
+      const files = (sc.sources || []).flatMap((x) => [x.file, x.vf && x.vf.lut ? x.vf.lut : ""]).filter(Boolean);
       list.splice(list.indexOf(sc), 1);
       if (c.s.scene_live === sc.id) c.s.scene_live = list[0].id;
       if (c.s.scene_edit === sc.id) c.s.scene_edit = c.s.scene_live;
@@ -2094,7 +2538,7 @@ function dockDefs(c, mode) {
     studioBtn, settingsBtn,
   ]).join("");
   const list = [
-    { id: "scenes", title: t("Scenes"), w: 1, body: () => `<div class="st-plist">${scenesHtml(c)}</div>
+    { id: "scenes", title: t("Scenes"), w: 1, body: () => `${setHtml(c)}<div class="st-plist">${scenesHtml(c)}</div>
       <div class="st-obs-tools">${ib("sc-add", ICON.plus, t("New scene"))}${ib("sc-del", ICON.bin, t("Delete scene"), scenesOf(c).length < 2)}${ib("sc-dup", ICON.copy, t("Duplicate"))}</div>` },
     { id: "sources", title: t("Sources"), w: 1.3, body: () => `<div class="st-plist">${listHtml(c, sc)}</div>
       <div class="st-obs-tools">${ib("rp-add", ICON.plus, t("Add Source"))}${ib("src-del", ICON.bin, t("Remove"), !x)}${ib("rp-props", ICON.gear, t("Properties"), !x)}${ib("src-up", ICON.up, t("Bring forward"), !x)}${ib("src-down", ICON.down, t("Send back"), !x)}</div>` },
@@ -2349,16 +2793,14 @@ function layBind(c, root) {
   }
 }
 function statsHtml(c) {
-  const st = c.glint.status || {}, line = [...(run.log || [])].reverse().find((l) => l.startsWith("frame="));
-  const fps = line && /fps=\s*([\d.]+)/.exec(line), drop = line && /drop=\s*(\d+)/.exec(line), frames = line && /frame=\s*(\d+)/.exec(line);
-  const outs = (run.running && run.live && run.live.outs) || {};
+  const st = c.glint.status || {}, live = (run.running && run.live) || {}, outs = live.outs || {};
   const row = (k, v, cls = "") => `<div class="st-stat${cls ? ` ${cls}` : ""}"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
-  const dropped = drop ? +drop[1] : 0, pct = frames && +frames[1] ? (dropped / +frames[1]) * 100 : 0;
+  const dropped = Math.max(0, ...Object.values(outs).map((o) => +o.dropped || 0)), pct = live.frames ? (dropped / live.frames) * 100 : 0;
   return row(t("Streaming"), status.running ? uptime() : t("Off"), status.running ? "on" : "")
     + row(t("Recording"), recording() ? recTime() : t("Off"), recording() ? "on" : "")
-    + row(t("Frame rate"), run.running && fps ? `${Math.round(+fps[1])} fps` : "–")
+    + row(t("Frame rate"), live.fps ? `${live.fps} fps` : "–")
     + row(t("Dropped frames"), run.running ? `${dropped} (${pct.toFixed(1)}%)` : "–", dropped && pct >= 1 ? "bad" : "")
-    + Object.entries(outs).map(([id, o]) => row(X("siteName", id) || id, o.state === "live" ? `${Math.round(+o.kbps || 0)} kbps` : o.state === "failed" ? t("Stopped") : t("Connecting…"), o.state === "failed" ? "bad" : "")).join("")
+    + Object.entries(outs).map(([id, o]) => row(X("siteName", id) || id, X("siteWord", id) || "", o.state === "failed" ? "bad" : "")).join("")
     + row(t("CPU (Glint)"), `${(+st.cpu_pct || 0).toFixed(1)}%`)
     + row(t("Memory (Glint)"), `${Math.round((+(st.ram_total > 0 ? st.ram_total : (st.ram_app || 0) + (st.ram_ffmpeg || 0)) || 0) / 1048576)} MB`);
 }
@@ -2372,6 +2814,14 @@ function statsWatch(c) {
     for (const el of els) if (el.innerHTML !== html) el.innerHTML = html;
   }, 1000);
 }
+document.addEventListener("input", (e) => {
+  if (!e.target || !e.target.dataset || !("widIn" in e.target.dataset)) return;
+  widgetText = e.target.value;
+  const dlg = e.target.closest(".st-dlg"), n = widgetLinks().filter((x) => !x.why).length, add = dlg.querySelector('[data-pact="wid-take"]');
+  dlg.querySelector(".st-wid-list").innerHTML = widgetListHtml();
+  add.disabled = !n; add.textContent = n > 1 ? t("Add {n}", { n }) : t("Add");
+});
+document.addEventListener("change", (e) => { if (e.target && e.target.dataset && "setUse" in e.target.dataset) { setUse(ctx, e.target.value); ctx.save(); ctx.render(); } });
 document.addEventListener("input", (e) => { const n = e.target && e.target.closest && e.target.closest(".st-notes"); if (n) { ctx.s.notes = n.value.slice(0, 20000); ctx.save(); } });
 function dockSet(c, mode, id, on) {
   const L = dockLay(c, mode), d = dockDefs(c, mode).find((v) => v.id === id);
@@ -2495,10 +2945,10 @@ function obsHtml(c, mode) {
     : null;
   const win = !pane ? "" : pane[0] === "fx" ? `<div class="st-obs-win st-obs-fxwin">${pane[1]}</div>`
     : `<div class="st-obs-win"><div class="st-obs-win-h"><b>${esc(pane[0])}</b><button class="st-ib" data-pact="rp-close" title="${esc(t("Close"))}">${ICON.close}</button></div><div class="st-obs-win-b st-props">${pane[1]}</div></div>`;
-  const modal = rpPane === "settings" ? settingsHtml(c, mode) : rpPane === "add" ? addWinHtml(c, sc) : rpPane === "audio" ? audioWinHtml(c) : rpPane === "layout" ? layoutWinHtml(c, mode) : rpPane.startsWith("x:") ? extWinHtml(rpPane.slice(2)) : "";
+  const modal = rpPane === "settings" ? settingsHtml(c, mode) : rpPane === "add" ? addWinHtml(c, sc) : rpPane === "audio" ? audioWinHtml(c) : rpPane === "layout" ? layoutWinHtml(c, mode) : rpPane.startsWith("x:") ? extWinHtml(rpPane.slice(2)) : importWinHtml();
   const L = dockLay(c, mode), side = dockColHtml(c, mode), rowHtml = dockRowHtml(c, mode);
   return `<div class="st-obs${side ? " st-obs-side" : ""}${rowHtml ? "" : " st-obs-norow"}" data-mode="${mode}" style="--dock-h:${rowHtml ? L.h : 0}px;--side-w:${L.sw}px">
-    <div class="st-obs-preview" title="${esc(t("Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop."))}">${stageHtml(c, sc, true)}${camNoteHtml(c, sc)}${win}</div>
+    <div class="st-obs-preview" title="${esc(t("Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop."))}">${mode === "stream" ? X("previewTop") || "" : ""}${stageHtml(c, sc, true)}${camNoteHtml(c, sc)}${win}</div>
     <div class="st-obs-bar"><div class="st-dk-grip" title="${esc(t("Drag to size the docks"))}"></div><span class="st-obs-sel">${x ? esc(nameOf(x)) : t("No source selected")}</span>
       <button class="btn sm${rpPane === "props" ? " on" : ""}" data-pact="rp-props"${x ? "" : " disabled"}>${ICON.gear}${t("Properties")}</button>
       <button class="btn sm${rpPane === "filters" ? " on" : ""}" data-pact="rp-filters"${x && x.vf ? "" : " disabled"}>${ICON.fx}${t("Filters")}${x && vfCount(x) ? ` (${vfCount(x)})` : ""}</button>
@@ -2506,16 +2956,18 @@ function obsHtml(c, mode) {
     ${rowHtml}
     ${side}
     ${obsStatusHtml(c, mode)}
+    ${mode === "stream" ? X("previewMenu") || "" : ""}
     ${modal}
   </div>`;
 }
 function afterRec(c, root, mode = obsMode) {
   after(c, root);
-  if (studio) return;
-  renameAfter(c, root);
-  meters(c);
-  layBind(c, root);
-  if (root.querySelector("canvas.st-alertcv")) alertTick(c);
+  if (!studio) {
+    renameAfter(c, root);
+    meters(c);
+    layBind(c, root);
+    if (root.querySelector("canvas.st-alertcv")) alertTick(c);
+  }
   const modal = root.querySelector(".st-modal");
   if (modal) modal.addEventListener("pointerdown", (e) => { if (e.target === modal) { rpPane = ""; paneBack = ""; c.render(); } });
   const dlg = modal && modal.querySelector(".st-dlg"), bar = dlg && dlg.querySelector(".st-dlg-drag");
@@ -2540,6 +2992,7 @@ function afterRec(c, root, mode = obsMode) {
       e.stopPropagation(); e.preventDefault(); rpPane = ""; paneBack = ""; modalCtx.render();
     }, true);
   }
+  if (studio) return;
   clearInterval(rpTimer); rpTimer = 0;
   if (recording() || status.running) rpTimer = setInterval(() => {
     const r = qsAll(".st-rp-time"), l = qsAll(".st-live-time");
@@ -2622,17 +3075,24 @@ function act(name, el, c) {
   return false;
 }
 
-async function startStream(c, sites) {
+/** `back`: this goes on with a stream that a crash or a restart cut off, as it was. */
+async function startStream(from, sites, back = false) {
+  const was = back && from.s.on_air, c = was && was.size ? Object.create(from, { air: { value: was } }) : from;
   if (liveKind(c) === "window" && !+c.s.window_hwnd && !c.s.window_exe) throw new Error(t("Pick the window to show first, under Video"));
-  const pause_clips = !run.running && (await askPauseClips(c, "stream"));
+  const pause_clips = !run.running && (was ? !!was.pause : await askPauseClips(c, "stream"));
   if (!run.running) await freeCams();
   await webSync(c);
   let spec = specOf(c, sites);
   const r = recOpts(c), autoRec = r.auto && !run.running && !clipsMode(c) && !recording();
   if (autoRec) { recPic = ownPic(c); spec = { ...specOf(c, sites, recPic), ...recordSpec(c) }; recWas = "starting"; }
-  const same = liveKey === shapeKey(c) || (run.running && recPic && !status.running);
-  take(run.running ? await c.proc.update(PROC, { outs: spec.outs, idle: false, feed: same ? spec.feed : undefined, source: same ? spec.source : undefined }) : await c.proc.live(PROC, { ...spec, pause_clips }));
-  liveKey = liveKey || shapeKey(c);
+  if (run.running) {
+    const { outs, feed, stand_in, source, audio } = spec;
+    take(await c.proc.update(PROC, { ...(X("line") || {}), outs, idle: false, feed, stand_in, source, audio }));
+  } else {
+    const shape = { ...shapeNow(c), pause: pause_clips };
+    take(await c.proc.live(PROC, { ...spec, pause_clips }));
+    keepShape(from, shape);
+  }
   watch(c);
   c.render();
   if (r.auto && !autoRec && !recording()) recStart(c);
@@ -2651,8 +3111,12 @@ window.GlintStudio = {
   refresh: () => refresh(ctx),
   recording, recOf, recTime, uptime, clock,
   shape: () => shape(ctx),
-  startStream: (sites) => startStream(ctx, sites),
-  spec: () => { const sites = X("ready") || []; return sites.length ? specOf(ctx, sites) : null; },
+  /** What takes a while and can be done before the stream starts. */
+  prepare: () => { webSync(ctx).catch(() => {}); },
+  /** It did not come to a stream. */
+  unprepare: () => { webSyncedAt = 0; Promise.resolve(webBusy).then(() => { if (!run.running) webCloseAll(ctx); }); },
+  startStream: (sites, back) => startStream(ctx, sites, back),
+  spec: () => { const sites = X("ready") || []; return sites.length ? specOf(ctx, sites, recPic, true) : null; },
   stopStream: () => stopStream(ctx),
   pushLive: () => pushLive(ctx),
   pushTexts: (texts) => pushTexts(ctx, texts),
@@ -2776,10 +3240,12 @@ const LANG = {
     "Constant bitrate (CBR)": "고정 비트레이트 (CBR)",
     "Quality level": "화질 수준",
     "Lower is better and larger. 20 is a good start": "낮을수록 화질이 좋고 파일이 커져요. 20부터 시작해 보세요",
-    "Format": "형식",
+    "Recording format": "녹화 형식",
     "Stays playable if the PC stops in the middle": "중간에 PC가 꺼져도 재생할 수 있어요",
     "Audio tracks": "오디오 트랙",
-    "The mix first, then each sound source on its own track, as in Glint's clips": "Glint 클립처럼 믹스가 먼저, 그다음 소리마다 트랙이 따로 있어요",
+    "Mix first, then each source on its own track": "믹스가 먼저, 그다음 소리마다 트랙이 따로 있어요",
+    "Game audio couldn't be separated": "게임 오디오를 분리하지 못했어요",
+    "{name} audio couldn't be separated": "{name} 오디오를 분리하지 못했어요",
     "Everything mixed into one track": "모든 소리를 한 트랙에 섞어요",
     "Separate tracks": "트랙 분리",
     "One mixed track": "하나로 섞은 트랙",
@@ -2875,6 +3341,8 @@ const LANG = {
     "Microphone": "마이크",
     "Game audio": "게임 오디오",
     "Part of desktop audio": "데스크톱 오디오에 포함돼요",
+    "Part of desktop audio, and on its own track": "데스크톱 오디오에 포함되고, 별도 트랙에도 저장돼요",
+    "Programs from Glint's Audio settings get a track of their own": "Glint 오디오 설정에 추가한 프로그램은 별도 트랙에 저장돼요",
     "Only the sound of {game}": "{game}의 소리만",
     "Only the sound of the game Glint sees": "Glint가 인식한 게임의 소리만",
     "Discord": "Discord",
@@ -3065,6 +3533,73 @@ const LANG = {
     "Memory (Glint)": "메모리 (Glint)",
     "Choose the docks and where they go": "도크와 위치 선택",
     "Glint's Recording page: scenes from your screen, a game or a window, cameras, pictures, videos and text, the sound mixer with filters and monitoring, and recording with settings of its own. Part of Glint.": "Glint의 녹화 페이지예요. 화면, 게임, 창, 카메라, 사진, 영상, 텍스트로 장면을 만들고, 필터와 모니터링이 있는 사운드 믹서를 쓰고, 별도 설정으로 녹화할 수 있어요. Glint에 기본으로 들어 있어요.",
+    "A scene has one screen or game in Glint": "Glint에서는 장면마다 화면이나 게임을 하나만 쓸 수 있어요",
+    "A scene inside a scene that is turned cannot be taken apart": "회전된 장면 속 장면은 나눌 수 없어요",
+    "A theme does not hold widget links. Paste yours in its Properties": "테마에는 위젯 링크가 없어요. 속성에 내 링크를 붙여 넣으세요",
+    "Add {n}": "{n}개 추가",
+    "Alert box": "알림 상자",
+    "Bit goal": "비트 목표",
+    "Charity goal": "기부 목표",
+    "Chat box": "채팅 상자",
+    "Chat highlight": "채팅 강조",
+    "Custom widget": "사용자 지정 위젯",
+    "Delete \"{name}\" with its {n} scenes?": "\"{name}\"과 장면 {n}개를 삭제할까요?",
+    "Delete scene set": "장면 모음 삭제",
+    "Emote wall": "이모트 월",
+    "Event list": "이벤트 목록",
+    "Everything was brought over.": "모두 가져왔어요.",
+    "Follower goal": "팔로워 목표",
+    "Game Pulse": "Game Pulse",
+    "Glint does not have the font {font}": "Glint에 {font} 글꼴이 없어요",
+    "Glint has Cut and Fade. Fade is used instead": "Glint에는 컷과 페이드가 있어요. 대신 페이드를 써요",
+    "Glint has no playlists": "Glint에는 재생 목록이 없어요",
+    "Glint has no source of this kind ({kind})": "Glint에 없는 종류의 소스예요 ({kind})",
+    "Import a file…": "파일 가져오기…",
+    "It belongs to another canvas": "다른 캔버스의 장면이에요",
+    "It has no file": "파일이 없어요",
+    "It shows a file from the PC. Glint shows web addresses": "PC의 파일을 보여주는 소스예요. Glint는 웹 주소만 보여줘요",
+    "Its address cannot be shown": "이 주소는 보여줄 수 없어요",
+    "Its crop was left out": "자르기는 빠졌어요",
+    "Its text comes from a file": "텍스트를 파일에서 읽는 소스예요",
+    "Media share": "미디어 공유",
+    "My scenes": "내 장면",
+    "Only Streamlabs and StreamElements widgets go here. Use Browser for other pages": "여기에는 Streamlabs와 StreamElements 위젯만 넣을 수 있어요. 다른 페이지는 브라우저를 쓰세요",
+    "Only the first picture of the slideshow was brought over": "슬라이드쇼의 첫 사진만 가져왔어요",
+    "Paste one or more widget links, one on each line. They stay hidden, because anyone who has one can use your widget.": "위젯 링크를 한 줄에 하나씩 붙여 넣으세요. 링크를 가진 사람은 누구나 내 위젯을 쓸 수 있어서 가려져 있어요.",
+    "Pick the window again in Settings, Video": "설정, 비디오에서 창을 다시 고르세요",
+    "Pick your camera in its Properties": "속성에서 카메라를 고르세요",
+    "Poll": "투표",
+    "Scene set": "장면 모음",
+    "Sound devices are set in Glint's mixer": "소리 장치는 Glint 믹서에서 정해요",
+    "Sponsor banner": "스폰서 배너",
+    "Stream boss": "스트림 보스",
+    "Streamlabs and StreamElements": "Streamlabs와 StreamElements",
+    "Streamlabs fills in this text. Use one of its widgets instead": "Streamlabs가 채우는 텍스트예요. 대신 위젯을 쓰세요",
+    "Streamlabs leaves browser sources, colour sources, screens and sound devices out of its theme files": "Streamlabs는 테마 파일에 브라우저 소스, 색상 소스, 화면, 소리 장치를 넣지 않아요",
+    "Streamlabs no longer has this widget": "Streamlabs에서 없어진 위젯이에요",
+    "Subscriber goal": "구독자 목표",
+    "Super Chat goal": "Super Chat 목표",
+    "Test alert": "알림 테스트",
+    "Text cannot be turned": "텍스트는 회전할 수 없어요",
+    "Text has one line in Glint": "Glint에서는 텍스트가 한 줄이에요",
+    "The file does not say what it is": "파일에 이 소스의 정보가 없어요",
+    "The file {file} could not be opened": "{file} 파일을 열 수 없어요",
+    "The file {file} is not on this PC": "{file} 파일이 이 PC에 없어요",
+    "The filter \"{filter}\" was left out. Set it again under Filters": "\"{filter}\" 필터는 빠졌어요. 필터에서 다시 정하세요",
+    "The scene it shows is not in the file": "보여주는 장면이 파일에 없어요",
+    "Themes and OBS scenes: drop a .overlay or .json file on the preview.": "테마와 OBS 장면: .overlay나 .json 파일을 미리보기에 끌어다 놓으세요.",
+    "There are no scenes in this file": "이 파일에는 장면이 없어요",
+    "This is not a web address": "웹 주소가 아니에요",
+    "This is not a widget's link. In Streamlabs, use Copy next to Widget URL": "위젯 링크가 아니에요. Streamlabs의 Widget URL 옆에서 Copy를 누르세요",
+    "This is not an overlay's link. In StreamElements, use Copy link on the overlay": "오버레이 링크가 아니에요. StreamElements의 오버레이에서 Copy link를 누르세요",
+    "Tip goal": "후원 목표",
+    "Tip jar": "후원 저금통",
+    "Tip ticker": "후원 자막",
+    "Viewer count": "시청자 수",
+    "What could not be brought over as it was:": "그대로 가져오지 못한 것:",
+    "Wheel": "돌림판",
+    "Whole file": "파일 전체",
+    "{n} scenes are in the new scene set \"{name}\". Your own scenes are unchanged.": "새 장면 모음 \"{name}\"에 장면 {n}개를 넣었어요. 내 장면은 그대로예요.",
   },
   el: {
     "Pop out": "Σε δικό του παράθυρο",
@@ -3163,10 +3698,12 @@ const LANG = {
     "Constant bitrate (CBR)": "Σταθερός ρυθμός bit (CBR)",
     "Quality level": "Επίπεδο ποιότητας",
     "Lower is better and larger. 20 is a good start": "Χαμηλότερο σημαίνει καλύτερο και μεγαλύτερο. Το 20 είναι καλή αρχή",
-    "Format": "Μορφή",
+    "Recording format": "Μορφή εγγραφής",
     "Stays playable if the PC stops in the middle": "Παίζει ακόμα κι αν σταματήσει ο υπολογιστής στη μέση",
     "Audio tracks": "Κομμάτια ήχου",
-    "The mix first, then each sound source on its own track, as in Glint's clips": "Πρώτα η μίξη και μετά κάθε πηγή ήχου στο δικό της κομμάτι, όπως στα κλιπ του Glint",
+    "Mix first, then each source on its own track": "Πρώτα η μίξη και μετά κάθε πηγή στο δικό της κομμάτι",
+    "Game audio couldn't be separated": "Ο ήχος του παιχνιδιού δεν μπόρεσε να διαχωριστεί",
+    "{name} audio couldn't be separated": "Ο ήχος από {name} δεν μπόρεσε να διαχωριστεί",
     "Everything mixed into one track": "Όλα μαζί σε ένα κομμάτι",
     "Separate tracks": "Χωριστά κομμάτια",
     "One mixed track": "Ένα μικτό κομμάτι",
@@ -3262,6 +3799,8 @@ const LANG = {
     "Microphone": "Μικρόφωνο",
     "Game audio": "Ήχος παιχνιδιού",
     "Part of desktop audio": "Μέρος του ήχου επιφάνειας εργασίας",
+    "Part of desktop audio, and on its own track": "Μέρος του ήχου επιφάνειας εργασίας, και σε δικό του κομμάτι",
+    "Programs from Glint's Audio settings get a track of their own": "Τα προγράμματα από τις ρυθμίσεις Ήχου του Glint παίρνουν δικό τους κομμάτι",
     "Only the sound of {game}": "Μόνο ο ήχος του {game}",
     "Only the sound of the game Glint sees": "Μόνο ο ήχος του παιχνιδιού που βλέπει το Glint",
     "Discord": "Discord",
@@ -3452,6 +3991,73 @@ const LANG = {
     "Memory (Glint)": "Μνήμη (Glint)",
     "Choose the docks and where they go": "Διάλεξε τα πλαίσια και τη θέση τους",
     "Glint's Recording page: scenes from your screen, a game or a window, cameras, pictures, videos and text, the sound mixer with filters and monitoring, and recording with settings of its own. Part of Glint.": "Η σελίδα εγγραφής του Glint: σκηνές από την οθόνη, ένα παιχνίδι ή παράθυρο, κάμερες, εικόνες, βίντεο και κείμενο, μίκτης ήχου με φίλτρα και ακρόαση, και εγγραφή με δικές της ρυθμίσεις. Μέρος του Glint.",
+    "A scene has one screen or game in Glint": "Στο Glint μια σκηνή έχει μία οθόνη ή ένα παιχνίδι",
+    "A scene inside a scene that is turned cannot be taken apart": "Μια περιστραμμένη σκηνή μέσα σε σκηνή δεν μπορεί να χωριστεί",
+    "A theme does not hold widget links. Paste yours in its Properties": "Ένα θέμα δεν περιέχει συνδέσμους widget. Επικόλλησε τον δικό σου στις Ιδιότητες",
+    "Add {n}": "Προσθήκη {n}",
+    "Alert box": "Πλαίσιο ειδοποιήσεων",
+    "Bit goal": "Στόχος bits",
+    "Charity goal": "Στόχος φιλανθρωπίας",
+    "Chat box": "Πλαίσιο συνομιλίας",
+    "Chat highlight": "Επισήμανση συνομιλίας",
+    "Custom widget": "Προσαρμοσμένο widget",
+    "Delete \"{name}\" with its {n} scenes?": "Διαγραφή του \"{name}\" με τις {n} σκηνές του;",
+    "Delete scene set": "Διαγραφή συνόλου σκηνών",
+    "Emote wall": "Τοίχος emote",
+    "Event list": "Λίστα συμβάντων",
+    "Everything was brought over.": "Μεταφέρθηκαν όλα.",
+    "Follower goal": "Στόχος ακολούθων",
+    "Game Pulse": "Game Pulse",
+    "Glint does not have the font {font}": "Το Glint δεν έχει τη γραμματοσειρά {font}",
+    "Glint has Cut and Fade. Fade is used instead": "Το Glint έχει Κόψιμο και Σβήσιμο. Χρησιμοποιείται Σβήσιμο",
+    "Glint has no playlists": "Το Glint δεν έχει λίστες αναπαραγωγής",
+    "Glint has no source of this kind ({kind})": "Το Glint δεν έχει πηγή αυτού του είδους ({kind})",
+    "Import a file…": "Εισαγωγή αρχείου…",
+    "It belongs to another canvas": "Ανήκει σε άλλον καμβά",
+    "It has no file": "Δεν έχει αρχείο",
+    "It shows a file from the PC. Glint shows web addresses": "Δείχνει αρχείο από τον υπολογιστή. Το Glint δείχνει διευθύνσεις ιστού",
+    "Its address cannot be shown": "Η διεύθυνσή του δεν μπορεί να εμφανιστεί",
+    "Its crop was left out": "Η περικοπή του παραλείφθηκε",
+    "Its text comes from a file": "Το κείμενό του προέρχεται από αρχείο",
+    "Media share": "Κοινή χρήση πολυμέσων",
+    "My scenes": "Οι σκηνές μου",
+    "Only Streamlabs and StreamElements widgets go here. Use Browser for other pages": "Εδώ μπαίνουν μόνο widget των Streamlabs και StreamElements. Για άλλες σελίδες χρησιμοποίησε το Πρόγραμμα περιήγησης",
+    "Only the first picture of the slideshow was brought over": "Μεταφέρθηκε μόνο η πρώτη εικόνα της παρουσίασης",
+    "Paste one or more widget links, one on each line. They stay hidden, because anyone who has one can use your widget.": "Επικόλλησε έναν ή περισσότερους συνδέσμους widget, έναν σε κάθε γραμμή. Μένουν κρυφοί, γιατί όποιος έχει έναν μπορεί να χρησιμοποιήσει το widget σου.",
+    "Pick the window again in Settings, Video": "Διάλεξε ξανά το παράθυρο στις Ρυθμίσεις, Βίντεο",
+    "Pick your camera in its Properties": "Διάλεξε την κάμερά σου στις Ιδιότητες",
+    "Poll": "Δημοσκόπηση",
+    "Scene set": "Σύνολο σκηνών",
+    "Sound devices are set in Glint's mixer": "Οι συσκευές ήχου ορίζονται στον μείκτη του Glint",
+    "Sponsor banner": "Πανό χορηγού",
+    "Stream boss": "Stream boss",
+    "Streamlabs and StreamElements": "Streamlabs και StreamElements",
+    "Streamlabs fills in this text. Use one of its widgets instead": "Αυτό το κείμενο το συμπληρώνει το Streamlabs. Χρησιμοποίησε ένα widget του",
+    "Streamlabs leaves browser sources, colour sources, screens and sound devices out of its theme files": "Το Streamlabs δεν βάζει στα θέματα πηγές προγράμματος περιήγησης, πηγές χρώματος, οθόνες και συσκευές ήχου",
+    "Streamlabs no longer has this widget": "Το Streamlabs δεν έχει πια αυτό το widget",
+    "Subscriber goal": "Στόχος συνδρομητών",
+    "Super Chat goal": "Στόχος Super Chat",
+    "Test alert": "Δοκιμή ειδοποίησης",
+    "Text cannot be turned": "Το κείμενο δεν περιστρέφεται",
+    "Text has one line in Glint": "Στο Glint το κείμενο έχει μία γραμμή",
+    "The file does not say what it is": "Το αρχείο δεν λέει τι είναι",
+    "The file {file} could not be opened": "Το αρχείο {file} δεν άνοιξε",
+    "The file {file} is not on this PC": "Το αρχείο {file} δεν υπάρχει σε αυτόν τον υπολογιστή",
+    "The filter \"{filter}\" was left out. Set it again under Filters": "Το φίλτρο \"{filter}\" παραλείφθηκε. Όρισέ το ξανά στα Φίλτρα",
+    "The scene it shows is not in the file": "Η σκηνή που δείχνει δεν υπάρχει στο αρχείο",
+    "Themes and OBS scenes: drop a .overlay or .json file on the preview.": "Θέματα και σκηνές OBS: άφησε ένα αρχείο .overlay ή .json στην προεπισκόπηση.",
+    "There are no scenes in this file": "Δεν υπάρχουν σκηνές σε αυτό το αρχείο",
+    "This is not a web address": "Δεν είναι διεύθυνση ιστού",
+    "This is not a widget's link. In Streamlabs, use Copy next to Widget URL": "Δεν είναι σύνδεσμος widget. Στο Streamlabs πάτησε Copy δίπλα στο Widget URL",
+    "This is not an overlay's link. In StreamElements, use Copy link on the overlay": "Δεν είναι σύνδεσμος overlay. Στο StreamElements πάτησε Copy link στο overlay",
+    "Tip goal": "Στόχος δωρεών",
+    "Tip jar": "Βάζο δωρεών",
+    "Tip ticker": "Κυλιόμενες δωρεές",
+    "Viewer count": "Πλήθος θεατών",
+    "What could not be brought over as it was:": "Όσα δεν μεταφέρθηκαν όπως ήταν:",
+    "Wheel": "Τροχός",
+    "Whole file": "Όλο το αρχείο",
+    "{n} scenes are in the new scene set \"{name}\". Your own scenes are unchanged.": "{n} σκηνές μπήκαν στο νέο σύνολο \"{name}\". Οι δικές σου σκηνές δεν άλλαξαν.",
   },
 };
 
@@ -3485,7 +4091,7 @@ Glint.register({
     take(st);
     if (was && !status.running && !status.error) X("ended", started);
     X("refreshed", was);
-    if (run.running) { liveKey = liveKey || shapeKey(c); watch(c); } else liveKey = "";
+    if (run.running) watch(c);
     c.render();
   },
   onSave: (c) => {
@@ -3501,7 +4107,7 @@ Glint.register({
     lastSource = c.s.source;
     refresh(c).then(() => { if (run.running) watch(c); });
     if (typeof T === "object" && T && T.event) T.event.listen("record-changed", ({ payload } = {}) => lrecTake(payload));
-    c.invoke("record_status").then(lrecTake).catch(() => {});
+    c.invoke("record_status").then((st) => { discordFrom(st); lrecTake(st); }).catch(() => {});
   },
   lang: LANG,
 });

@@ -6,6 +6,7 @@
   "author": "Glint developers",
   "min_glint": "2.5.0",
   "ui": "recording.js",
+  "hosts": ["streamlabs.com", "streamelements.com"],
   "css": "recording.css",
   "actions": [
     {
