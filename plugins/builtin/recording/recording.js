@@ -2169,7 +2169,8 @@ function fxPanelHtml(c, key, label = partLabel(c, key)) {
   return `<div class="st-fx" data-fx="${esc(key)}"><div class="st-fx-head"><b>${esc(t("Filters: {name}", { name: label }))}</b><button class="st-ib" data-pact="fx-close" title="${esc(t("Close"))}">${ICON.close}</button></div>
     ${c.row(t("Noise suppression"), "", c.toggle(at("denoise")))}
     ${c.row(t("Noise gate"), "", `${rng("gate_db", -80, 0, 1, "dB", !f.gate)}${c.toggle(at("gate"))}`)}
-    ${c.row(t("Compressor"), "", `${rng("comp_db", -60, 0, 1, "dB", !f.comp)}${c.select(at("comp_ratio"), [2, 3, 4, 6, 10].map((r) => [r, `${r}:1`]), true)}${c.toggle(at("comp"))}`)}
+    ${c.row(t("Compressor"), "", `${rng("comp_db", -60, 0, 1, "dB", !f.comp)}${c.toggle(at("comp"))}`)}
+    ${f.comp ? c.row(t("Ratio"), "", c.select(at("comp_ratio"), [2, 3, 4, 6, 10].map((r) => [r, `${r}:1`]), true)) : ""}
     ${c.row(t("Limiter"), "", `${rng("limit_db", -30, 0, 0.5, "dB", !f.limit)}${c.toggle(at("limit"))}`)}
     ${c.row(t("Sync offset"), "", rng("delay_ms", 0, 2000, 10, "ms"))}
   </div>`;
@@ -3215,6 +3216,7 @@ const LANG = {
     "Noise gate": "노이즈 게이트",
     "Silent while quieter than the threshold": "기준값보다 작은 소리는 들리지 않아요",
     "Compressor": "컴프레서",
+    "Ratio": "비율",
     "Lowers what goes above the threshold by the ratio": "기준값을 넘는 소리를 비율만큼 줄여요",
     "Limiter": "리미터",
     "Never louder than the threshold": "기준값보다 커지지 않아요",
@@ -3673,6 +3675,7 @@ const LANG = {
     "Noise gate": "Πύλη θορύβου",
     "Silent while quieter than the threshold": "Σιωπή όσο ο ήχος είναι κάτω από το όριο",
     "Compressor": "Συμπιεστής",
+    "Ratio": "Λόγος",
     "Lowers what goes above the threshold by the ratio": "Χαμηλώνει ό,τι περνά το όριο κατά τον λόγο",
     "Limiter": "Περιοριστής",
     "Never louder than the threshold": "Ποτέ πιο δυνατά από το όριο",

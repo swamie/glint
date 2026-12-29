@@ -1065,8 +1065,14 @@ function tagAdd(c, id, text) {
   tagsSay(id, "");
   c.s[INFO[id].tags] = [...list, fine].join(", ");
   c.save(); c.render();
-  setTimeout(() => { const el = document.querySelector(`[data-tag-in="${id}"]`); if (el) el.focus(); });
+  tagFocus(id);
   return true;
+}
+/** At once, so that the next letter is not lost, and again after the browser has taken the focus away. */
+function tagFocus(id) {
+  const back = () => { const el = document.querySelector(`[data-tag-in="${id}"]`); if (el) el.focus(); };
+  back();
+  setTimeout(back);
 }
 
 /* YouTube's own categories, read once a month (1 unit). It has none for a single game. */
@@ -1218,7 +1224,7 @@ function infoBind(c) {
     }
     if (d.tagIn) {
       if (e.key === "Enter" && e.target.value.trim()) { e.preventDefault(); const text = e.target.value; if (tagAdd(c, d.tagIn, text)) e.target.value = ""; return; }
-      if (e.key === "Backspace" && !e.target.value) { const list = tagList(c, d.tagIn); if (list.length) { list.pop(); c.s[INFO[d.tagIn].tags] = list.join(", "); c.save(); c.render(); setTimeout(() => { const el = document.querySelector(`[data-tag-in="${d.tagIn}"]`); if (el) el.focus(); }); } return; }
+      if (e.key === "Backspace" && !e.target.value) { const list = tagList(c, d.tagIn); if (list.length) { list.pop(); c.s[INFO[d.tagIn].tags] = list.join(", "); c.save(); c.render(); tagFocus(d.tagIn); } return; }
     }
     if (e.key === "Escape" && menuOpen && !document.querySelector(".st-modal")) { e.preventDefault(); e.stopPropagation(); menuOpen = ""; catOpen = null; c.render(); }
   }, true);

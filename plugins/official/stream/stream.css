@@ -169,7 +169,7 @@
 .st-pv-chip.live i { background: var(--ok); }
 .st-pv-chip.bad i { background: var(--danger); }
 .st-pv-chip.idle i { background: var(--dim); }
-.st-pv-menu { position: fixed; z-index: 25; width: 380px; padding: 14px; overflow-y: auto; border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--panel); box-shadow: 0 12px 34px rgba(0, 0, 0, .38); }
+.st-pv-menu { position: fixed; z-index: 25; width: 380px; padding: 14px; overflow-y: auto; border: 1px solid var(--line-2); border-radius: var(--radius); background: linear-gradient(var(--panel), var(--panel)) var(--bg); box-shadow: 0 12px 34px rgba(0, 0, 0, .38); }
 .st-site-info { max-width: 460px; padding: 12px 0 10px; }
 .st-f { margin-bottom: 12px; }
 .st-f-h { display: flex; align-items: baseline; gap: 10px; margin-bottom: 5px; color: var(--text); font: 600 12.5px var(--sans); }
