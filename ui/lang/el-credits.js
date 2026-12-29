@@ -1,0 +1,21 @@
+"use strict";
+glintAddLanguage("el", "Ελληνικά", {
+  "Credits": "Ευχαριστίες",
+  "Settings now lists the projects Glint is built with, who made them and their licences.": "Οι Ρυθμίσεις δείχνουν πλέον τα έργα με τα οποία φτιάχτηκε το Glint, ποιοι τα έφτιαξαν και τις άδειές τους.",
+  "Inside Glint": "Μέσα στο Glint",
+  "Programs Glint runs": "Προγράμματα που εκτελεί το Glint",
+  "Subtitles plugin": "Πρόσθετο υποτίτλων",
+  "Keystrokes plugin": "Πρόσθετο πλήκτρων",
+  "Methods and looks": "Μέθοδοι και εμφάνιση",
+  "Website": "Ιστότοπος",
+  "Glint uses these projects. Thank you to everyone who made them.": "Το Glint χρησιμοποιεί αυτά τα έργα. Ευχαριστούμε όλους όσοι τα έφτιαξαν.",
+  "Open source licences": "Άδειες ανοιχτού κώδικα",
+  "{n} Rust libraries are built into Glint. The full licence texts follow the list, with the GNU General Public License at the end.": "Στο Glint είναι ενσωματωμένες {n} βιβλιοθήκες Rust. Τα πλήρη κείμενα των αδειών ακολουθούν μετά τη λίστα, με την GNU General Public License στο τέλος.",
+  "Glint is free software under the GNU GPL, version 3.": "Το Glint είναι ελεύθερο λογισμικό με άδεια GNU GPL, έκδοση 3.",
+  "Credits and source code": "Ευχαριστίες και πηγαίος κώδικας",
+  "Glint is free software. You may copy, share and change it under the GNU General Public License, version 3. It comes without any warranty. The licence text is at the end of this page, under Open source licences.": "Το Glint είναι ελεύθερο λογισμικό. Μπορείς να το αντιγράψεις, να το μοιραστείς και να το αλλάξεις με την άδεια GNU General Public License, έκδοση 3. Παρέχεται χωρίς καμία εγγύηση. Το κείμενο της άδειας είναι στο τέλος αυτής της σελίδας, στις Άδειες ανοιχτού κώδικα.",
+  "Source code of this version:": "Πηγαίος κώδικας αυτής της έκδοσης:",
+  "Other people's work": "Έργα άλλων",
+  "The licence texts could not be loaded. They are also at glintclip.com/credits.": "Τα κείμενα των αδειών δεν φορτώθηκαν. Υπάρχουν και στο glintclip.com/credits.",
+  "Open Settings": "Άνοιγμα Ρυθμίσεων",
+});

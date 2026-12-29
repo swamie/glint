@@ -1,0 +1,137 @@
+[package]
+name = "glint"
+version = "2.7.7"
+edition = "2021"
+description = "Offline instant-replay clipper"
+license = "GPL-3.0-or-later"
+default-run = "glint"
+
+[[bin]]
+name = "glint"
+path = "src/main.rs"
+
+[[bin]]
+name = "glint-setup"
+path = "src/setup.rs"
+required-features = ["installer"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+flate2 = "1"
+tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-drag = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The file dialogs. On Linux they go through the desktop portal on the tokio runtime Tauri already runs
+# (the default, async-std, would be a second runtime); on Windows these features change nothing.
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+trash = "5"
+nnnoiseless = { version = "0.5", default-features = false }
+png = "0.17"
+# Unpacks a plugin's .tar.bz2 download (plugins.rs): Windows 10's tar.exe cannot read bzip2.
+tar = { version = "0.4", default-features = false }
+bzip2 = "0.6"
+# Checks the signatures of updates and of the plugin list (signed.rs).
+minisign-verify = "0.3.2"
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+x11rb = { version = "0.13", features = ["randr", "xinput", "xtest"] }
+ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
+futures-util = { version = "0.3", default-features = false }
+tokio = { version = "1", features = ["time", "rt-multi-thread", "sync"] }
+# The Party plugin's connections (rtc.rs): the window's WebKitGTK has no WebRTC, so Glint speaks it
+# itself.
+webrtc = "=0.17.3"
+opus = "0.3"
+audiopus_sys = { version = "0.2", features = ["static"] }
+bytes = "1"
+gstreamer = "0.21"
+gstreamer-video = "0.21"
+gstreamer-base = "0.21"
+gstreamer-gl = "0.21"
+gstreamer-gl-wayland = "0.21"
+gtk = "0.18"
+gdk = "0.18"
+glib = "0.18"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.15"
+clipboard-win = "5"
+winreg = "0.52"
+sha2 = "0.10"
+schannel = "0.1"
+# `windows::core::implement` expands to `::windows_core` paths.
+windows-core = "0.58"
+webview2-com = "0.39"
+# WebView2's types are made with a newer windows-core than the rest of Glint uses.
+windows-core-wv = { package = "windows-core", version = "0.62" }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.58"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "implement",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_System_ApplicationInstallationAndServicing",
+    "Win32_System_Wmi",
+    "Win32_System_Variant",
+    "Win32_System_Ole",
+    # ShellExecuteExW (the administrator prompt) is behind this feature in the windows crate.
+    "Win32_System_Registry",
+    "Win32_Storage_Xps",
+    "Media_Control",
+    "Media_Ocr",
+    "Globalization",
+    "Graphics_Imaging",
+    "ApplicationModel",
+    "ApplicationModel_Activation",
+    "Storage",
+    "Foundation",
+    "Foundation_Collections",
+    "Storage_Streams",
+]
+
+[features]
+default = ["custom-protocol", "installer"]
+installer = []
+store = []
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

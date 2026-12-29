@@ -1,0 +1,86 @@
+# PARKED since 2026-12-11 (Glint is Windows only). GitHub ignores this file because of its
+# .disabled ending, so it never runs or stores artifacts. Rename it back to linux.yml to bring it back.
+# Builds Glint for Linux and keeps the bundles as an artifact of the run. Run by hand (workflow_dispatch)
+# it also puts the AppImage and its .sha256 on a DRAFT release (linux-build-<version>-<run>), where gh
+# can fetch them for the real release.
+# Installed AppImages update from the public release's Glint-linux-x86_64.AppImage (update.rs).
+name: Linux build
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src-tauri/**"
+      - "ui/**"
+      - "tools/build-linux.sh"
+      - ".github/workflows/linux.yml"
+permissions:
+  contents: write # the draft release, when run by hand
+jobs:
+  build:
+    # Ubuntu 24.04: its WebKitGTK, GStreamer and openh264 (2.4, which decodes B-frames) go into the
+    # AppImage. It runs on systems as new or newer (Bazzite, Fedora 40+, Arch), not on Ubuntu 22.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf rpm file ffmpeg
+          # The window's sound and video go through GStreamer plugins that are put into the AppImage.
+          # FFmpeg's libraries must never be among them: no gstreamer1.0-libav, no plugins-ugly.
+          sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-pulseaudio
+          sudo apt-get remove -y gstreamer1.0-libav gstreamer1.0-plugins-ugly || true
+          # Some other plugins (chromaprint and the like) link FFmpeg's, x264's or x265's libraries, and
+          # the bundler would carry those along. Such plugins are taken off this build machine.
+          for p in /usr/lib/x86_64-linux-gnu/gstreamer-1.0/*.so; do
+            if ldd "$p" 2>/dev/null | grep -qE 'libav(codec|format|util|filter|device)|libsw(scale|resample)|libpostproc|libx26[45]'; then
+              echo "not bundled: $(basename "$p")"; sudo rm -f "$p"
+            fi
+          done
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+      - name: Build
+        run: tools/build-linux.sh
+      - name: No FFmpeg in the AppImage
+        run: |
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/src-tauri/target/release/bundle/Glint-linux-x86_64.AppImage" --appimage-extract >/dev/null
+          found=$(find squashfs-root -type f | grep -E '/(libav(codec|format|util|filter|device)|libsw(scale|resample)|libpostproc|libx26[45]|libgstlibav)[^/]*$|/(ffmpeg|ffprobe)$' | sort || true)
+          if [ -n "$found" ]; then echo "FFmpeg files in the AppImage:"; echo "$found"; exit 1; fi
+          test -n "$(find squashfs-root -name 'libgstpulseaudio.so')" || { echo "the window's sound plugin is missing"; exit 1; }
+          # The window's player decodes H.264 with openh264 on NVIDIA (plat::webview_env).
+          test -n "$(find squashfs-root -name 'libgstopenh264.so')" && test -n "$(find squashfs-root -name 'libopenh264.so*')" || { echo "openh264 is missing"; exit 1; }
+          rm -rf squashfs-root
+      - name: Self-tests that need no screen
+        run: |
+          cd src-tauri
+          export GLINT_DATA_DIR="$RUNNER_TEMP/glint-data"
+          mkdir -p "$GLINT_DATA_DIR"
+          for t in lincap session polls jobs audio; do
+            ./target/release/glint --$t-test "$RUNNER_TEMP/$t.txt"
+            cat "$RUNNER_TEMP/$t.txt"
+            if grep -q '^FAIL' "$RUNNER_TEMP/$t.txt"; then exit 1; fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glint-linux
+          path: |
+            src-tauri/target/release/bundle/Glint-linux-x86_64.AppImage
+            src-tauri/target/release/bundle/Glint-linux-x86_64.AppImage.sha256
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/rpm/*.rpm
+          if-no-files-found: error
+      - name: Draft release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+          tag="linux-build-$version-${{ github.run_number }}"
+          cd src-tauri/target/release/bundle
+          gh release create "$tag" Glint-linux-x86_64.AppImage Glint-linux-x86_64.AppImage.sha256 --repo "${{ github.repository }}" --draft --target "${{ github.sha }}" --title "Linux build $version (run ${{ github.run_number }})" --notes "Built by the Linux build workflow. Not public."

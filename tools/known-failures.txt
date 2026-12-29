@@ -1,0 +1,5 @@
+glow | fails | export: the same light as the preview at its brightest | the exported glow is brighter than the preview since 2.6.0
+plugin-code | fails | the test ran to its end | installs Music Jam from plugins/locked/party, whose files are newer than plugins/index.json until the next plugin release
+app | skip | | needs Windows, a screen and a sound card: run tools/app-test.ps1 on a Windows PC
+party-native | skip | | needs its Linux driver built first (cargo)
+settings-look | skip | | a comparison to run by hand while moving settings code: node tools/settings-look-test.js <git ref>

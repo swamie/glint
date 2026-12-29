@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Main window; the main window drags library clips out as files",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:window:allow-start-dragging", "drag:default"]
+}

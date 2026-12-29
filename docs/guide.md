@@ -334,7 +334,7 @@ The bug button in the top bar opens a dialog: what happened (you can leave it em
 
 **Tools → Plugins** lists the official plugins. Install puts one in `%APPDATA%\Glint\plugins\`; it works after a restart of Glint. A plugin can add its own page under Tools, sections in Settings, and actions for Keybinds. Each has a switch to turn it off without removing it.
 
-Only official plugins can be installed from there for now. Glint downloads a plugin's files from this repository and installs them only if every file matches the listed size and SHA-256. A plugin that asks for a code comes from Glint's server instead. A plugin folder you put in `%APPDATA%\Glint\plugins\` by hand still loads and is marked as not from the marketplace. Plugins update themselves every 6 hours, never while they are in use; **Update plugins automatically** turns that off.
+Only official plugins can be installed from there for now. Glint downloads a plugin's files from this repository and installs them only if every file matches the listed size and SHA-256. Music Jam asks for a code and comes from Glint's server instead. Its source is not published. A plugin folder you put in `%APPDATA%\Glint\plugins\` by hand still loads and is marked as not from the marketplace. Plugins update themselves every 6 hours, never while they are in use; **Update plugins automatically** turns that off.
 
 **Stream (preview).** Go live to Twitch, YouTube, Kick, TikTok or any RTMP server from a Stream page under Tools, with a "Start / stop streaming" keybind that also works while the window is closed. It streams a scene: the screen plus cameras, pictures and blur boxes, with Glint's desktop and microphone sound.
 

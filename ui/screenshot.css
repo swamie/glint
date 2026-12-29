@@ -1,0 +1,7 @@
+.thumb .tag.tag-shot { background: #0274b3; color: #fff; }
+.shot-viewer .shot-stage { display: grid; place-items: center; background: #000; min-height: 240px; }
+.shot-viewer .shot-stage img { display: block; max-width: 100%; height: auto; max-height: calc(100vh - 200px); object-fit: contain; }
+.shot-v-title { display: flex; align-items: center; gap: 8px; }
+.shot-v-title .tag-shot { flex: none; padding: 1px 6px; border-radius: 5px; background: #0274b3; color: #fff; font: 700 10px var(--sans); letter-spacing: .03em; }
+.flash.shot-done { display: flex; align-items: center; gap: 10px; max-width: min(560px, 92vw); }
+.flash.shot-done span { min-width: 0; overflow-wrap: anywhere; }

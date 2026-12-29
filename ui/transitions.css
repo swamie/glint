@@ -1,0 +1,71 @@
+.xf-tile { position: relative; display: block; width: 46px; height: 28px; border-radius: 5px; overflow: hidden; background: #2f8f62; flex: none; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
+.xf-tile i { position: absolute; inset: 0; display: block; }
+.xf-tile .b { background: linear-gradient(135deg, #3fbf82, #24734f); }
+.xf-tile .a { background: linear-gradient(135deg, var(--accent-2), var(--accent)); }
+.xf-tile .c { opacity: 0; }
+.xf-tile .a::after, .xf-tile .b::after { content: ""; position: absolute; left: 30%; top: 28%; width: 40%; height: 44%; border-radius: 50%; background: rgba(255, 255, 255, .35); }
+.xf-tile .b::after { border-radius: 3px; }
+
+@keyframes xf-fade { 0%, 25% { opacity: 1; } 70%, 100% { opacity: 0; } }
+@keyframes xf-dip-a { 0%, 25% { opacity: 1; } 48%, 100% { opacity: 0; } }
+@keyframes xf-dip-c { 0%, 20% { opacity: 0; } 47%, 53% { opacity: 1; } 80%, 100% { opacity: 0; } }
+@keyframes xf-flash-c { 0%, 38% { opacity: 0; } 45% { opacity: 1; } 85%, 100% { opacity: 0; } }
+@keyframes xf-zoom-a { 0%, 20% { transform: scale(1); opacity: 1; } 49% { transform: scale(2.4); opacity: 1; } 50%, 100% { transform: scale(2.4); opacity: 0; } }
+@keyframes xf-zoom-b { 0%, 49% { transform: scale(2.4); } 80%, 100% { transform: scale(1); } }
+@keyframes xf-out-l { 0%, 25% { transform: translate(0, 0); } 75%, 100% { transform: translate(-100%, 0); } }
+@keyframes xf-out-r { 0%, 25% { transform: translate(0, 0); } 75%, 100% { transform: translate(100%, 0); } }
+@keyframes xf-out-u { 0%, 25% { transform: translate(0, 0); } 75%, 100% { transform: translate(0, -100%); } }
+@keyframes xf-out-d { 0%, 25% { transform: translate(0, 0); } 75%, 100% { transform: translate(0, 100%); } }
+@keyframes xf-in-l { 0%, 25% { transform: translate(100%, 0); } 75%, 100% { transform: translate(0, 0); } }
+@keyframes xf-in-r { 0%, 25% { transform: translate(-100%, 0); } 75%, 100% { transform: translate(0, 0); } }
+@keyframes xf-in-u { 0%, 25% { transform: translate(0, 100%); } 75%, 100% { transform: translate(0, 0); } }
+@keyframes xf-in-d { 0%, 25% { transform: translate(0, -100%); } 75%, 100% { transform: translate(0, 0); } }
+
+.xf-tile i { animation-duration: 1.6s; animation-iteration-count: infinite; animation-timing-function: ease-in-out; animation-delay: -.74s; animation-play-state: paused; }
+.xf-pick:hover .xf-tile i, .xf-pick.on .xf-tile i, .xf-pop .xf-tile i, .xf-ghost .xf-tile i { animation-play-state: running; }
+.xf-fade .a { animation-name: xf-fade; }
+.xf-black .c { background: #000; } .xf-white .c, .xf-flash .c { background: #fff; }
+.xf-black .a, .xf-white .a { animation-name: xf-dip-a; }
+.xf-black .c, .xf-white .c { animation-name: xf-dip-c; }
+.xf-flash .a { animation-name: xf-dip-a; animation-timing-function: steps(1, end) !important; }
+.xf-flash .c { animation-name: xf-flash-c; }
+.xf-zoom .a { animation-name: xf-zoom-a; animation-timing-function: ease-in !important; }
+.xf-zoom .b { animation-name: xf-zoom-b; animation-timing-function: ease-out !important; }
+.xf-push.xf-d-left .a, .xf-slide.xf-d-left .a { animation-name: xf-out-l; }
+.xf-push.xf-d-right .a, .xf-slide.xf-d-right .a { animation-name: xf-out-r; }
+.xf-push.xf-d-up .a, .xf-slide.xf-d-up .a { animation-name: xf-out-u; }
+.xf-push.xf-d-down .a, .xf-slide.xf-d-down .a { animation-name: xf-out-d; }
+.xf-push.xf-d-left .b { animation-name: xf-in-l; }
+.xf-push.xf-d-right .b { animation-name: xf-in-r; }
+.xf-push.xf-d-up .b { animation-name: xf-in-u; }
+.xf-push.xf-d-down .b { animation-name: xf-in-d; }
+.xf-tile .a { z-index: 1; } .xf-tile .c { z-index: 2; }
+.xf-push .b { z-index: 1; }
+@media (prefers-reduced-motion: reduce) { .xf-tile i { animation-play-state: paused !important; } }
+
+.xf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; margin: 6px 0; }
+.xf-pick { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px 5px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--raised); color: var(--text); font-size: 11.5px; cursor: grab; user-select: none; }
+.xf-pick span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xf-pick:hover { border-color: var(--accent); }
+.xf-pick.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--raised)); }
+.xf-pick:disabled { opacity: .4; cursor: default; }
+.xf-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 4px 0; font-size: 12px; }
+.xf-chips > span { color: var(--muted); margin-right: 4px; min-width: 62px; }
+.xf-chips button { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--raised); color: var(--text); font-size: 11.5px; cursor: pointer; }
+.xf-chips button.on { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+
+.xf-pop { position: fixed; z-index: 60; width: 300px; padding: 10px; border-radius: 10px; background: linear-gradient(var(--raised-2), var(--raised-2)) var(--bg); border: 1px solid var(--line-2); box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
+.xf-pop .xf-pick { cursor: pointer; }
+.xf-pop-head { font-weight: 600; font-size: 13px; margin-bottom: 2px; }
+.xf-pop-foot { display: flex; justify-content: flex-end; margin-top: 6px; }
+.xf-ghost { position: fixed; left: 0; top: 0; z-index: 80; display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 4px; border-radius: 7px; background: linear-gradient(var(--raised-2), var(--raised-2)) var(--bg); border: 1px solid var(--accent); font-size: 12px; pointer-events: none; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
+
+.tl-xfs { position: absolute; inset: 0; pointer-events: none; }
+.tl-xf { position: absolute; left: 0; top: 0; width: 18px; height: 16px; pointer-events: auto; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.tl-xf b { width: 9px; height: 9px; transform: rotate(45deg); border-radius: 2px; background: var(--raised-2); border: 1.5px solid var(--accent-2); opacity: .55; box-shadow: 0 1px 3px rgba(0, 0, 0, .5); }
+.tl-xf:hover b, .tl-xf.drop b, .xf-dragging .tl-xf b { opacity: 1; background: var(--accent); }
+.tl-xf.drop b { transform: rotate(45deg) scale(1.5); }
+.tl-xf.on { height: 16px; gap: 5px; padding: 0 6px; border-radius: 5px; background: color-mix(in srgb, var(--accent) 70%, transparent); border: 1px solid var(--accent-2); color: var(--accent-ink); font: 600 10.5px var(--sans); overflow: hidden; white-space: nowrap; box-shadow: 0 1px 4px rgba(0, 0, 0, .45); }
+.tl-xf.on b { width: 7px; height: 7px; flex: none; background: var(--accent-ink); border: 0; opacity: .8; }
+.tl-xf.on span { overflow: hidden; text-overflow: ellipsis; }
+.tl-xf.on:hover, .tl-xf.on.drop { background: var(--accent); }

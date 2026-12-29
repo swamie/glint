@@ -1,0 +1,21 @@
+"use strict";
+glintAddLanguage("ko", "한국어", {
+  "Credits": "크레딧",
+  "Settings now lists the projects Glint is built with, who made them and their licences.": "이제 설정에서 Glint를 만드는 데 쓰인 프로젝트와 만든 사람, 라이선스를 볼 수 있어요.",
+  "Inside Glint": "Glint에 들어 있는 것",
+  "Programs Glint runs": "Glint가 실행하는 프로그램",
+  "Subtitles plugin": "자막 플러그인",
+  "Keystrokes plugin": "키 입력 플러그인",
+  "Methods and looks": "방식과 디자인",
+  "Website": "웹사이트",
+  "Glint uses these projects. Thank you to everyone who made them.": "Glint는 이 프로젝트들을 사용해요. 만들어 주신 모든 분께 감사드려요.",
+  "Open source licences": "오픈 소스 라이선스",
+  "{n} Rust libraries are built into Glint. The full licence texts follow the list, with the GNU General Public License at the end.": "Glint에는 Rust 라이브러리 {n}개가 들어 있어요. 목록 아래에 라이선스 전문이 있고, 맨 끝에 GNU 일반 공중 사용 허가서(GPL)가 있어요.",
+  "Glint is free software under the GNU GPL, version 3.": "Glint는 GNU GPL 버전 3을 따르는 자유 소프트웨어예요.",
+  "Credits and source code": "크레딧과 소스 코드",
+  "Glint is free software. You may copy, share and change it under the GNU General Public License, version 3. It comes without any warranty. The licence text is at the end of this page, under Open source licences.": "Glint는 자유 소프트웨어예요. GNU 일반 공중 사용 허가서(GPL) 버전 3에 따라 복사하고, 공유하고, 고칠 수 있어요. 어떤 보증도 없어요. 라이선스 전문은 이 페이지 맨 아래 오픈 소스 라이선스에 있어요.",
+  "Source code of this version:": "이 버전의 소스 코드:",
+  "Other people's work": "다른 사람들의 작업",
+  "The licence texts could not be loaded. They are also at glintclip.com/credits.": "라이선스 전문을 불러오지 못했어요. glintclip.com/credits 에서도 볼 수 있어요.",
+  "Open Settings": "설정 열기",
+});

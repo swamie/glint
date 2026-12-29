@@ -1,0 +1,55 @@
+# It only runs in swamie/glint: elsewhere the machines may cost money.
+name: Checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  quick:
+    name: Servers, node and contract
+    if: github.repository == 'swamie/glint'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci --prefix tools
+      - run: tools/test-all.sh server node contract
+  browser:
+    name: ${{ matrix.name }}
+    if: github.repository == 'swamie/glint'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Browser 1 of 4, groups: browser-1 plugins-1 }
+          - { name: Browser 2 of 4, groups: browser-2 plugins-2 }
+          - { name: Browser 3 of 4, groups: browser-3 plugins-3 }
+          - { name: Browser 4 of 4, groups: browser-4 plugins-4 }
+          - { name: Preview against export, groups: preview }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci --prefix tools
+      - name: ffmpeg, fonts and Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+          ffmpeg -version | head -1
+          npx --prefix tools playwright install --with-deps chromium
+      - run: tools/test-all.sh ${{ matrix.groups }}

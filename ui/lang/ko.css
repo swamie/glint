@@ -1,0 +1,20 @@
+html[lang="ko"] {
+  --serif: "Malgun Gothic", "맑은 고딕", "Segoe UI", sans-serif;
+}
+html[lang="ko"] .brand-name,
+html[lang="ko"] .thumb .ph { font-family: "Instrument Serif", "Sitka Display", "Sitka Heading", Cambria, Georgia, serif; }
+
+html[lang="ko"] body { word-break: keep-all; overflow-wrap: break-word; }
+
+html[lang="ko"] .page-head { flex-wrap: wrap; }
+
+@container (width >= 620px) {
+  html[lang="ko"] .kb-list:not(.multi) .kb-row { grid-template-columns: 175px 1fr 104px 34px; }
+}
+@container (width >= 800px) {
+  html[lang="ko"] .kb-list.multi .kb-row { grid-template-columns: 175px minmax(0, 1fr) 104px minmax(0, 1fr) 34px; }
+}
+
+@media (max-width: 1180px) {
+  html[lang="ko"] .jobs-btn { max-width: 130px; }
+}

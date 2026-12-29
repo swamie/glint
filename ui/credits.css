@@ -1,0 +1,27 @@
+.cred-foot { margin: 4px 4px 10px; color: var(--dim); font: 11.5px var(--sans); }
+.cred-link { padding: 0; border: 0; background: none; font: 11.5px var(--sans); color: var(--dim); text-decoration: underline; cursor: pointer; }
+.cred-link:hover, .cred-link:focus-visible { color: var(--text); }
+
+.cred-dlg { position: fixed; inset: 0; z-index: 35; background: var(--bg); color: var(--text); font-family: var(--sans); }
+.cred-page { position: relative; height: 100%; }
+.cred-x { position: absolute; top: 14px; right: 18px; z-index: 1; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; }
+.cred-x:hover, .cred-x:focus-visible { color: var(--text); background: var(--line); }
+.cred-scroll { height: 100%; overflow: auto; padding: 44px max(24px, calc(50% - 380px)) 40px; outline: none; user-select: text; }
+.cred-scroll h2 { margin: 0 0 6px; font: 600 15.5px var(--sans); }
+.cred-scroll h3 { margin: 18px 0 6px; font: 600 13px var(--sans); color: var(--muted); }
+.cred-list { list-style: none; margin: 0; padding: 0; }
+.cred-list li { display: grid; grid-template-columns: minmax(120px, 1.1fr) minmax(120px, 1.6fr) minmax(90px, 1fr) minmax(120px, 1.3fr); gap: 12px; padding: 5px 0; font-size: 12.5px; }
+.cred-list span { min-width: 0; overflow-wrap: anywhere; }
+.cred-name { font-weight: 600; color: var(--text); }
+.cred-by, .cred-lic { color: var(--muted); }
+.cred-url { color: var(--dim); font: 11.5px var(--mono); }
+.cred-note { margin: 0 0 10px; color: var(--muted); font-size: 12.5px; }
+.cred-more { margin-top: 26px; }
+.cred-more summary { width: fit-content; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.cred-more summary:hover { color: var(--text); }
+.cred-more[open] summary { margin-bottom: 10px; }
+.cred-crates { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 18px; }
+.cred-crates td { padding: 3px 10px 3px 0; color: var(--muted); overflow-wrap: anywhere; vertical-align: top; }
+.cred-crates td:first-child { color: var(--text); white-space: nowrap; }
+.cred-crates i { font-style: normal; color: var(--dim); }
+.cred-text { margin: 0; font: 11.5px/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }

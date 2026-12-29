@@ -1,0 +1,22 @@
+"use strict";
+glintAddLanguage("el", "Ελληνικά", {
+  "Could not check for updates: {error}": "Δεν ήταν δυνατός ο έλεγχος για ενημερώσεις: {error}",
+  "Report a bug": "Αναφορά σφάλματος",
+  "Close": "Κλείσιμο",
+  "Thanks! Your report was sent to the Glint developers.": "Ευχαριστούμε! Η αναφορά σας στάλθηκε στους δημιουργούς του Glint.",
+  "This goes to the Glint developers on Discord. Nothing is sent until you press Send.": "Η αναφορά πηγαίνει στους δημιουργούς του Glint στο Discord. Τίποτα δεν αποστέλλεται πριν πατήσετε Αποστολή.",
+  "Description": "Περιγραφή",
+  "For example: I pressed the clip key in a game, but no clip was saved.": "Για παράδειγμα: πάτησα το πλήκτρο κλιπ σε ένα παιχνίδι, αλλά δεν αποθηκεύτηκε κλιπ.",
+  "Contact (optional)": "Επικοινωνία (προαιρετικό)",
+  "For example your Discord name": "Για παράδειγμα το όνομά σας στο Discord",
+  "Include the end of Glint's log": "Να συμπεριληφθεί το τέλος του αρχείου καταγραφής του Glint",
+  "Without your name, clip titles and file names": "Χωρίς το όνομά σας, τους τίτλους των κλιπ και τα ονόματα των αρχείων",
+  "Included data": "Δεδομένα που περιλαμβάνονται",
+  "Your description and how to reach you, and:": "Η περιγραφή σας και ο τρόπος επικοινωνίας, καθώς και:",
+  "This PC and Glint": "Αυτός ο υπολογιστής και το Glint",
+  "The end of Glint's log": "Το τέλος του αρχείου καταγραφής του Glint",
+  "(The log is empty.)": "(Το αρχείο καταγραφής είναι κενό.)",
+  "Cancel": "Ακύρωση",
+  "Sending": "Αποστολή…",
+  "Send": "Αποστολή",
+});

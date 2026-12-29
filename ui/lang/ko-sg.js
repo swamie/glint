@@ -1,0 +1,21 @@
+"use strict";
+glintAddLanguage("ko", "한국어", {
+  "Suggest an idea": "아이디어 제안하기",
+  "Your idea goes to the Glint developers on Discord. Nothing is sent until you press Send.": "아이디어는 Discord로 Glint 개발자에게 전달돼요. 보내기를 누르기 전에는 아무것도 보내지 않아요.",
+  "Your idea": "아이디어",
+  "Write a few more words": "조금 더 적어 주세요",
+  "Your name (optional)": "이름 (선택)",
+  "We use it to credit you if your idea is added.": "아이디어가 반영되면 이 이름으로 제안자를 표시해요.",
+  "Screenshots (optional, up to {n})": "스크린샷 (선택, 최대 {n}장)",
+  "Add screenshots": "스크린샷 추가",
+  "or press Ctrl+V to paste one": "또는 Ctrl+V로 붙여넣기",
+  "Screenshot {n}": "스크린샷 {n}",
+  "Remove screenshot {n}": "스크린샷 {n} 제거",
+  "Only pictures can be added.": "사진만 추가할 수 있어요.",
+  "You can add up to {n} screenshots.": "스크린샷은 최대 {n}장까지 추가할 수 있어요.",
+  "That picture could not be opened.": "그 사진을 열 수 없어요.",
+  "Wait a moment before sending another suggestion.": "잠시 기다린 뒤에 다시 제안해 주세요.",
+  "Thanks for your idea!": "아이디어를 보내 주셔서 고마워요!",
+  "This is a new Suggestions button. We are always looking to appeal to our userbase and improve Glint as much as possible. If you have any ideas, please submit them here.": "새로 생긴 제안 버튼이에요. 저희는 사용자분들의 마음에 들도록 Glint를 최대한 개선하려고 늘 노력하고 있어요. 아이디어가 있다면 여기로 보내 주세요.",
+  "The light bulb in the top bar sends your idea for Glint to the developers, with up to 3 screenshots.": "위쪽 막대의 전구 버튼으로 Glint에 바라는 아이디어를 스크린샷 최대 3장과 함께 개발자에게 보낼 수 있어요.",
+});

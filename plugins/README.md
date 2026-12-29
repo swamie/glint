@@ -6,7 +6,7 @@ A plugin is a folder of plain files that Glint loads from `%APPDATA%\Glint\plugi
 plugins/
   index.json         the marketplace's list (generated when a plugin is published, never edited by hand)
   official/<id>/     one official plugin: plugin.json, its script, optional CSS, market.json
-  locked/<id>/       a locked plugin: in the marketplace for everyone, installed only with its code (see "Locked plugins")
+  builtin/<id>/      a part of Glint written as a plugin (see "Glint's own parts")
 ```
 
 ## plugin.json
@@ -35,6 +35,14 @@ plugins/
 - `hosts` lists the web hosts the script may reach: `c.http({ method, url, headers, body })` makes an https request to one of them (`{ status, body }`, made by Glint's backend, redirects not followed) and `c.open(url)` opens a page on one of them in the user's browser. Any other address is refused.
 - `api: true` asks for the local API (a port on 127.0.0.1 for a program of the plugin's own).
 `market.json` beside it holds what only the marketplace card needs: `icon` (the `d` of one SVG path on a 24 x 24 grid) and `tag` (a short label such as "Preview").
+
+### Licence
+
+`plugin.json` has no field for a licence. The plugins in this repository are part of Glint and under its licence, the GNU General Public License, version 3 or later. Say the licence of your own plugin in a comment at the top of its script or in a `LICENSE` file beside it. It has to fit the GNU General Public License, version 3: see [CONTRIBUTING.md](../CONTRIBUTING.md#plugins).
+
+### Music Jam
+
+`index.json` also lists Music Jam (`party`), a separate plugin. Its source is not published, it is not in this repository or in `GlintSetup.exe`, and Glint's licence does not cover it. Glint downloads it from Glint's server once a code is entered (see [Plugins with a code](#plugins-with-a-code)). The files `src-tauri/src/rtc.rs`, `src-tauri/src/rtccmd.rs` and `server/share/src/party.js` only stand in for its parts here. [NOTICE](../NOTICE) has the details.
 
 ## The script
 
@@ -181,7 +189,7 @@ For the keybind, save the stream as `c.s.procs = { live: { live: spec } }`.
 `plugins/builtin/<id>/` holds parts of Glint written on this same API and carried inside the program
 (`BUILTIN` in src-tauri/src/plugins.rs): always loaded first and always on, never listed in the
 marketplace, updated, switched off or removed. Their pages sit in the sidebar with Glint's own tools.
-They change with a Glint release, not with `plugin-release.ps1`.
+They change with a Glint release, not on their own.
 
 - `recording` (2.5): the Recording page. Scenes, sources, the mixer with filters and monitoring, its
   own recording, and the top bar's Record button and keybinds. It gives `window.GlintStudio`; the
@@ -194,7 +202,7 @@ They change with a Glint release, not with `plugin-release.ps1`.
 
 ## Publishing an official plugin
 
-Official plugins are published by the Glint maintainer. Glint reads the list and the files from `main` of this repository, and installed copies are offered "Update to x.y.z". To suggest a plugin or a change, open an issue.
+Official plugins are published by the Glint maintainer. Glint reads the list and the files from `main` of this repository, and installed copies are offered "Update to x.y.z". To suggest a plugin or a change, open an issue or a pull request ([CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 Glint installs a plugin only if every downloaded file matches the size and SHA-256 in `plugins/index.json`, so a plugin changed without updating the list fails to install instead of installing something unlisted. GitHub can take a few minutes to serve a new list and new files together; an install in that window says to try again shortly.
 
@@ -202,11 +210,11 @@ Glint installs a plugin only if every downloaded file matches the size and SHA-2
 
 Glint installs a newer version of a marketplace plugin by itself, shortly after it starts and every 6 hours, unless the user switched "Update plugins automatically" off on the Plugins page. The files are checked against the list like a first install, and a failed or mismatched download leaves the old version in place. A plugin is never replaced while it is busy: one of its processes is running, a plugin holds the window open with `c.keepOpen(true)`, or its `busy` hook returns true. Use `busy` for anything live that is not one of those, such as a download or a connection that a restart would drop. The window that is open keeps the old script; the new files load the next time the window opens.
 
-## Locked plugins
+## Plugins with a code
 
-A plugin in `plugins/locked/<id>/` is listed in the marketplace like any other, with a "Needs a code" mark and an "Enter code" button in place of Install. Glint does not download it from this repository: its files come from the share server (`https://clips.glintclip.com/plugin/<id>/<file>`), which hands one out only to a request that carries the plugin's code. Each file is still checked against the SHA-256 in `plugins/index.json`. The code a copy was installed with is kept in its receipt, so updates do not ask again unless the code was changed.
+A plugin with `"locked": true` in `index.json` is listed in the marketplace like any other, with a "Needs a code" mark and an "Enter code" button in place of Install. Glint does not download it from this repository: its files come from the share server (`https://clips.glintclip.com/plugin/<id>/<file>`), which hands one out only to a request that carries the plugin's code. Each file is still checked against the SHA-256 in `plugins/index.json`. The code a copy was installed with is kept in its receipt, so updates do not ask again unless the code was changed.
 
-The codes are a secret held by the share server; they are never in this repository. The code keeps the app from installing the plugin. Its files are not in this repository: only its entry in `plugins/index.json` (version, file sizes and SHA-256) is public.
+The codes are a secret held by the share server; they are never in this repository.
 
 ## What is playing
 
@@ -223,9 +231,9 @@ This is the user's sound, so the rules are strict:
 - Call `c.audio.keep()` every few seconds. Without it for 20 seconds the sound stops by itself; it also stops when the page is loaded again or the window is gone. While it runs the tray icon's tip says so.
 - `onAudio(status, c)` tells you when its state changes: `"waiting"` (the program is not running), `"capturing"`, `"failed"` (with `error`), `"stopped"`.
 
-A plugin with live connections in the page (the Party plugin's WebRTC links) calls `c.keepOpen(true)` while they are up: the X button then hides the window instead of destroying the page, so they carry on from the tray. A hidden page's own timers are slowed down, so use `onTick` as the clock for anything that must keep its pace. Call `c.keepOpen(false)` as soon as nothing needs the page. With "close to tray" off, X still quits Glint.
+A plugin with live connections in the page (Music Jam's WebRTC links) calls `c.keepOpen(true)` while they are up: the X button then hides the window instead of destroying the page, so they carry on from the tray. A hidden page's own timers are slowed down, so use `onTick` as the clock for anything that must keep its pace. Call `c.keepOpen(false)` as soon as nothing needs the page. With "close to tray" off, X still quits Glint.
 
-On Linux the window (WebKitGTK) has no `RTCPeerConnection`. `c.rtc.peer({ iceServers })` (Glint newer than 0.1.70, null where the page has WebRTC) gives an object shaped like one, as far as Party uses it: audio is the plugin's sound tap, sent by Glint, and a listener's sound is played by Glint (the `track` event carries `player`, an `<audio>` stand-in with `volume`, `muted`, `play()` and `pause()`). Offers and answers come back complete (not trickled). See `PlugRtcPeer` in `ui/plugins.js`.
+On Linux the window (WebKitGTK) has no `RTCPeerConnection`. `c.rtc.peer({ iceServers })` (Glint newer than 0.1.70, null where the page has WebRTC) gives an object shaped like one, as far as Music Jam uses it: audio is the plugin's sound tap, sent by Glint, and a listener's sound is played by Glint (the `track` event carries `player`, an `<audio>` stand-in with `volume`, `muted`, `play()` and `pause()`). Offers and answers come back complete (not trickled). See `PlugRtcPeer` in `ui/plugins.js`.
 
 ## Cameras
 

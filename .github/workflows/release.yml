@@ -1,0 +1,90 @@
+# Builds a release on GitHub's machines. It only starts by hand: today's releases are built on the maintainer's PC.
+#   gh workflow run release.yml                  only builds, to see that the build works
+#   gh workflow run release.yml --ref v9.9.9     builds the version of that tag and leaves it as a draft release
+# After the second, .\release.ps1 -Step publish on the PC that holds the minisign key. It never gets that key itself.
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+jobs:
+  build:
+    if: github.repository == 'swamie/glint'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    outputs:
+      files: ${{ steps.files.outputs.artifact-id }}
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version
+        run: |
+          $version = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$version") { throw "The tag is $env:GITHUB_REF_NAME, and the source says $version." }
+      - name: Fit to be public
+        run: node tools/public-check.js
+      - name: Rust (GNU) and MinGW
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-x86_64-gcc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build
+        run: |
+          rustc --version
+          gcc --version
+          ./release.ps1 -Step build -FreshSetup
+      - id: files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: dist/release/files
+          if-no-files-found: error
+          retention-days: 7
+  draft:
+    if: github.repository == 'swamie/glint' && github.ref_type == 'tag'
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 30
+    # The owner approves this environment for every release. It only takes tags named v*.
+    environment: release
+    permissions:
+      contents: write # the draft release
+      id-token: write # the proof of origin
+      attestations: write # the proof of origin
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The built files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.files }}
+          path: dist/release/files
+          merge-multiple: true
+      - name: Package
+        run: ./release.ps1 -Step package
+      - name: Proof of origin
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/release/GlintSetup.exe
+            dist/release/Glint-windows-x64.zip
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ref = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:GITHUB_REF_NAME" | ConvertFrom-Json
+          $notes = if ($ref.object.type -eq "tag") { (gh api "repos/$env:GITHUB_REPOSITORY/git/tags/$($ref.object.sha)" | ConvertFrom-Json).message.Trim() } else { "" }
+          ./release.ps1 -Step draft -Notes $notes -Repo $env:GITHUB_REPOSITORY

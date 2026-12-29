@@ -1,0 +1,52 @@
+{
+  "note": "Hand-kept list of everything in or around Glint that someone else made, apart from the Rust crates (those are read from Cargo.lock by tools/third-party.js). Run `node tools/third-party.js` after changing this file or Cargo.lock. `text` names a file in third-party/texts that holds the licence as its publisher ships it.",
+  "groups": [
+    { "id": "app", "title": "Inside Glint" },
+    { "id": "tools", "title": "Programs Glint runs" },
+    { "id": "plugins", "title": "Subtitles plugin" },
+    { "id": "keystrokes", "title": "Keystrokes plugin" },
+    { "id": "ideas", "title": "Methods and looks" },
+    { "id": "web", "title": "Website" }
+  ],
+  "components": [
+    { "group": "app", "name": "Tauri", "by": "The Tauri Programme within The Commons Conservancy", "licence": "MIT or Apache-2.0", "url": "https://tauri.app", "use": "The app's window and the bridge between its interface and its engine.", "crate": "tauri" },
+    { "group": "app", "name": "Blur's frame blending maths", "by": "f0e (tekno)", "licence": "GPL-3.0", "url": "https://github.com/f0e/blur", "use": "The Motion blur page works out what Blur will do with code from Blur v2.23 (blur.py and weighting.py), rewritten in JavaScript in ui/blurpage.js. Blur's weighting thanks smoothie-rs (GPL-3.0) and HFR-Resampler (MIT). The licence text is Part 4." },
+    { "group": "app", "name": "windows-rs", "by": "Microsoft", "licence": "MIT or Apache-2.0", "url": "https://github.com/microsoft/windows-rs", "use": "Calls into Windows.", "crate": "windows" },
+    { "group": "app", "name": "cpal", "by": "The RustAudio contributors", "licence": "Apache-2.0", "url": "https://github.com/RustAudio/cpal", "use": "Records desktop and microphone sound.", "crate": "cpal" },
+    { "group": "app", "name": "nnnoiseless", "by": "Joe Neeman", "licence": "BSD-3-Clause", "url": "https://github.com/jneem/nnnoiseless", "use": "Microphone noise suppression. A Rust port of RNNoise.", "crate": "nnnoiseless" },
+    { "group": "app", "name": "RNNoise", "by": "Jean-Marc Valin, Mozilla, Xiph.Org Foundation, Amazon", "licence": "BSD-3-Clause", "url": "https://github.com/xiph/rnnoise", "use": "The noise suppression method and its trained model, used through nnnoiseless.", "text": "rnnoise.txt" },
+    { "group": "app", "name": "serde and serde_json", "by": "David Tolnay, Erick Tryzelaar", "licence": "MIT or Apache-2.0", "url": "https://serde.rs", "use": "Reads and writes settings and clip lists.", "crate": "serde" },
+    { "group": "app", "name": "Microsoft Edge WebView2 SDK", "by": "Microsoft", "licence": "BSD-3-Clause style", "url": "https://www.nuget.org/packages/Microsoft.Web.WebView2", "use": "WebView2Loader.dll, the file that ships beside Glint.exe.", "text": "webview2-sdk.txt" },
+    { "group": "app", "name": "Rust standard library", "by": "The Rust Project contributors", "licence": "MIT or Apache-2.0", "url": "https://github.com/rust-lang/rust", "use": "The basic library that every Rust program carries.", "text": "rust-std.txt" },
+    { "group": "app", "name": "MinGW-w64 runtime", "by": "The mingw-w64 project", "licence": "ZPL-2.1 and other free licences", "url": "https://www.mingw-w64.org", "use": "Start-up code and helper functions that the compiler links into Glint.exe and GlintSetup.exe, together with GCC's runtime library (GPL-3.0-or-later with the GCC Runtime Library Exception 3.1).", "text": "mingw-w64-runtime.txt" },
+    { "group": "app", "name": "Montserrat", "by": "Julieta Ulanovsky and the Montserrat Project Authors", "licence": "SIL Open Font License 1.1", "url": "https://github.com/JulietaUla/Montserrat", "use": "A text font in the editor (its ExtraBold weight, made from the variable font).", "text": "montserrat.txt" },
+    { "group": "app", "name": "Bebas Neue", "by": "Dharma Type (Ryoichi Tsunekawa)", "licence": "SIL Open Font License 1.1", "url": "https://github.com/dharmatype/Bebas-Neue", "use": "A text font in the editor.", "text": "bebas-neue.txt" },
+    { "group": "app", "name": "Permanent Marker", "by": "Font Diner", "licence": "Apache-2.0", "url": "https://fonts.google.com/specimen/Permanent+Marker", "use": "A text font in the editor.", "text": "permanent-marker.txt" },
+    { "group": "app", "name": "Simple Icons", "by": "The Simple Icons contributors", "licence": "CC0-1.0", "url": "https://simpleicons.org", "use": "The drawings of the NVIDIA and SteelSeries marks in the import dialog, and of the Twitch, YouTube, Kick and TikTok marks in the Stream plugin. The marks are trademarks of their owners." },
+    { "group": "app", "name": "Medal icon", "by": "Medal B.V.", "licence": "Trademark, used as Medal's brand page allows. Not under the GPL", "url": "https://medal.tv/brand", "use": "Names Medal in the import dialog. Glint is not sponsored or endorsed by Medal." },
+
+    { "group": "tools", "name": "FFmpeg", "by": "The FFmpeg developers. Windows build by Gyan Doshi", "licence": "GPL-3.0-or-later (this build)", "url": "https://ffmpeg.org", "source": "https://github.com/GyanD/codexffmpeg", "use": "Records, saves, edits and exports every clip. Glint runs it as a separate program. The installer downloads the full build from its publisher; the Microsoft Store version comes with the same files. That build includes x264, x265 and other libraries under their own licences." },
+    { "group": "tools", "name": "Blur", "by": "f0e (tekno)", "licence": "GPL-3.0", "url": "https://github.com/f0e/blur", "use": "Motion blur. Optional and not part of Glint: the installer downloads Blur's own installer from its publisher, and Glint runs blur-cli as a separate program." },
+    { "group": "tools", "name": "VapourSynth", "by": "Fredrik Mellbin and contributors", "licence": "LGPL-2.1", "url": "https://www.vapoursynth.com", "use": "Blur's video engine." },
+    { "group": "tools", "name": "SVPflow", "by": "SVP Team", "licence": "Freeware, closed source", "url": "https://www.svp-team.com", "use": "Frame interpolation inside Blur." },
+    { "group": "tools", "name": "RIFE", "by": "Megvii Inc. (Zhewei Huang and others). VapourSynth plugin by HolyWu and styler00dollar", "licence": "MIT", "url": "https://github.com/styler00dollar/VapourSynth-RIFE-ncnn-Vulkan", "use": "Frame interpolation inside Blur." },
+    { "group": "tools", "name": "BestSource", "by": "Fredrik Mellbin", "licence": "MIT", "url": "https://github.com/vapoursynth/bestsource", "use": "Reads video inside Blur." },
+    { "group": "tools", "name": "MVTools", "by": "dubhater and the MVTools authors", "licence": "GPL-2.0", "url": "https://github.com/dubhater/vapoursynth-mvtools", "use": "Motion estimation inside Blur." },
+    { "group": "tools", "name": "Microsoft Edge WebView2 Runtime", "by": "Microsoft", "licence": "Microsoft software licence terms", "url": "https://developer.microsoft.com/microsoft-edge/webview2", "use": "Draws Glint's interface. Part of Windows 11. On Windows 10 the installer downloads it from Microsoft when it is missing." },
+
+    { "group": "plugins", "name": "sherpa-onnx", "by": "The k2-fsa project (Next-gen Kaldi), Xiaomi Corporation", "licence": "Apache-2.0", "url": "https://github.com/k2-fsa/sherpa-onnx", "use": "The speech engine. Downloaded from its publisher when the Subtitles plugin is installed.", "text": "sherpa-onnx.txt" },
+    { "group": "plugins", "name": "ONNX Runtime", "by": "Microsoft", "licence": "MIT", "url": "https://github.com/microsoft/onnxruntime", "use": "Runs the speech models. Comes with sherpa-onnx.", "text": "onnxruntime.txt" },
+    { "group": "plugins", "name": "Parakeet TDT 0.6b v3", "by": "NVIDIA", "licence": "CC BY 4.0", "url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3", "use": "Speech model for English and European languages. Converted for sherpa-onnx by k2-fsa." },
+    { "group": "plugins", "name": "Whisper large-v3-turbo", "by": "OpenAI", "licence": "MIT", "url": "https://github.com/openai/whisper", "use": "Speech model for Korean, Japanese and other languages. Converted for sherpa-onnx by k2-fsa.", "text": "whisper.txt" },
+    { "group": "plugins", "name": "Silero VAD", "by": "Silero Team", "licence": "MIT", "url": "https://github.com/snakers4/silero-vad", "use": "Finds where someone is speaking.", "text": "silero-vad.txt" },
+
+    { "group": "keystrokes", "name": "Input overlay", "by": "girlglock", "licence": "GPL-3.0", "url": "https://github.com/girlglock/input-overlay", "use": "The key and mouse display of the Keystrokes plugin. It is not part of Glint: the plugin shows the page from overlay.girlglock.com in its own window, and its source code is at the link." },
+
+    { "group": "ideas", "name": "OBS Studio", "by": "The OBS Project and contributors", "licence": "GPL-2.0-or-later", "url": "https://obsproject.com", "source": "https://github.com/obsproject/obs-studio", "use": "The model for the Record and Stream pages: scenes, sources, docks, mixer and studio mode. None of its code is in Glint." },
+    { "group": "ideas", "name": "CTT Upscaler", "by": "Couleur Tweak Tips", "licence": "No licence stated. Glint uses the method, not the script", "url": "https://ctt.cx/video/ffmpeg/upscaling", "use": "Upscale for YouTube follows its filter and encoder settings." },
+    { "group": "ideas", "name": "Nord", "by": "Sven Greb", "licence": "MIT", "url": "https://www.nordtheme.com", "use": "The Nord theme uses colours from the Nord palette.", "text": "nord.txt" },
+
+    { "group": "web", "name": "Geist", "by": "Vercel and the Geist Project Authors", "licence": "SIL Open Font License 1.1", "url": "https://github.com/vercel/geist-font", "use": "The website's typeface, served from glintclip.com.", "text": "geist.txt" },
+    { "group": "web", "name": "Unbounded", "by": "The Unbounded Project Authors", "licence": "SIL Open Font License 1.1", "url": "https://github.com/googlefonts/unbounded", "use": "The Glint wordmark in the website footer is drawn from Unbounded Black.", "text": "unbounded.txt" }
+  ]
+}

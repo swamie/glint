@@ -1,0 +1,21 @@
+"use strict";
+glintAddLanguage("el", "Ελληνικά", {
+  "App": "Εφαρμογή",
+  "Interface": "Διεπαφή",
+  "Sounds": "Ήχοι",
+  "Window": "Παράθυρο",
+  "Exports": "Εξαγωγές",
+  "Library and clips": "Βιβλιοθήκη και κλιπ",
+  "Recordings": "Εγγραφές",
+  "Clip format": "Μορφή κλιπ",
+  "Some apps and sites only play MP4": "Κάποιες εφαρμογές και ιστοσελίδες παίζουν μόνο MP4",
+  "Silent while the clip sound is off": "Δεν ακούγεται όσο ο ήχος κλιπ είναι κλειστός",
+  "Only a part of the file plays. Choose it again to play all of it": "Παίζει μόνο μέρος του αρχείου. Διαλέξτε το ξανά για να παίζει ολόκληρο",
+  "No file chosen": "Δεν έχει επιλεγεί αρχείο",
+  "Choose a file…": "Επιλογή αρχείου…",
+  "Everything you hear on these headphones or speakers": "Όλα όσα ακούτε σε αυτά τα ακουστικά ή ηχεία",
+  "Search results": "Αποτελέσματα αναζήτησης",
+  "Open this page": "Άνοιγμα αυτής της σελίδας",
+  "Open Components": "Άνοιγμα Στοιχείων",
+  "<b>ffmpeg.exe was not found.</b> Glint needs ffmpeg 8 or newer.": "<b>Το ffmpeg.exe δεν βρέθηκε.</b> Το Glint χρειάζεται ffmpeg 8 ή νεότερο.",
+});

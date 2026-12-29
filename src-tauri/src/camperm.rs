@@ -1,0 +1,54 @@
+//! A page in the window that opens a camera makes WebView2 raise
+//! PermissionRequested. Left alone, WebView2 shows its browser prompt ("http://tauri.localhost
+//! wants to use your cameras") and remembers the answer in its profile.
+use crate::core::Core;
+use std::sync::Arc;
+use tauri::{Runtime, WebviewWindow};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2PermissionRequestedEventArgs3, ICoreWebView2Profile4, ICoreWebView2_13, COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
+};
+use webview2_com::{PermissionRequestedEventHandler, SetPermissionStateCompletedHandler};
+use windows_core_wv::{Interface, HSTRING};
+
+const ORIGINS: [&str; 2] = ["http://tauri.localhost", "https://tauri.localhost"];
+
+/// On an older WebView2 the browser's own prompt stays.
+pub fn install<R: Runtime>(window: &WebviewWindow<R>, core: Arc<Core>) {
+    let done = window.with_webview(move |wv| unsafe {
+        let Ok(web) = wv.controller().CoreWebView2() else {
+            return crate::util::log("camera: the window's WebView2 was not reachable");
+        };
+        if let Ok(profile) = web.cast::<ICoreWebView2_13>().and_then(|w| w.Profile()).and_then(|p| p.cast::<ICoreWebView2Profile4>()) {
+            for origin in ORIGINS {
+                for kind in [COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE] {
+                    let _ = profile.SetPermissionState(kind, &HSTRING::from(origin), COREWEBVIEW2_PERMISSION_STATE_DEFAULT, &SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(()))));
+                }
+            }
+        }
+        let mut token = 0i64;
+        let added = web.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                if kind != COREWEBVIEW2_PERMISSION_KIND_CAMERA && kind != COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+                    return Ok(());
+                }
+                let allow = kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA && crate::plugins::camera_allowed(&core.settings());
+                args.SetState(if allow { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DENY })?;
+                if let Ok(a3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                    let _ = a3.SetSavesInProfile(false);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+        if added.is_err() {
+            crate::util::log("camera: could not take over the window's camera requests");
+        }
+    });
+    if done.is_err() {
+        crate::util::log("camera: the window's WebView2 was not reachable");
+    }
+}

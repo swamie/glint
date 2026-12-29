@@ -1,0 +1,29 @@
+# Build output
+/src-tauri/target/
+/src-tauri/gen/
+/dist/
+
+/.claude/*
+!/.claude/skills/
+
+# Left behind by an update
+*.old
+
+# Secrets
+/src-tauri/bug-webhook.txt
+*.key
+*.pfx
+*.p12
+.env
+.env.*
+.dev.vars
+
+# Test recordings
+/tools/player_test.mp4
+
+__pycache__/
+*.pyc
+/src-tauri/Videos/
+
+/tools/node_modules
+/tools/.plugins-test.png

@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glint · Memory and comparison</title>
+<meta name="description" content="How much memory Glint uses, and a comparison with Medal, the NVIDIA app and Outplayed.">
+<meta name="theme-color" content="#070a10">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="footer.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="./" aria-label="Glint, home">
+      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><path d="M21 4l4.2 13.8L39 22l-13.8 4.2L21 40l-4.2-13.8L3 22l13.8-4.2z"/><path class="spark" d="M38 3l1.8 5.2L45 10l-5.2 1.8L38 17l-1.8-5.2L31 10l5.2-1.8z"/></svg>
+      <span>Glint</span>
+      <span class="brand-ver" data-version hidden></span>
+    </a>
+    <nav class="nav-links" aria-label="Sections">
+      <a href="#parts">Where it goes</a>
+      <a href="#calc">Calculator</a>
+      <a href="#compare">Comparison</a>
+      <a href="#check">Check it</a>
+    </nav>
+    <div class="nav-end">
+      <a class="nav-gh" href="./">Home</a>
+      <a class="btn btn-solid btn-sm" href="https://github.com/swamie/glint/releases/latest/download/GlintSetup.exe" data-dl>Download Glint</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="page-hero">
+  <div class="wrap">
+    <p class="label"><span>I</span>Memory</p>
+    <h1>How much memory Glint uses</h1>
+    <p class="lede">Measured figures for the replay buffer, the encoder and the app, and a calculator for your own settings.</p>
+  </div>
+</section>
+
+<section class="mem-parts" id="parts">
+  <div class="wrap">
+    <div class="mem-head">
+      <p class="label"><span>II</span>Where it goes</p>
+      <h2>Most of it is the replay buffer</h2>
+    </div>
+
+    <div class="stage mem-stack-stage">
+      <div class="panel mem-stack">
+        <div class="ms-row">
+          <div class="ms-name"><b>Replay buffer</b><small>the footage itself</small></div>
+          <div class="ms-bar"><i class="ms-buf" style="--w: 100%"><span>3.98 GB on disk</span></i><i class="ms-ram" style="--w: 5%"><span>199 MB in RAM</span></i></div>
+          <p class="ms-note">10 minutes at 50 Mbps, with sound. By default the newest 30 seconds are in RAM and the rest is on disk. You can also keep all of it in RAM or on disk.</p>
+        </div>
+        <div class="ms-row">
+          <div class="ms-name"><b>Encoder</b><small>ffmpeg, on the graphics card</small></div>
+          <div class="ms-bar"><i class="ms-enc" style="--w: 3.3%"><span>95 to 131 MB</span></i></div>
+          <p class="ms-note">Measured while buffering, from 1080 × 720 to 2160 × 1440, 60 to 280 fps.</p>
+        </div>
+        <div class="ms-row">
+          <div class="ms-name"><b>Glint itself</b><small>recorder, hotkeys, tray</small></div>
+          <div class="ms-bar"><i class="ms-app" style="--w: .4%"><span>17 MB</span></i></div>
+          <p class="ms-note">The program without its window.</p>
+        </div>
+      </div>
+    </div>
+    <p class="mem-fine">Measured on one PC: RTX 5060 Ti, Core i5-11600, Windows 11, 2160 × 1440 at 280 Hz, with video, desktop sound and microphone. The bars are to scale.</p>
+  </div>
+</section>
+
+<section class="mem-why">
+  <div class="wrap">
+    <div class="mem-head">
+      <p class="label"><span>III</span>How</p>
+      <h2>How Glint keeps it small</h2>
+    </div>
+    <ol class="why-grid">
+      <li>
+        <b>Recent seconds in RAM, the rest on disk</b>
+        <p>The newest 30 seconds stay in RAM (you can pick 15 seconds to 2 minutes). Older footage goes to temporary files.</p>
+      </li>
+      <li>
+        <b>No browser engine in the background</b>
+        <p>The window uses WebView2, the engine Windows already has. Closing the window frees its memory. The recorder is written in Rust.</p>
+      </li>
+      <li>
+        <b>A still screen uses almost no space</b>
+        <p>When the picture does not change, nothing new is encoded. Silent audio is not written.</p>
+      </li>
+      <li>
+        <b>The graphics card encodes</b>
+        <p>Video is encoded by NVENC, AMF or Quick Sync, and the buffer holds the compressed video. Without a hardware encoder Glint uses the processor.</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section class="mem-calc" id="calc">
+  <div class="wrap">
+    <div class="mem-head">
+      <p class="label"><span>IV</span>Calculator</p>
+      <h2>Memory for your settings</h2>
+      <p class="mem-sub">A buffer's size is bitrate times length.</p>
+    </div>
+
+    <div class="stage calc-stage">
+      <div class="panel calc" data-calc>
+        <div class="calc-in">
+          <label class="calc-field">
+            <span>Bitrate <output data-out="rate">50 Mbps</output></span>
+            <input type="range" min="5" max="100" step="5" value="50" data-in="rate">
+          </label>
+          <label class="calc-field">
+            <span>Buffer length <output data-out="len">10 min</output></span>
+            <input type="range" min="0" max="7" step="1" value="4" data-in="len">
+          </label>
+          <div class="calc-field">
+            <span>Keep the buffer in</span>
+            <div class="calc-seg" role="radiogroup" aria-label="Keep the buffer in">
+              <button type="button" role="radio" aria-checked="true" data-mode="mixed">RAM + disk</button>
+              <button type="button" role="radio" aria-checked="false" data-mode="ram">RAM only</button>
+              <button type="button" role="radio" aria-checked="false" data-mode="disk">Disk only</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="calc-out" aria-live="polite">
+          <div class="calc-big">
+            <div><small>In RAM</small><b data-res="ram">—</b></div>
+            <div><small>On disk</small><b data-res="disk">—</b></div>
+          </div>
+          <div class="calc-bar" aria-hidden="true"><i class="cb-ram" data-bar="ram"></i><i class="cb-disk" data-bar="disk"></i></div>
+          <div class="calc-legend" aria-hidden="true"><span class="lg-ram">RAM</span><span class="lg-disk">Disk</span></div>
+          <p class="calc-total">Glint in total: <b data-res="total">—</b> of RAM, with the encoder and the program.</p>
+        </div>
+      </div>
+    </div>
+    <p class="mem-fine">The calculator assumes the bitrate is used in full; a quiet screen fills the buffer more slowly. Desktop sound and microphone add about 0.38 MB a second, as measured. In Disk only, RAM keeps about one second of video and ten of audio. The encoder figure is the 131 MB measured at 2160 × 1440.</p>
+  </div>
+</section>
+
+<section class="mem-compare" id="compare">
+  <div class="wrap">
+    <div class="mem-head">
+      <p class="label"><span>V</span>Comparison</p>
+      <h2>Glint, Medal, the NVIDIA app and Outplayed</h2>
+      <p class="mem-sub">None of the other three publishes memory figures with a method, so the table has none.</p>
+    </div>
+
+    <div class="cmp-scroll" tabindex="0" role="region" aria-label="Comparison table">
+      <table class="cmp">
+        <thead>
+          <tr><th scope="col"><span class="sr">Question</span></th><th scope="col" class="cmp-glint">Glint</th><th scope="col">Medal</th><th scope="col">NVIDIA app</th><th scope="col">Outplayed</th></tr>
+        </thead>
+        <tbody>
+          <tr class="cmp-group"><th colspan="5" scope="colgroup">Memory and recording</th></tr>
+          <tr><th scope="row">Where the replay buffer is kept</th><td class="cmp-glint"><i class="y"></i>RAM and disk by default; all RAM or all disk</td><td><i class="y"></i>RAM or disk, your choice</td><td><i class="p"></i>Disk (temporary files)</td><td><i class="y"></i>RAM by default; disk option</td></tr>
+          <tr><th scope="row">Memory figures published with a method</th><td class="cmp-glint"><i class="y"></i>Yes, in the manual</td><td><i class="n"></i>None found</td><td><i class="n"></i>None found</td><td><i class="n"></i>None found</td></tr>
+          <tr><th scope="row">Interface while you play</th><td class="cmp-glint"><i class="y"></i>Closed; window engine freed</td><td><i class="q"></i>Electron app; not documented</td><td><i class="q"></i>Not documented</td><td><i class="q"></i>Runs inside the Overwolf client</td></tr>
+          <tr><th scope="row">Graphics cards</th><td class="cmp-glint"><i class="y"></i>NVIDIA, AMD, Intel; processor fallback</td><td><i class="y"></i>NVIDIA, AMD, Intel</td><td><i class="n"></i>GeForce only</td><td><i class="y"></i>NVIDIA, AMD, Intel</td></tr>
+          <tr><th scope="row">Record only the game's window</th><td class="cmp-glint"><i class="y"></i>Yes, GAME mode</td><td><i class="y"></i>Yes, game capture</td><td><i class="q"></i>Not documented</td><td><i class="p"></i>In supported games</td></tr>
+          <tr><th scope="row">Separate audio tracks</th><td class="cmp-glint"><i class="y"></i>Game, desktop, microphone</td><td><i class="y"></i>Game, microphone, Discord</td><td><i class="p"></i>Microphone apart</td><td><i class="q"></i>Not documented</td></tr>
+          <tr><th scope="row">Automatic clips of kills and highlights</th><td class="cmp-glint"><i class="n"></i>No</td><td><i class="y"></i>Yes, about 15 games</td><td><i class="y"></i>Yes, supported games</td><td><i class="y"></i>Yes, supported games</td></tr>
+
+          <tr class="cmp-group"><th colspan="5" scope="colgroup">Editing and sharing</th></tr>
+          <tr><th scope="row">Timeline editor</th><td class="cmp-glint"><i class="y"></i>Yes</td><td><i class="y"></i>Yes</td><td><i class="n"></i>No editor documented</td><td><i class="p"></i>Trim and combine; full editor paid</td></tr>
+          <tr><th scope="row">Vertical 9:16 export</th><td class="cmp-glint"><i class="y"></i>Yes, with saved layouts</td><td><i class="y"></i>Yes</td><td><i class="q"></i>Not documented</td><td><i class="q"></i>Not documented</td></tr>
+          <tr><th scope="row">Cloud upload and share links</th><td class="cmp-glint"><i class="n"></i>No, files only</td><td><i class="y"></i>Yes; auto sync paid</td><td><i class="n"></i>No</td><td><i class="y"></i>Yes, hosted for 3 to 12 months</td></tr>
+          <tr><th scope="row">Phone apps</th><td class="cmp-glint"><i class="n"></i>No</td><td><i class="y"></i>Android and iOS</td><td><i class="n"></i>No</td><td><i class="n"></i>No</td></tr>
+
+          <tr class="cmp-group"><th colspan="5" scope="colgroup">Cost and trust</th></tr>
+          <tr><th scope="row">Price</th><td class="cmp-glint"><i class="y"></i>Free</td><td><i class="p"></i>Free; Premium tier</td><td><i class="y"></i>Free</td><td><i class="p"></i>Free; Premium tier</td></tr>
+          <tr><th scope="row">Ads in the free version</th><td class="cmp-glint"><i class="y"></i>None</td><td><i class="n"></i>Yes</td><td><i class="y"></i>None found</td><td><i class="n"></i>Yes</td></tr>
+          <tr><th scope="row">Account to record</th><td class="cmp-glint"><i class="y"></i>None</td><td><i class="q"></i>Asked for at setup</td><td><i class="y"></i>Not needed</td><td><i class="p"></i>Not needed; watermark without a free login</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="cmp-key" aria-hidden="true"><span><i class="y"></i>Yes</span><span><i class="p"></i>In part</span><span><i class="n"></i>No</span><span><i class="q"></i>Not documented</span></div>
+
+    <details class="sources">
+      <summary>Sources, checked November 2026</summary>
+      <ul>
+        <li>Medal: <a href="https://support.medal.tv/support/solutions/articles/48001165759-what-is-the-recording-buffer-" rel="noopener">recording buffer</a>, <a href="https://support.medal.tv/support/solutions/articles/48001218475-medal-premium-faq" rel="noopener">Premium FAQ</a>, <a href="https://support.medal.tv/support/solutions/articles/48001167701" rel="noopener">auto clipping</a>, <a href="https://support.medal.tv/support/solutions/articles/48001275437-medal-s-advanced-video-editor" rel="noopener">editor</a>, <a href="https://support.medal.tv/support/solutions/articles/48001220265-9-16-video-cropping" rel="noopener">9:16</a>, <a href="https://medal.tv/features/separate-audio-tracks" rel="noopener">audio tracks</a>, <a href="https://support.medal.tv/support/solutions/articles/48001157616-how-to-choose-your-recording-method" rel="noopener">recording method</a>, <a href="https://support.medal.tv/support/solutions/articles/48001147502-what-is-medal-and-how-to-create-an-account" rel="noopener">account</a>, <a href="https://jobs.generalcatalyst.com/companies/medal/jobs/95111708-senior-staff-software-engineer-game-integrations" rel="noopener">Electron (job posting)</a>.</li>
+        <li>NVIDIA app: <a href="https://www.nvidia.com/en-us/geforce/news/nvidia-app-download-and-features/" rel="noopener">features and login</a>, <a href="https://www.nvidia.com/en-us/software/nvidia-app/faq/" rel="noopener">FAQ (GPUs)</a>, <a href="https://www.nvidia.com/en-au/geforce/news/nvidia-app-beta-download/" rel="noopener">sharing removed</a>, <a href="https://shacknews.com/article/142202/change-shadowplay-save-file-location-nvidia-app" rel="noopener">temporary files location</a>.</li>
+        <li>Outplayed: <a href="https://support.overwolf.com/support/solutions/articles/9000209065-outplayed-faq" rel="noopener">FAQ (RAM buffer)</a>, <a href="https://support.overwolf.com/support/solutions/articles/9000240941-outplayed-account-plans" rel="noopener">account plans</a>, <a href="https://www.overwolf.com/app/Overwolf-Outplayed" rel="noopener">app page (ads)</a>, <a href="https://support.overwolf.com/support/solutions/articles/9000178267-overwolf-recording-minimum-requirements" rel="noopener">encoders</a>, <a href="https://dev.overwolf.com/ow-native/getting-started/onboarding-resources/framework-overview" rel="noopener">Overwolf framework</a>.</li>
+        <li>Glint: <a href="https://github.com/swamie/glint#readme" rel="noopener">the manual</a>, sections Replay buffer and Measured.</li>
+      </ul>
+      <p>Products change. If a row is out of date, <a href="https://github.com/swamie/glint/issues" rel="noopener">say so on GitHub</a> and it will be fixed.</p>
+    </details>
+  </div>
+</section>
+
+<section class="mem-check" id="check">
+  <div class="wrap check-in">
+    <div class="mem-head">
+      <p class="label"><span>VI</span>Check it</p>
+      <h2>Measure it on your PC</h2>
+      <p class="mem-sub">Compare clippers with the same settings.</p>
+    </div>
+    <ol class="steps">
+      <li><b>Match the settings</b><span>Resolution, frame rate, bitrate and buffer length.</span></li>
+      <li><b>Play for ten minutes</b><span>Measure once the buffer is full, in the same game.</span></li>
+      <li><b>Open Task Manager, Details</b><span>Right-click a column header, Select columns, tick Memory (private working set).</span></li>
+      <li><b>Add up every process</b><span>Include helpers and the encoder. Glint's status bar shows its own total.</span></li>
+    </ol>
+  </div>
+</section>
+
+<section class="close">
+  <div class="wrap close-in">
+    <svg class="close-mark" viewBox="0 0 48 48" aria-hidden="true"><path d="M21 4l4.2 13.8L39 22l-13.8 4.2L21 40l-4.2-13.8L3 22l13.8-4.2z"/><path class="spark" d="M38 3l1.8 5.2L45 10l-5.2 1.8L38 17l-1.8-5.2L31 10l5.2-1.8z"/></svg>
+    <h2>Get Glint</h2>
+    <div class="hero-actions">
+      <a class="btn btn-solid" href="https://github.com/swamie/glint/releases/latest/download/GlintSetup.exe">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>Download for Windows
+      </a>
+      <a class="btn btn-line" href="./">Back to the start</a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="gfoot">
+  <div class="wrap">
+    <div class="gfoot-top">
+      <div class="gfoot-side">
+        <a class="gfoot-logo" href="./" aria-label="Glint, home">
+          <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M21 4l4.2 13.8L39 22l-13.8 4.2L21 40l-4.2-13.8L3 22l13.8-4.2z"/><path d="M38 3l1.8 5.2L45 10l-5.2 1.8L38 17l-1.8-5.2L31 10l5.2-1.8z"/></svg>
+        </a>
+        <p class="gfoot-label" data-i18n="links">Links</p>
+        <div class="gfoot-icons">
+          <a href="https://github.com/swamie/glint" rel="noopener" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.5a10.5 10.5 0 0 0-3.32 20.46c.53.1.72-.23.72-.5v-1.96c-2.92.63-3.54-1.24-3.54-1.24-.48-1.21-1.17-1.54-1.17-1.54-.95-.65.07-.64.07-.64 1.06.08 1.61 1.08 1.61 1.08.94 1.6 2.46 1.14 3.06.87.1-.68.37-1.14.67-1.4-2.33-.27-4.78-1.17-4.78-5.19 0-1.15.41-2.08 1.08-2.82-.11-.26-.47-1.33.1-2.78 0 0 .88-.28 2.89 1.08a10 10 0 0 1 5.26 0c2-1.36 2.88-1.08 2.88-1.08.58 1.45.22 2.52.11 2.78.67.74 1.08 1.67 1.08 2.82 0 4.03-2.46 4.92-4.8 5.18.38.33.72.97.72 1.96v2.9c0 .28.19.6.73.5A10.5 10.5 0 0 0 12 1.5z"/></svg></a>
+          <a href="https://github.com/swamie/glint/releases/latest/download/GlintSetup.exe" data-dl aria-label="Download" title="Download" data-i18n-title="download"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ln" d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></a>
+          <a href="https://github.com/swamie/glint/releases" rel="noopener" aria-label="What's new" title="What's new" data-i18n-title="whatsnew"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ln" d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8a1 1 0 0 1 0 1.4l-7.1 7.1a1 1 0 0 1-1.4 0z"/><circle cx="8" cy="8" r="1.4" fill="currentColor"/></svg></a>
+          <a href="https://github.com/swamie/glint/issues" rel="noopener" aria-label="Report a bug" title="Report a bug" data-i18n-title="bug"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ln" d="M8.5 8.5a3.5 3.5 0 0 1 7 0M7 10.5h10v4.5a5 5 0 0 1-10 0zM12 20v-6M3.5 13H7M17 13h3.5M4.5 19.5 7.5 17M19.5 19.5 16.5 17M4.5 7 7.5 9.5M19.5 7 16.5 9.5"/></svg></a>
+        </div>
+      </div>
+      <nav class="gfoot-col" aria-label="Product">
+        <b data-i18n="product">Product</b>
+        <a href="https://github.com/swamie/glint/releases/latest/download/GlintSetup.exe" data-dl data-i18n="download">Download</a>
+        <a href="https://github.com/swamie/glint/tree/main/plugins" rel="noopener" data-i18n="plugins">Plugins</a>
+        <a href="https://github.com/swamie/glint/releases" rel="noopener" data-i18n="whatsnew">What's new</a>
+      </nav>
+      <nav class="gfoot-col" aria-label="Resources">
+        <b data-i18n="resources">Resources</b>
+        <a href="https://github.com/swamie/glint/blob/main/docs/guide.md" rel="noopener" data-i18n="guide">Guide</a>
+        <a href="memory.html" data-i18n="memory">Memory and comparison</a>
+        <a href="credits.html" data-i18n="credits">Credits</a>
+        <a href="https://github.com/swamie/glint/issues" rel="noopener" data-i18n="bug">Report a bug</a>
+      </nav>
+      <nav class="gfoot-col" aria-label="Developers">
+        <b data-i18n="source">Developers</b>
+        <a href="https://github.com/swamie/glint" rel="noopener" data-i18n="sourcecode">Source code</a>
+        <a href="https://github.com/swamie/glint/blob/main/LICENSE" rel="noopener" data-i18n="licence">Licence</a>
+        <a href="https://github.com/swamie/glint/blob/main/plugins/README.md" rel="noopener" data-i18n="writeplugin">Write a plugin</a>
+      </nav>
+    </div>
+    <svg class="wordmark" viewBox="33 -925 3071 943" aria-hidden="true"><path d="M840 -324Q836 -258 812.5 -196.5Q789 -135 743.5 -86.5Q698 -38 628.0 -10.0Q558 18 462 18Q375 18 297.5 -7.0Q220 -32 160.5 -81.5Q101 -131 67.0 -204.5Q33 -278 33 -375Q33 -472 67.0 -545.5Q101 -619 162.0 -668.5Q223 -718 303.0 -743.0Q383 -768 476 -768Q606 -768 698.5 -729.5Q791 -691 847.5 -624.0Q904 -557 922 -469H663Q654 -497 627.5 -516.5Q601 -536 563.0 -546.5Q525 -557 478 -557Q420 -557 378.0 -537.5Q336 -518 313.5 -478.0Q291 -438 291 -375Q291 -311 316.5 -269.0Q342 -227 389.5 -207.0Q437 -187 502 -187Q565 -187 614.0 -201.5Q663 -216 693.5 -246.5Q724 -277 731 -324Z M518 -224V-401H928V0H749L711 -287L756 -224Z M1024 -770H1278V0H1024Z M1374 -587 1501 -561 1628 -587V0H1374Z M1697 -575H1951L1991 -330V0H1737V-369Z M2190 -593Q2274 -593 2333.0 -559.5Q2392 -526 2423.5 -465.5Q2455 -405 2455 -324V0H2201V-288Q2201 -336 2174.5 -362.0Q2148 -388 2100 -388Q2066 -388 2041.5 -374.5Q2017 -361 2004.0 -335.5Q1991 -310 1991 -274L1916 -312Q1930 -406 1970.0 -468.5Q2010 -531 2067.0 -562.0Q2124 -593 2190 -593Z M2502 -390V-499L2615 -556L2726 -732H2869V-575H3094V-390H2869V-272Q2869 -217 2890.0 -194.5Q2911 -172 2976 -172Q3016 -172 3047.5 -177.5Q3079 -183 3104 -191V-7Q3070 3 3020.5 10.5Q2971 18 2917 18Q2815 18 2748.0 -12.5Q2681 -43 2648.0 -101.0Q2615 -159 2615 -239V-390Z"/><path transform="translate(1303.6 -958.8) scale(9.4)" d="M21 4l4.2 13.8L39 22l-13.8 4.2L21 40l-4.2-13.8L3 22l13.8-4.2z"/></svg>
+    <p class="gfoot-note" data-i18n="footnote">Free and open source. Game names belong to their owners.</p>
+  </div>
+</footer>
+
+
+<script src="main.js" defer></script>
+<script src="memory.js" defer></script>
+</body>
+</html>

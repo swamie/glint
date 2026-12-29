@@ -1,0 +1,55 @@
+# Builds and tests Glint on Windows for every pull request and every push to main. Publishes nothing.
+# It only runs in swamie/glint: elsewhere the machines may cost money.
+name: Windows
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  public:
+    name: Fit to be public
+    if: github.repository == 'swamie/glint'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: No keys, private files or own runners, and the plugin list matches the plugins
+        run: node tools/public-check.js
+  windows:
+    name: Build and unit tests
+    if: github.repository == 'swamie/glint'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      # Faster than a real release build, and enough to see that it builds.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (GNU) and MinGW
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-x86_64-gcc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Unit tests
+        working-directory: src-tauri
+        run: |
+          cargo test --locked --bin glint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --bin glint --features store
+      - name: The files of a release
+        run: ./release.ps1 -NoPublish -FreshSetup

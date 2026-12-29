@@ -1,0 +1,20 @@
+"use strict";
+glintAddLanguage("el", "Ελληνικά", {
+  "Any clip": "Όλα τα κλιπ",
+  "Not edited": "Χωρίς επεξεργασία",
+  "Trimmed": "Κομμένα",
+  "Blurred": "Με Blur",
+  "Trimmed and blurred": "Κομμένα και με Blur",
+  "Edited in the editor": "Επεξεργασμένα στον επεξεργαστή",
+  "Show clips by how they were made": "Εμφάνιση κλιπ ανάλογα με το πώς φτιάχτηκαν",
+  "Duplicates": "Διπλότυπα",
+  "Exact copies": "Ακριβή αντίγραφα",
+  "Same moment": "Ίδια στιγμή",
+  "Show duplicate clips": "Εμφάνιση διπλότυπων κλιπ",
+  "{n} extra copies": "{n} περιττά αντίγραφα",
+  "1 extra copy": "1 περιττό αντίγραφο",
+  "Select extra copies": "Επιλογή περιττών αντιγράφων",
+  "Selects every copy except one per group. Favorites are kept first.": "Επιλέγει όλα τα αντίγραφα εκτός από ένα ανά ομάδα. Τα αγαπημένα κρατιούνται πρώτα.",
+  "Looking for exact copies…": "Αναζήτηση ακριβών αντιγράφων…",
+  "No duplicates found": "Δεν βρέθηκαν διπλότυπα",
+});

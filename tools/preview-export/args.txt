@@ -1,0 +1,2298 @@
+## Blur: a color block on a black and white look
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,colorchannelmixer=rr=0.21300:rg=0.71500:rb=0.07200:gr=0.21300:gg=0.71500:gb=0.07200:br=0.21300:bg=0.71500:bb=0.07200,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[vf];
+  [vf]split=2[fxtm][fxts];
+  [fxts]scale=in_color_matrix=bt709:in_range=tv:flags=bicubic,format=gbrp,sendcmd=c='0-6 [expr] colorchannelmixer@fxt rr 1+0.2*0.8,[expr] colorchannelmixer@fxt gg 1+0.02*0.8,[expr] colorchannelmixer@fxt bb 1+-0.2*0.8;
+  6-20 [expr] colorchannelmixer@fxt rr 1+0.2*0,[expr] colorchannelmixer@fxt gg 1+0.02*0,[expr] colorchannelmixer@fxt bb 1+-0.2*0;
+  ',colorchannelmixer@fxt=rr=1:gg=1:bb=1:enable='between(t,0,6.001)',scale=out_color_matrix=bt709:out_range=tv:flags=bicubic[fxtg];
+  [fxtm][fxtg]overlay=0:0:enable='between(t,0,6.001)'[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset ultrafast
+-crf 12
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## Blur: a colored canvas on a black and white look
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,colorchannelmixer=rr=0.21300:rg=0.71500:rb=0.07200:gr=0.21300:gg=0.71500:gb=0.07200:br=0.21300:bg=0.71500:bb=0.07200,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[vc];
+  [vc]split=2[cb][cp0];
+  [cb]crop=2:2:0:0,lutyuv=y=77:u=110:v=178,scale=1080:1920:flags=neighbor,setsar=1[cbg];
+  [cp0]crop=1280:720:0:0,scale=1080:608,setsar=1[cq0];
+  [cbg][cq0]overlay=0:656[cv0];
+  [cv0]format=yuv420p,setsar=1[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset ultrafast
+-crf 12
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## Blur: a crossfade under a look
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 6.000000 -t 1.100 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]setpts=(PTS-STARTPTS)/1+6/TB,scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[x0v];
+  [x0v]format=rgba,fade=t=out:st=6.0000:d=0.6000:alpha=1,scale=1280:720[op0];
+  [vb][op0]overlay=0:0:enable='between(t,6.0000,6.6000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset ultrafast
+-crf 12
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## Blur: a look on the whole edit
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset ultrafast
+-crf 12
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## Blur: red text on a black and white look
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-f image2 -pattern_type none -i <tmp>/overlays/<id1>-cut.png
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,colorchannelmixer=rr=0.21300:rg=0.71500:rb=0.07200:gr=0.21300:gg=0.71500:gb=0.07200:br=0.21300:bg=0.71500:bb=0.07200,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[vb];
+  [2:v]format=rgba[op0];
+  [vb][op0]overlay=192:92:enable='between(t,0.0000,4.0000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset ultrafast
+-crf 12
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## a freeze, a gap and a cut
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 3.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.999500 -t 4.500500 -i <src>
+-threads <cores> -reinit_filter 0 -ss 6.999500 -t 1.500500 -i <src>
+-threads <cores> -reinit_filter 0 -ss 9.999500 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.999500 -t 1.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=2.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,trim=end=4.000000,setpts='(4.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB'[v1];
+  [2:V:0]setsar=sar:max=65535,trim=end=1.000000,setpts='(9.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB'[v2];
+  [3:V:0]setsar=sar:max=65535,setpts='(10.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v3];
+  [v0][v1][v2][v3]interleave=nb_inputs=4[vj];
+  [vj]trim=end=20.016667,format=yuv420p,setparams=colorspace=bt709:range=tv[vk];
+  [4:V:0]setsar=sar:max=65535,trim=end_frame=1,setpts=0,loop=loop=29:size=1:start=0,format=yuv420p,setparams=colorspace=bt709:range=tv,settb=AVTB,setpts=N/30/TB+3.000000/TB[vg0];
+  color=c=black:s=1280x720:r=30:d=1.000000,format=yuv420p,lutyuv=y=16:u=128:v=128,setsar=1,setparams=colorspace=bt709:range=tv,settb=AVTB,setpts=PTS+8.000000/TB[vg1];
+  [vk][vg0][vg1]interleave=nb_inputs=3,trim=end=20.016667,format=yuv420p[v];
+  [5:a:0]asplit=4[t0c0][t0c1][t0c2][t0c3];
+  [t0c0]atrim=start=0.000000:end=3.000000,asetpts=PTS-STARTPTS[t0s0];
+  anullsrc=r=48000:cl=mono,atrim=end_sample=48000[t0g1];
+  [t0c1]atrim=start=3.000000:end=7.000000,asetpts=PTS-STARTPTS[t0s1];
+  anullsrc=r=48000:cl=mono,atrim=end_sample=48000[t0g2];
+  [t0c2]atrim=start=7.000000:end=8.000000,asetpts=PTS-STARTPTS[t0s2];
+  [t0c3]atrim=start=10.000000,asetpts=PTS-STARTPTS[t0s3];
+  [t0s0][t0g1][t0s1][t0g2][t0s2][t0s3]concat=n=6:v=0:a=1,anull[a0]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,19.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## a piece at 0.5x and one at 3x
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 4.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 3.999500 -t 4.500500 -i <src>
+-threads <cores> -reinit_filter 0 -ss 7.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=3.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000))/0.500000)/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,trim=end=4.000000,setpts='(8.000000+if(eq(N,0),0,max(0,T-0.000500))/3.000000)/1.000000/TB'[v1];
+  [2:V:0]setsar=sar:max=65535,setpts='(9.333333+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v2];
+  [v0][v1][v2]interleave=nb_inputs=3[vj];
+  [vj]trim=end=21.350000,select='if(gte(t,ld(0)-0.0002),st(0,max(ld(0),t-1/30)+1/30)*0+1,0)',format=yuv420p[v];
+  [3:a:0]asplit=3[t0c0][t0c1][t0c2];
+  [t0c0]atrim=start=0.000000:end=4.000000,asetpts=PTS-STARTPTS,atempo=0.500000,apad=whole_dur=8.000000,atrim=end=8.000000[t0s0];
+  [t0c1]atrim=start=4.000000:end=8.000000,asetpts=PTS-STARTPTS,atempo=2,atempo=1.500000,apad=whole_dur=1.333333,atrim=end=1.333333[t0s1];
+  [t0c2]atrim=start=8.000000,asetpts=PTS-STARTPTS[t0s2];
+  [t0s0][t0s1][t0s2]concat=n=3:v=0:a=1,anull[a0]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-bf 0
+-fps_mode vfr
+-enc_time_base:v 1/90000
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,21.325000)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: a little of each
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]eq=contrast='clip(if(between(t,0,6),1.4,1),0,4)':brightness='clip((if(between(t,0,6),0.1,0))*0.858824+0.007843*((if(between(t,0,6),1.4,1))-1),-1,1)':saturation='clip((if(between(t,0,6),1.4,1))*(if(between(t,0,6),1.2,1)),0,3)':gamma=1.00001:eval=frame:enable='between(t,0,6)',format=yuv420p[fxe];
+  [fxe]split=2[fxtm][fxts];
+  [fxts]scale=in_color_matrix=bt709:in_range=tv:flags=bicubic,format=gbrp,mergeplanes=map0p=0:map1p=1:map2p=2:format=yuv444p,eq=gamma='pow(clip(if(between(t,0,6),1.1487,1),0.25,4),1.5)':gamma_g='pow(clip(if(between(t,0,6),1.1487,1),0.25,4),-0.5)':gamma_b='pow(clip(if(between(t,0,6),1.1487,1),0.25,4),1.5)':gamma_r='pow(clip(if(between(t,0,6),1.1487,1),0.25,4),1.5)':eval=frame,mergeplanes=map0p=0:map1p=1:map2p=2:format=gbrp,sendcmd=c='0-6 [expr] colorchannelmixer@fxt rr 1+0.2*0.2,[expr] colorchannelmixer@fxt gg 1+0.02*0.2,[expr] colorchannelmixer@fxt bb 1+-0.2*0.2;
+  6-20 [expr] colorchannelmixer@fxt rr 1+0.2*0,[expr] colorchannelmixer@fxt gg 1+0.02*0,[expr] colorchannelmixer@fxt bb 1+-0.2*0;
+  ',colorchannelmixer@fxt=rr=1:gg=1:bb=1:enable='between(t,0,6.001)',scale=out_color_matrix=bt709:out_range=tv:flags=bicubic[fxtg];
+  [fxtm][fxtg]overlay=0:0:enable='between(t,0,6.001)'[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: brightness +30
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]eq=contrast='clip(if(between(t,0,6),1,1),0,4)':brightness='clip((if(between(t,0,6),0.3,0))*0.858824+0.007843*((if(between(t,0,6),1,1))-1),-1,1)':saturation='clip((if(between(t,0,6),1,1))*(if(between(t,0,6),1,1)),0,3)':gamma=1.00001:eval=frame:enable='between(t,0,6)',format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: contrast +40
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]eq=contrast='clip(if(between(t,0,6),1.8,1),0,4)':brightness='clip((if(between(t,0,6),0,0))*0.858824+0.007843*((if(between(t,0,6),1.8,1))-1),-1,1)':saturation='clip((if(between(t,0,6),1.8,1))*(if(between(t,0,6),1,1)),0,3)':gamma=1.00001:eval=frame:enable='between(t,0,6)',format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: contrast -40
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]eq=contrast='clip(if(between(t,0,6),0.6,1),0,4)':brightness='clip((if(between(t,0,6),0,0))*0.858824+0.007843*((if(between(t,0,6),0.6,1))-1),-1,1)':saturation='clip((if(between(t,0,6),0.6,1))*(if(between(t,0,6),1,1)),0,3)':gamma=1.00001:eval=frame:enable='between(t,0,6)',format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: gamma +100
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]split=2[fxtm][fxts];
+  [fxts]scale=in_color_matrix=bt709:in_range=tv:flags=bicubic,format=gbrp,mergeplanes=map0p=0:map1p=1:map2p=2:format=yuv444p,eq=gamma='pow(clip(if(between(t,0,6),2,1),0.25,4),1.5)':gamma_g='pow(clip(if(between(t,0,6),2,1),0.25,4),-0.5)':gamma_b='pow(clip(if(between(t,0,6),2,1),0.25,4),1.5)':gamma_r='pow(clip(if(between(t,0,6),2,1),0.25,4),1.5)':eval=frame,mergeplanes=map0p=0:map1p=1:map2p=2:format=gbrp,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic[fxtg];
+  [fxtm][fxtg]overlay=0:0:enable='between(t,0,6.001)'[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: gamma +50
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]split=2[fxtm][fxts];
+  [fxts]scale=in_color_matrix=bt709:in_range=tv:flags=bicubic,format=gbrp,mergeplanes=map0p=0:map1p=1:map2p=2:format=yuv444p,eq=gamma='pow(clip(if(between(t,0,6),1.4142,1),0.25,4),1.5)':gamma_g='pow(clip(if(between(t,0,6),1.4142,1),0.25,4),-0.5)':gamma_b='pow(clip(if(between(t,0,6),1.4142,1),0.25,4),1.5)':gamma_r='pow(clip(if(between(t,0,6),1.4142,1),0.25,4),1.5)':eval=frame,mergeplanes=map0p=0:map1p=1:map2p=2:format=gbrp,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic[fxtg];
+  [fxtm][fxtg]overlay=0:0:enable='between(t,0,6.001)'[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: gamma -100
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]split=2[fxtm][fxts];
+  [fxts]scale=in_color_matrix=bt709:in_range=tv:flags=bicubic,format=gbrp,mergeplanes=map0p=0:map1p=1:map2p=2:format=yuv444p,eq=gamma='pow(clip(if(between(t,0,6),0.5,1),0.25,4),1.5)':gamma_g='pow(clip(if(between(t,0,6),0.5,1),0.25,4),-0.5)':gamma_b='pow(clip(if(between(t,0,6),0.5,1),0.25,4),1.5)':gamma_r='pow(clip(if(between(t,0,6),0.5,1),0.25,4),1.5)':eval=frame,mergeplanes=map0p=0:map1p=1:map2p=2:format=gbrp,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic[fxtg];
+  [fxtm][fxtg]overlay=0:0:enable='between(t,0,6.001)'[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: gamma -50
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]split=2[fxtm][fxts];
+  [fxts]scale=in_color_matrix=bt709:in_range=tv:flags=bicubic,format=gbrp,mergeplanes=map0p=0:map1p=1:map2p=2:format=yuv444p,eq=gamma='pow(clip(if(between(t,0,6),0.7071,1),0.25,4),1.5)':gamma_g='pow(clip(if(between(t,0,6),0.7071,1),0.25,4),-0.5)':gamma_b='pow(clip(if(between(t,0,6),0.7071,1),0.25,4),1.5)':gamma_r='pow(clip(if(between(t,0,6),0.7071,1),0.25,4),1.5)':eval=frame,mergeplanes=map0p=0:map1p=1:map2p=2:format=gbrp,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic[fxtg];
+  [fxtm][fxtg]overlay=0:0:enable='between(t,0,6.001)'[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: keyframes
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]split=2[fxtm][fxts];
+  [fxts]scale=in_color_matrix=bt709:in_range=tv:flags=bicubic,format=gbrp,mergeplanes=map0p=0:map1p=1:map2p=2:format=yuv444p,eq=gamma='pow(clip(if(between(t,0,4),1+0.5157*clip((t-0)/2,0,1)*clip((t-0)/2,0,1)*(3-2*clip((t-0)/2,0,1)),1),0.25,4),1.5)':gamma_g='pow(clip(if(between(t,0,4),1+0.5157*clip((t-0)/2,0,1)*clip((t-0)/2,0,1)*(3-2*clip((t-0)/2,0,1)),1),0.25,4),-0.5)':gamma_b='pow(clip(if(between(t,0,4),1+0.5157*clip((t-0)/2,0,1)*clip((t-0)/2,0,1)*(3-2*clip((t-0)/2,0,1)),1),0.25,4),1.5)':gamma_r='pow(clip(if(between(t,0,4),1+0.5157*clip((t-0)/2,0,1)*clip((t-0)/2,0,1)*(3-2*clip((t-0)/2,0,1)),1),0.25,4),1.5)':eval=frame,mergeplanes=map0p=0:map1p=1:map2p=2:format=gbrp,sendcmd=c='0-2 [expr] colorchannelmixer@fxt rr 1+0.2*min(1\\,max(-1\\,0+(0.5*(0+1*TI)*(0+1*TI)*(3-2*(0+1*TI))))),[expr] colorchannelmixer@fxt gg 1+0.02*min(1\\,max(-1\\,0+(0.5*(0+1*TI)*(0+1*TI)*(3-2*(0+1*TI))))),[expr] colorchannelmixer@fxt bb 1+-0.2*min(1\\,max(-1\\,0+(0.5*(0+1*TI)*(0+1*TI)*(3-2*(0+1*TI)))));
+  2-4 [expr] colorchannelmixer@fxt rr 1+0.2*0.5,[expr] colorchannelmixer@fxt gg 1+0.02*0.5,[expr] colorchannelmixer@fxt bb 1+-0.2*0.5;
+  4-20 [expr] colorchannelmixer@fxt rr 1+0.2*0,[expr] colorchannelmixer@fxt gg 1+0.02*0,[expr] colorchannelmixer@fxt bb 1+-0.2*0;
+  ',colorchannelmixer@fxt=rr=1:gg=1:bb=1:enable='between(t,0,4.001)',scale=out_color_matrix=bt709:out_range=tv:flags=bicubic[fxtg];
+  [fxtm][fxtg]overlay=0:0:enable='between(t,0,4.001)'[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: saturation +60
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]eq=contrast='clip(if(between(t,0,6),1,1),0,4)':brightness='clip((if(between(t,0,6),0,0))*0.858824+0.007843*((if(between(t,0,6),1,1))-1),-1,1)':saturation='clip((if(between(t,0,6),1,1))*(if(between(t,0,6),1.6,1)),0,3)':gamma=1.00001:eval=frame:enable='between(t,0,6)',format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: saturation -100
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]eq=contrast='clip(if(between(t,0,6),1,1),0,4)':brightness='clip((if(between(t,0,6),0,0))*0.858824+0.007843*((if(between(t,0,6),1,1))-1),-1,1)':saturation='clip((if(between(t,0,6),1,1))*(if(between(t,0,6),0,1)),0,3)':gamma=1.00001:eval=frame:enable='between(t,0,6)',format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## block: temperature +50
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]split=2[fxtm][fxts];
+  [fxts]scale=in_color_matrix=bt709:in_range=tv:flags=bicubic,format=gbrp,sendcmd=c='0-6 [expr] colorchannelmixer@fxt rr 1+0.2*0.5,[expr] colorchannelmixer@fxt gg 1+0.02*0.5,[expr] colorchannelmixer@fxt bb 1+-0.2*0.5;
+  6-20 [expr] colorchannelmixer@fxt rr 1+0.2*0,[expr] colorchannelmixer@fxt gg 1+0.02*0,[expr] colorchannelmixer@fxt bb 1+-0.2*0;
+  ',colorchannelmixer@fxt=rr=1:gg=1:bb=1:enable='between(t,0,6.001)',scale=out_color_matrix=bt709:out_range=tv:flags=bicubic[fxtg];
+  [fxtm][fxtg]overlay=0:0:enable='between(t,0,6.001)'[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## blur box
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vb];
+  [vb]split=2[vbm][vbs];
+  [vbs]crop=640:360:256:72,gblur=sigma=21.600:steps=2:enable='between(t,0.0000,4.0000)'[bb0];
+  [vbm][bb0]overlay=256:72:enable='between(t,0.0000,4.0000)'[vl0];
+  [vl0]format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## blur box, round and soft, moving
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-f image2 -pattern_type none -i <tmp>/overlays/<id1>.pgm
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vb];
+  [vb]split=2[vbm][vbs];
+  [vbs]gblur=sigma=21.600:steps=2:enable='between(t,0.0000,4.0000)',split=2[kb0a][kb0b];
+  [kb0a]crop=512:360:0:0[kb0c];
+  [kb0b]scale=w='max(512,512/(0.4*(1)))':h='max(360,360/(0.5*(1)))':eval=frame[kb0d];
+  [kb0c][kb0d]overlay=x='-clip((0.4+(0+0.3*clip((t-0)/2,0,1))-0.4*(1)/2)*overlay_w,0,overlay_w-512)':y='-clip((0.35+(0+0.2*clip((t-0)/2,0,1))-0.5*(1)/2)*overlay_h,0,overlay_h-360)'[kb0e];
+  [kb0e]format=yuva420p[kb0q];
+  [2:v]format=gray,scale=512:360[mk0];
+  [kb0q][mk0]alphamerge[kb0f];
+  [kb0f]scale=w='max(2,1280*0.4*(1))':h='max(2,720*0.5*(1))':eval=frame[bb0];
+  [vbm][bb0]overlay=x='1280*(0.4+(0+0.3*clip((t-0)/2,0,1))-0.4*(1)/2)':y='720*(0.35+(0+0.2*clip((t-0)/2,0,1))-0.5*(1)/2)':enable='between(t,0.0000,4.0000)'[vl0];
+  [vl0]format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## canvas: blurred background
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vc];
+  [vc]split=2[cb][cp0];
+  [cb]scale=854:480,crop=270:480,gblur=sigma=9.600,lutyuv=y='16+(val-16)*0.7':u='128+(val-128)*0.7':v='128+(val-128)*0.7',scale=1080:1920,setsar=1[cbg];
+  [cp0]crop=1280:720:0:0,scale=1080:608,setsar=1[cq0];
+  [cbg][cq0]overlay=0:656[cv0];
+  [cv0]format=yuv420p,setsar=1[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## canvas: turned piece
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vc];
+  [vc]split=2[cb][cpm0];
+  [cb]crop=2:2:0:0,lutyuv=y=55:u=137:v=120,scale=1080:1920:flags=neighbor,setsar=1[cbg];
+  [cpm0]crop=768:720:256:0,scale=972:902,setsar=1,format=yuva420p,rotate=a=0.34906585:ow=1222:oh=1182:c=none[ct0];
+  [cbg][ct0]overlay=x=-71:y=436[cvm0];
+  [cvm0]format=yuv420p,setsar=1[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## canvas: two pieces and a look
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,lutrgb=r='round(clip((val-127.5)*1.20000+127.5,0,255))':g='round(clip((val-127.5)*1.20000+127.5,0,255))':b='round(clip((val-127.5)*1.20000+127.5,0,255))',colorchannelmixer=rr=0.21300:rg=0.71500:rb=0.07200:gr=0.21300:gg=0.71500:gb=0.07200:br=0.21300:bg=0.71500:bb=0.07200,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[vc];
+  [vc]split=3[cb][cp0][cp1];
+  [cb]crop=2:2:0:0,lutyuv=y=16:u=128:v=128,scale=1080:1920:flags=neighbor,setsar=1[cbg];
+  [cp0]crop=1280:720:0:0,scale=1080:606,setsar=1[cq0];
+  [cbg][cq0]overlay=0:96[cv0];
+  [cp1]crop=512:576:384:72,scale=864:960,setsar=1[cq1];
+  [cv0][cq1]overlay=108:864[cv1];
+  [cv1]format=yuv420p,setsar=1[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## clip color: brightness
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,lutrgb=r='round(clip(val*1.25000,0,255))':g='round(clip(val*1.25000,0,255))':b='round(clip(val*1.25000,0,255))',scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## clip color: contrast
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,lutrgb=r='round(clip((val-127.5)*1.40000+127.5,0,255))':g='round(clip((val-127.5)*1.40000+127.5,0,255))':b='round(clip((val-127.5)*1.40000+127.5,0,255))',scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## clip color: gamma
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,lutrgb=r='round(255*pow(val/255,0.666667))':g='round(255*pow(val/255,0.666667))':b='round(255*pow(val/255,0.666667))',scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## clip color: glow
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=gbrp,split=2[gwa1][gwb1];
+  [gwb1]scale=-2:360,lutrgb=r='max(0,(val-140.250)/0.4500)':g='max(0,(val-140.250)/0.4500)':b='max(0,(val-140.250)/0.4500)',gblur=sigma=5.760[gwh1];
+  [gwh1][gwa1]scale2ref=flags=bicubic[gws1][gwo1];
+  [gwo1][gws1]blend=all_mode=screen:all_opacity=0.5400,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## clip color: saturation
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,colorchannelmixer=rr=1.47220:rg=-0.42900:rb=-0.04320:gr=-0.12780:gg=1.17100:gb=-0.04320:br=-0.12780:bg=-0.42900:bb=1.55680,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## clip color: sharpness
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount=1.5000:chroma_msize_x=5:chroma_msize_y=5:chroma_amount=0,format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## clip color: sharpness in a small window
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount=1.5000:chroma_msize_x=5:chroma_msize_y=5:chroma_amount=0,format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## clip color: temperature
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,colorchannelmixer=rr=1.10000:gg=1.01000:bb=0.90000,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## clip fades
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vf];
+  [vf]fade=t=in:st=0.0000:d=2.0000:enable='gte(t,0.0000)*lt(t,2.0000)',fade=t=out:st=4.0000:d=2.0000:enable='gte(t,4.0000)*lt(t,5.9980)',format=yuv420p[v];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## crossfade in a tall canvas
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 6.000000 -t 1.100 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vc];
+  [vc]split=2[cb][cp0];
+  [cb]crop=2:2:0:0,lutyuv=y=16:u=128:v=128,scale=1080:1920:flags=neighbor,setsar=1[cbg];
+  [cp0]crop=1280:720:0:0,scale=1080:608,setsar=1[cq0];
+  [cbg][cq0]overlay=0:656[cv0];
+  [cv0]format=yuv420p,setsar=1[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]setpts=(PTS-STARTPTS)/1+6/TB,scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[x0c];
+  [x0c]split=2[x0cb][x0cp0];
+  [x0cb]crop=2:2:0:0,lutyuv=y=16:u=128:v=128,scale=1080:1920:flags=neighbor,setsar=1[x0cbg];
+  [x0cp0]crop=1280:720:0:0,scale=1080:608,setsar=1[x0cq0];
+  [x0cbg][x0cq0]overlay=0:656[x0cv0];
+  [x0cv0]format=yuv420p,setsar=1[x0v];
+  [x0v]format=rgba,fade=t=out:st=6.0000:d=0.6000:alpha=1,scale=1080:1920[op0];
+  [vb][op0]overlay=0:0:enable='between(t,6.0000,6.6000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## crossfade out of a black and white clip
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 6.000000 -t 1.100 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB',scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,lutrgb=r='round(clip(val*1.20000,0,255))':g='round(clip(val*1.20000,0,255))':b='round(clip(val*1.20000,0,255))',colorchannelmixer=rr=0.21300:rg=0.71500:rb=0.07200:gr=0.21300:gg=0.71500:gb=0.07200:br=0.21300:bg=0.71500:bb=0.07200,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p,setparams=colorspace=bt709:range=tv[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2,format=yuv420p,setparams=colorspace=bt709:range=tv[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]setpts=(PTS-STARTPTS)/1+6/TB,scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,lutrgb=r='round(clip(val*1.20000,0,255))':g='round(clip(val*1.20000,0,255))':b='round(clip(val*1.20000,0,255))',colorchannelmixer=rr=0.21300:rg=0.71500:rb=0.07200:gr=0.21300:gg=0.71500:gb=0.07200:br=0.21300:bg=0.71500:bb=0.07200,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[x0v];
+  [x0v]format=rgba,fade=t=out:st=6.0000:d=0.6000:alpha=1,scale=1280:720[op0];
+  [vb][op0]overlay=0:0:enable='between(t,6.0000,6.6000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## crossfade out of a zoomed clip
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 6.000000 -t 1.100 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vc];
+  [vc]split=2[cb][cpm0];
+  [cb]crop=2:2:0:0,lutyuv=y=16:u=128:v=128,scale=1280:720:flags=neighbor,setsar=1[cbg];
+  [cpm0]split=2[km0a][km0b];
+  [km0a]crop=1280:720:0:0,setsar=1[km0c];
+  [km0b]scale=w='max(1280,1280*1280/min(1280*(1)/(2-1*gte(t,6)),1280))':h='max(720,720*720/min(720*(1)/(2-1*gte(t,6)),720))':eval=frame,setsar=1[km0d];
+  [km0c][km0d]overlay=x='-clip((0.3+0.2*gte(t,6))*overlay_w-1280/2,0,overlay_w-1280)':y='-clip((0.6-0.1*gte(t,6))*overlay_h-720/2,0,overlay_h-720)'[km0e];
+  [km0e]scale=w='max(2,1280*(1))':h='max(2,720*(1))':eval=frame,setsar=1[kq0];
+  [cbg][kq0]overlay=x='1280*(0)':y='720*(0)'[cvm0];
+  [cvm0]format=yuv420p,setsar=1[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]setpts=(PTS-STARTPTS)/1+6/TB,scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[x0c];
+  [x0c]split=2[x0cb][x0cp0];
+  [x0cb]crop=2:2:0:0,lutyuv=y=16:u=128:v=128,scale=1280:720:flags=neighbor,setsar=1[x0cbg];
+  [x0cp0]crop=640:360:64:252,scale=1280:720,setsar=1[x0cq0];
+  [x0cbg][x0cq0]overlay=0:0[x0cv0];
+  [x0cv0]format=yuv420p,setsar=1[x0v];
+  [x0v]format=rgba,fade=t=out:st=6.0000:d=0.6000:alpha=1,scale=1280:720[op0];
+  [vb][op0]overlay=0:0:enable='between(t,6.0000,6.6000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## crossfade, a look on a blurred background
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 6.000000 -t 1.100 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,lutrgb=r='round(255*pow(clip((val-127.5)*1.20000+127.5,0,255)/255,0.714286))':g='round(255*pow(clip((val-127.5)*1.20000+127.5,0,255)/255,0.714286))':b='round(255*pow(clip((val-127.5)*1.20000+127.5,0,255)/255,0.714286))',colorchannelmixer=rr=1.08000:gg=1.00800:bb=0.92000,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=gbrp,split=2[gwa1][gwb1];
+  [gwb1]scale=-2:360,lutrgb=r='max(0,(val-140.250)/0.4500)':g='max(0,(val-140.250)/0.4500)':b='max(0,(val-140.250)/0.4500)',gblur=sigma=5.760[gwh1];
+  [gwh1][gwa1]scale2ref=flags=bicubic[gws1][gwo1];
+  [gwo1][gws1]blend=all_mode=screen:all_opacity=0.4500,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[vc];
+  [vc]split=2[cb][cp0];
+  [cb]scale=854:480,crop=270:480,gblur=sigma=9.600,lutyuv=y='16+(val-16)*0.7':u='128+(val-128)*0.7':v='128+(val-128)*0.7',scale=1080:1920,setsar=1[cbg];
+  [cp0]crop=1280:720:0:0,scale=1080:608,setsar=1[cq0];
+  [cbg][cq0]overlay=0:656[cv0];
+  [cv0]format=yuv420p,setsar=1[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]setpts=(PTS-STARTPTS)/1+6/TB,scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,lutrgb=r='round(255*pow(clip((val-127.5)*1.20000+127.5,0,255)/255,0.714286))':g='round(255*pow(clip((val-127.5)*1.20000+127.5,0,255)/255,0.714286))':b='round(255*pow(clip((val-127.5)*1.20000+127.5,0,255)/255,0.714286))',colorchannelmixer=rr=1.08000:gg=1.00800:bb=0.92000,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=gbrp,split=2[gwa2][gwb2];
+  [gwb2]scale=-2:360,lutrgb=r='max(0,(val-140.250)/0.4500)':g='max(0,(val-140.250)/0.4500)':b='max(0,(val-140.250)/0.4500)',gblur=sigma=5.760[gwh2];
+  [gwh2][gwa2]scale2ref=flags=bicubic[gws2][gwo2];
+  [gwo2][gws2]blend=all_mode=screen:all_opacity=0.4500,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p[x0c];
+  [x0c]split=2[x0cb][x0cp0];
+  [x0cb]scale=854:480,crop=270:480,gblur=sigma=9.600,lutyuv=y='16+(val-16)*0.7':u='128+(val-128)*0.7':v='128+(val-128)*0.7',scale=1080:1920,setsar=1[x0cbg];
+  [x0cp0]crop=1280:720:0:0,scale=1080:608,setsar=1[x0cq0];
+  [x0cbg][x0cq0]overlay=0:656[x0cv0];
+  [x0cv0]format=yuv420p,setsar=1[x0v];
+  [x0v]format=rgba,fade=t=out:st=6.0000:d=0.6000:alpha=1,scale=1080:1920[op0];
+  [vb][op0]overlay=0:0:enable='between(t,6.0000,6.6000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## edit fade in
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vb];
+  [1:a:0]anull,afade=t=in:st=0:d=2.0000[a0];
+  [vb]fade=t=in:st=0:d=2.0000,format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## impact glow
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-f image2 -pattern_type none -i {png}
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vb];
+  [2:v]scale=1280:720,format=gbrp,loop=loop=-1:size=1,settb=AVTB,setpts='max(0,N/(30*TB)+0.999500/TB)',trim=end=3.2000,fade=t=in:st=1.0000:d=0.5000,fade=t=out:st=2.0000:d=1.0000[op0];
+  [vb]split=2[lm0][ls0];
+  [ls0]scale=flags=bicubic,format=gbrp[lb0];
+  [lb0][op0]blend=all_mode=screen:enable='between(t,1.0000,3.0000)',scale=flags=bicubic[lg0];
+  [lm0][lg0]overlay=0:0:enable='between(t,1.0000,3.0000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## output: 8 MB, 720p at 30 fps
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[v];
+  [v]setpts='(st(1,floor(T*30+0.07));
+  st(0,if(gt(ld(0),ld(1)+1),ld(0),max(ld(0),ld(1))+1));
+  ld(0)-1)/30/TB',fps=30,trim=end_frame=510[vrate];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0]
+-map [vrate]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-b:v 3491k
+-maxrate 3491k
+-bufsize 6982k
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## output: HEVC at 12 Mbit/s without sound
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[v];
+  [v]setpts='(st(1,floor(T*30+0.07));
+  st(0,if(gt(ld(0),ld(1)+1),ld(0),max(ld(0),ld(1))+1));
+  ld(0)-1)/30/TB',fps=30,trim=end_frame=510[vrate]
+-map [vrate]
+-c:v libx264
+-preset veryfast
+-b:v 12000k
+-maxrate 18000k
+-bufsize 36000k
+-tag:v hvc1
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-an
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## output: at most 24 fps and 20 Mbit/s
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,select='if(gte(t,ld(0)-0.0002),st(0,max(ld(0),t-1/24)+1/24)*0+1,0)',format=yuv420p[v];
+  [v]setpts='(st(1,floor(T*24+0.07));
+  st(0,if(gt(ld(0),ld(1)+1),ld(0),max(ld(0),ld(1))+1));
+  ld(0)-1)/24/TB',fps=24,trim=end_frame=408[vrate];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0]
+-map [vrate]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-maxrate 20000k
+-bufsize 40000k
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## output: for Blur
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[v];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset ultrafast
+-crf 12
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## picture in picture
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 2.000000 -t 4.500 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vb];
+  [2:v]setpts=(PTS-STARTPTS)/1+0/TB,format=rgba,crop=w=iw*0.8:h=ih*0.8:x=iw*0.1:y=ih*0,colorchannelmixer=aa=0.8,scale=512:288[op0];
+  [vb][op0]overlay=704:360:enable='between(t,0.0000,4.0000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## push in a tall canvas with zoom keyframes
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 6.000000 -t 1.100 -i <src>
+-ss 9.000000 -t 1.100 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vc];
+  [vc]split=2[cb][cpm0];
+  [cb]crop=2:2:0:0,lutyuv=y=16:u=128:v=128,scale=1080:1920:flags=neighbor,setsar=1[cbg];
+  [cpm0]split=2[km0a][km0b];
+  [km0a]crop=1080:606:0:0,setsar=1[km0c];
+  [km0b]scale=w='max(1080,1280*1080/min(1080*(1)/(0.84375+0.84375*clip((t-5)/2,0,1)*clip((t-5)/2,0,1)*(3-2*clip((t-5)/2,0,1))),1280))':h='max(606,720*606/min(1920*(0.316)/(0.84375+0.84375*clip((t-5)/2,0,1)*clip((t-5)/2,0,1)*(3-2*clip((t-5)/2,0,1))),720))':eval=frame,setsar=1[km0d];
+  [km0c][km0d]overlay=x='-clip((0.5-0.2*clip((t-5)/2,0,1)*clip((t-5)/2,0,1)*(3-2*clip((t-5)/2,0,1)))*overlay_w-1080/2,0,overlay_w-1080)':y='-clip((0.5+0.1*clip((t-5)/2,0,1)*clip((t-5)/2,0,1)*(3-2*clip((t-5)/2,0,1)))*overlay_h-606/2,0,overlay_h-606)'[km0e];
+  [km0e]scale=w='max(2,1080*(1))':h='max(2,1920*(0.316))':eval=frame,setsar=1[kq0];
+  [cbg][kq0]overlay=x='1080*(0)':y='1920*(0.342)'[cvm0];
+  [cvm0]format=yuv420p,setsar=1[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]setpts=(PTS-STARTPTS)/1+6/TB,scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[x0c];
+  [x0c]split=2[x0cb][x0cp0];
+  [x0cb]crop=2:2:0:0,lutyuv=y=16:u=128:v=128,scale=1080:1920:flags=neighbor,setsar=1[x0cbg];
+  [x0cp0]crop=854:480:86:156,scale=1080:608,setsar=1[x0cq0];
+  [x0cbg][x0cq0]overlay=0:656[x0cv0];
+  [x0cv0]format=yuv420p,setsar=1[x0v];
+  [4:v]setpts=(PTS-STARTPTS)/1+6/TB,scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[x1c];
+  [x1c]split=2[x1cb][x1cpm0];
+  [x1cb]crop=2:2:0:0,lutyuv=y=16:u=128:v=128,scale=1080:1920:flags=neighbor,setsar=1[x1cbg];
+  [x1cpm0]split=2[x1km0a][x1km0b];
+  [x1km0a]crop=852:478:0:0,setsar=1[x1km0c];
+  [x1km0b]scale=w='max(852,1280*852/min(1080*(1)/(1.26563+(+0.04212*clip((t-6)/0.0667,0,1)+0.04175*clip((t-6.0667)/0.0666,0,1))+(+0.041*clip((t-6.1333)/0.0667,0,1)+0.03988*clip((t-6.2)/0.0667,0,1))+(+0.03837*clip((t-6.2667)/0.0666,0,1)+0.0365*clip((t-6.3333)/0.0667,0,1))+(+0.03425*clip((t-6.4)/0.0667,0,1)+0.03163*clip((t-6.4667)/0.0666,0,1))+(+0.02862*clip((t-6.5333)/0.0667,0,1))),1280))':h='max(478,720*478/min(1920*(0.316)/(1.26563+(+0.04212*clip((t-6)/0.0667,0,1)+0.04175*clip((t-6.0667)/0.0666,0,1))+(+0.041*clip((t-6.1333)/0.0667,0,1)+0.03988*clip((t-6.2)/0.0667,0,1))+(+0.03837*clip((t-6.2667)/0.0666,0,1)+0.0365*clip((t-6.3333)/0.0667,0,1))+(+0.03425*clip((t-6.4)/0.0667,0,1)+0.03163*clip((t-6.4667)/0.0666,0,1))+(+0.02862*clip((t-6.5333)/0.0667,0,1))),720))':eval=frame,setsar=1[x1km0d];
+  [x1km0c][x1km0d]overlay=x='-clip((0.4+(-0.00999*clip((t-6)/0.0667,0,1)-0.00989*clip((t-6.0667)/0.0666,0,1))+(-0.00972*clip((t-6.1333)/0.0667,0,1)-0.00945*clip((t-6.2)/0.0667,0,1))+(-0.0091*clip((t-6.2667)/0.0666,0,1)-0.00865*clip((t-6.3333)/0.0667,0,1))+(-0.00812*clip((t-6.4)/0.0667,0,1)-0.00749*clip((t-6.4667)/0.0666,0,1))+(-0.00679*clip((t-6.5333)/0.0667,0,1)))*overlay_w-852/2,0,overlay_w-852)':y='-clip((0.55+(+0.00499*clip((t-6)/0.0667,0,1)+0.00495*clip((t-6.0667)/0.0666,0,1))+(+0.00486*clip((t-6.1333)/0.0667,0,1)+0.00473*clip((t-6.2)/0.0667,0,1))+(+0.00454*clip((t-6.2667)/0.0666,0,1)+0.00433*clip((t-6.3333)/0.0667,0,1))+(+0.00406*clip((t-6.4)/0.0667,0,1)+0.00375*clip((t-6.4667)/0.0666,0,1))+(+0.00339*clip((t-6.5333)/0.0667,0,1)))*overlay_h-478/2,0,overlay_h-478)'[x1km0e];
+  [x1km0e]scale=w='max(2,1080*(1))':h='max(2,1920*(0.316))':eval=frame,setsar=1[x1kq0];
+  [x1cbg][x1kq0]overlay=x='1080*(0)':y='1920*(0.342)'[x1cvm0];
+  [x1cvm0]format=yuv420p,setsar=1[x1v];
+  [x0v]fps=30,format=rgba,scale=w='max(2,1080*(1))':h='max(2,1920*(1))':eval=frame[op0];
+  [vb][op0]overlay=x='1080*(0.5+(0-1*clip((t-6)/0.6,0,1)*clip((t-6)/0.6,0,1)*(3-2*clip((t-6)/0.6,0,1))))-overlay_w/2':y='1920*(0.5+(0))-overlay_h/2':enable='between(t,6.0000,6.6000)'[vo0];
+  [x1v]fps=30,format=rgba,scale=w='max(2,1080*(1))':h='max(2,1920*(1))':eval=frame[op1];
+  [vo0][op1]overlay=x='1080*(0.5+(1-1*clip((t-6)/0.6,0,1)*clip((t-6)/0.6,0,1)*(3-2*clip((t-6)/0.6,0,1))))-overlay_w/2':y='1920*(0.5+(0))-overlay_h/2':enable='between(t,6.0000,6.6000)'[vo1];
+  [vo1]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## rotate, filled
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p,scale=1548:872:flags=bicubic,rotate=a=0.12217305:ow=1280:oh=720:c=black,format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## rotate, not filled
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p,transpose=clock,rotate=a=0.17453293:ow=720:oh=1280:c=black,format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## shake
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]split=2[fxm][fxs];
+  [fxs]rotate=a='(0+if(between(t,1,3),5*pow(max(0,1-(t-1)/2),1.8)*(sin(113.097336*(t-1)+2.661)+1*sin(238.761042*(t-1)+2.312))/2,0))*PI/180':c=black:bilinear=1:enable='0+if(between(t,1,3),1,0)',scale=w='2*ceil(iw*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-1)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-1)+2.312)+1*sin(263.893783*(t-1)+2.661))/2)),0))/2)':h='2*ceil(ih*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-1)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-1)+2.312)+1*sin(263.893783*(t-1)+2.661))/2)),0))/2)':eval=frame:flags=bilinear[fxz];
+  [fxm][fxz]overlay=x='(main_w-overlay_w)/2+main_w*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-1)/2),1.8)*(sin(125.663706*(t-1)+1.502)+1*sin(289.026524*(t-1)+4.688))/2,0))':y='(main_h-overlay_h)/2+main_h*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-1)/2),1.8)*(sin(141.999988*(t-1)+5.985)+1*sin(364.424748*(t-1)+5.533))/2,0))':eof_action=pass:enable='0+if(between(t,1,3),1,0)',format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## shake: motion blur
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vf];
+  [vf]split=16[fxm0][fxs0][fxm1][fxs1][fxm2][fxs2][fxm3][fxs3][fxm4][fxs4][fxm5][fxs5][fxm6][fxs6][fxm7][fxs7];
+  [fxs0]rotate=a='(0+if(between(t,1,3),5*pow(max(0,1-(t-1.014583)/2),1.8)*(sin(113.097336*(t-1.014583)+2.661)+1*sin(238.761042*(t-1.014583)+2.312))/2,0))*PI/180':c=black:bilinear=1:enable='0+if(between(t,1,3),1,0)',scale=w='2*ceil(iw*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-1.014583)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-1.014583)+2.312)+1*sin(263.893783*(t-1.014583)+2.661))/2)),0))/2)':h='2*ceil(ih*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-1.014583)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-1.014583)+2.312)+1*sin(263.893783*(t-1.014583)+2.661))/2)),0))/2)':eval=frame:flags=bilinear[fxz0];
+  [fxm0][fxz0]overlay=x='(main_w-overlay_w)/2+main_w*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-1.014583)/2),1.8)*(sin(125.663706*(t-1.014583)+1.502)+1*sin(289.026524*(t-1.014583)+4.688))/2,0))':y='(main_h-overlay_h)/2+main_h*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-1.014583)/2),1.8)*(sin(141.999988*(t-1.014583)+5.985)+1*sin(364.424748*(t-1.014583)+5.533))/2,0))':eof_action=pass:enable='0+if(between(t,1,3),1,0)',format=yuv420p[fxb0];
+  [fxs1]rotate=a='(0+if(between(t,1,3),5*pow(max(0,1-(t-1.010417)/2),1.8)*(sin(113.097336*(t-1.010417)+2.661)+1*sin(238.761042*(t-1.010417)+2.312))/2,0))*PI/180':c=black:bilinear=1:enable='0+if(between(t,1,3),1,0)',scale=w='2*ceil(iw*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-1.010417)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-1.010417)+2.312)+1*sin(263.893783*(t-1.010417)+2.661))/2)),0))/2)':h='2*ceil(ih*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-1.010417)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-1.010417)+2.312)+1*sin(263.893783*(t-1.010417)+2.661))/2)),0))/2)':eval=frame:flags=bilinear[fxz1];
+  [fxm1][fxz1]overlay=x='(main_w-overlay_w)/2+main_w*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-1.010417)/2),1.8)*(sin(125.663706*(t-1.010417)+1.502)+1*sin(289.026524*(t-1.010417)+4.688))/2,0))':y='(main_h-overlay_h)/2+main_h*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-1.010417)/2),1.8)*(sin(141.999988*(t-1.010417)+5.985)+1*sin(364.424748*(t-1.010417)+5.533))/2,0))':eof_action=pass:enable='0+if(between(t,1,3),1,0)',format=yuv420p[fxb1];
+  [fxs2]rotate=a='(0+if(between(t,1,3),5*pow(max(0,1-(t-1.00625)/2),1.8)*(sin(113.097336*(t-1.00625)+2.661)+1*sin(238.761042*(t-1.00625)+2.312))/2,0))*PI/180':c=black:bilinear=1:enable='0+if(between(t,1,3),1,0)',scale=w='2*ceil(iw*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-1.00625)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-1.00625)+2.312)+1*sin(263.893783*(t-1.00625)+2.661))/2)),0))/2)':h='2*ceil(ih*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-1.00625)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-1.00625)+2.312)+1*sin(263.893783*(t-1.00625)+2.661))/2)),0))/2)':eval=frame:flags=bilinear[fxz2];
+  [fxm2][fxz2]overlay=x='(main_w-overlay_w)/2+main_w*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-1.00625)/2),1.8)*(sin(125.663706*(t-1.00625)+1.502)+1*sin(289.026524*(t-1.00625)+4.688))/2,0))':y='(main_h-overlay_h)/2+main_h*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-1.00625)/2),1.8)*(sin(141.999988*(t-1.00625)+5.985)+1*sin(364.424748*(t-1.00625)+5.533))/2,0))':eof_action=pass:enable='0+if(between(t,1,3),1,0)',format=yuv420p[fxb2];
+  [fxs3]rotate=a='(0+if(between(t,1,3),5*pow(max(0,1-(t-1.002083)/2),1.8)*(sin(113.097336*(t-1.002083)+2.661)+1*sin(238.761042*(t-1.002083)+2.312))/2,0))*PI/180':c=black:bilinear=1:enable='0+if(between(t,1,3),1,0)',scale=w='2*ceil(iw*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-1.002083)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-1.002083)+2.312)+1*sin(263.893783*(t-1.002083)+2.661))/2)),0))/2)':h='2*ceil(ih*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-1.002083)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-1.002083)+2.312)+1*sin(263.893783*(t-1.002083)+2.661))/2)),0))/2)':eval=frame:flags=bilinear[fxz3];
+  [fxm3][fxz3]overlay=x='(main_w-overlay_w)/2+main_w*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-1.002083)/2),1.8)*(sin(125.663706*(t-1.002083)+1.502)+1*sin(289.026524*(t-1.002083)+4.688))/2,0))':y='(main_h-overlay_h)/2+main_h*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-1.002083)/2),1.8)*(sin(141.999988*(t-1.002083)+5.985)+1*sin(364.424748*(t-1.002083)+5.533))/2,0))':eof_action=pass:enable='0+if(between(t,1,3),1,0)',format=yuv420p[fxb3];
+  [fxs4]rotate=a='(0+if(between(t,1,3),5*pow(max(0,1-(t-0.997917)/2),1.8)*(sin(113.097336*(t-0.997917)+2.661)+1*sin(238.761042*(t-0.997917)+2.312))/2,0))*PI/180':c=black:bilinear=1:enable='0+if(between(t,1,3),1,0)',scale=w='2*ceil(iw*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-0.997917)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-0.997917)+2.312)+1*sin(263.893783*(t-0.997917)+2.661))/2)),0))/2)':h='2*ceil(ih*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-0.997917)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-0.997917)+2.312)+1*sin(263.893783*(t-0.997917)+2.661))/2)),0))/2)':eval=frame:flags=bilinear[fxz4];
+  [fxm4][fxz4]overlay=x='(main_w-overlay_w)/2+main_w*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-0.997917)/2),1.8)*(sin(125.663706*(t-0.997917)+1.502)+1*sin(289.026524*(t-0.997917)+4.688))/2,0))':y='(main_h-overlay_h)/2+main_h*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-0.997917)/2),1.8)*(sin(141.999988*(t-0.997917)+5.985)+1*sin(364.424748*(t-0.997917)+5.533))/2,0))':eof_action=pass:enable='0+if(between(t,1,3),1,0)',format=yuv420p[fxb4];
+  [fxs5]rotate=a='(0+if(between(t,1,3),5*pow(max(0,1-(t-0.99375)/2),1.8)*(sin(113.097336*(t-0.99375)+2.661)+1*sin(238.761042*(t-0.99375)+2.312))/2,0))*PI/180':c=black:bilinear=1:enable='0+if(between(t,1,3),1,0)',scale=w='2*ceil(iw*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-0.99375)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-0.99375)+2.312)+1*sin(263.893783*(t-0.99375)+2.661))/2)),0))/2)':h='2*ceil(ih*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-0.99375)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-0.99375)+2.312)+1*sin(263.893783*(t-0.99375)+2.661))/2)),0))/2)':eval=frame:flags=bilinear[fxz5];
+  [fxm5][fxz5]overlay=x='(main_w-overlay_w)/2+main_w*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-0.99375)/2),1.8)*(sin(125.663706*(t-0.99375)+1.502)+1*sin(289.026524*(t-0.99375)+4.688))/2,0))':y='(main_h-overlay_h)/2+main_h*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-0.99375)/2),1.8)*(sin(141.999988*(t-0.99375)+5.985)+1*sin(364.424748*(t-0.99375)+5.533))/2,0))':eof_action=pass:enable='0+if(between(t,1,3),1,0)',format=yuv420p[fxb5];
+  [fxs6]rotate=a='(0+if(between(t,1,3),5*pow(max(0,1-(t-0.989583)/2),1.8)*(sin(113.097336*(t-0.989583)+2.661)+1*sin(238.761042*(t-0.989583)+2.312))/2,0))*PI/180':c=black:bilinear=1:enable='0+if(between(t,1,3),1,0)',scale=w='2*ceil(iw*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-0.989583)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-0.989583)+2.312)+1*sin(263.893783*(t-0.989583)+2.661))/2)),0))/2)':h='2*ceil(ih*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-0.989583)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-0.989583)+2.312)+1*sin(263.893783*(t-0.989583)+2.661))/2)),0))/2)':eval=frame:flags=bilinear[fxz6];
+  [fxm6][fxz6]overlay=x='(main_w-overlay_w)/2+main_w*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-0.989583)/2),1.8)*(sin(125.663706*(t-0.989583)+1.502)+1*sin(289.026524*(t-0.989583)+4.688))/2,0))':y='(main_h-overlay_h)/2+main_h*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-0.989583)/2),1.8)*(sin(141.999988*(t-0.989583)+5.985)+1*sin(364.424748*(t-0.989583)+5.533))/2,0))':eof_action=pass:enable='0+if(between(t,1,3),1,0)',format=yuv420p[fxb6];
+  [fxs7]rotate=a='(0+if(between(t,1,3),5*pow(max(0,1-(t-0.985417)/2),1.8)*(sin(113.097336*(t-0.985417)+2.661)+1*sin(238.761042*(t-0.985417)+2.312))/2,0))*PI/180':c=black:bilinear=1:enable='0+if(between(t,1,3),1,0)',scale=w='2*ceil(iw*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-0.985417)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-0.985417)+2.312)+1*sin(263.893783*(t-0.985417)+2.661))/2)),0))/2)':h='2*ceil(ih*(1+0+if(between(t,1,3),1*pow(max(0,1-(t-0.985417)/2),1.8)*(0.36+0.03*(1+(sin(104.300876*(t-0.985417)+2.312)+1*sin(263.893783*(t-0.985417)+2.661))/2)),0))/2)':eval=frame:flags=bilinear[fxz7];
+  [fxm7][fxz7]overlay=x='(main_w-overlay_w)/2+main_w*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-0.985417)/2),1.8)*(sin(125.663706*(t-0.985417)+1.502)+1*sin(289.026524*(t-0.985417)+4.688))/2,0))':y='(main_h-overlay_h)/2+main_h*(0+if(between(t,1,3),0.06*pow(max(0,1-(t-0.985417)/2),1.8)*(sin(141.999988*(t-0.985417)+5.985)+1*sin(364.424748*(t-0.985417)+5.533))/2,0))':eof_action=pass:enable='0+if(between(t,1,3),1,0)',format=yuv420p[fxb7];
+  [fxb0][fxb1][fxb2][fxb3][fxb4][fxb5][fxb6][fxb7]mix=inputs=8:enable='0+if(between(t,1,3),1,0)',format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## shape, a short fade between two frames
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-f image2 -pattern_type none -i <tmp>/overlays/<id1>-cut.png
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vb];
+  [2:v]loop=loop=-1:size=1,settb=AVTB,setpts='max(0,N/(30*TB)+0.999500/TB)',trim=end=4.2000,format=rgba,fade=t=in:st=1.0200:d=0.2000:alpha=1[op0];
+  [vb][op0]overlay=192:92:enable='between(t,1.0200,4.0000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## shape, moving, a short fade between two frames
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-f image2 -pattern_type none -i {png}
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vb];
+  [2:v]loop=loop=-1:size=1,settb=AVTB,setpts='max(0,N/(30*TB)+0.999500/TB)',trim=end=4.2000,format=rgba,fade=t=in:st=1.0200:d=0.2000:alpha=1,scale=w='max(2,804*(1))':h='max(2,468*(1))':eval=frame[op0];
+  [vb][op0]overlay=x='1280*(0.400001+(0.002+0.198*clip((t-1.02)/1.98,0,1)))-overlay_w/2':y='720*(0.4+(0.002+0.198*clip((t-1.02)/1.98,0,1)))-overlay_h/2':enable='between(t,1.0200,4.0000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## shapes
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-f image2 -pattern_type none -i <tmp>/overlays/<id1>-cut.png
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vb];
+  [2:v]format=rgba[op0];
+  [vb][op0]overlay=192:92:enable='between(t,0.0000,20.0000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## sound: a part at half volume, a song that fades
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 1.000000 -t 8.000000 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[v];
+  [2:a:0]aresample=48000,pan=stereo|c0=c0|c1=c0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetnsamples=n=128:p=0,volume=volume='1.0000*(if(gte(t,0.0000)*lt(t,6.0000),0.5000,1))':eval=frame[r0];
+  [3:a:0]aresample=48000,pan=stereo|c0=c0|c1=c0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,adelay=delays=96000S:all=1,asetnsamples=n=128:p=0,volume=volume='1.0000*(0.0000+1.0000*clip((t-2.0000)/1.0000,0,1))*(1.0000+-1.0000*clip((t-8.0000)/2.0000,0,1))':eval=frame[r1];
+  anullsrc=r=48000:cl=stereo,atrim=end=20.000000,aformat=sample_fmts=fltp[bed];
+  [r0][bed]amix=inputs=2:duration=longest:normalize=0,atrim=end=20.000000[mix];
+  [mix]asplit=2[mc0][mc1];
+  [mc0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[ms0];
+  [mc1]atrim=start=9.000000,asetpts=PTS-STARTPTS[ms1];
+  [ms0][ms1]concat=n=2:v=0:a=1,anull[mc];
+  [mc][r1]amix=inputs=2:duration=first:normalize=0,anull[al];
+  [al]alimiter=limit=0.85:attack=5:release=50:level=disabled:latency=1[a]
+-map [v]
+-map [a]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Mix
+-metadata:s:a:0 handler_name=Mix
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## sound: a song that ends after the video
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 0.000000 -t 5.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[v];
+  [1:a:0]aresample=48000,pan=stereo|c0=c0|c1=c0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,anull[r0];
+  [2:a:0]aresample=48000,pan=stereo|c0=c0|c1=c0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,adelay=delays=720000S:all=1,anull[r1];
+  anullsrc=r=48000:cl=stereo,atrim=end=20.000000,aformat=sample_fmts=fltp[bed];
+  [r0][bed]amix=inputs=2:duration=longest:normalize=0,atrim=end=20.000000[mix];
+  [mix]anull[mc];
+  [mc][r1]amix=inputs=2:duration=first:normalize=0,anull[al];
+  [al]alimiter=limit=0.85:attack=5:release=50:level=disabled:latency=1[a]
+-map [v]
+-map [a]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-metadata:s:a:0 title=Mix
+-metadata:s:a:0 handler_name=Mix
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## sound: louder than 100 % at 2x speed
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/2.000000/TB'[vj];
+  [vj]null,select='if(gte(t,ld(0)-0.0002),st(0,max(ld(0),t-1/30)+1/30)*0+1,0)',format=yuv420p[v];
+  [1:a:0]aresample=48000,pan=stereo|c0=c0|c1=c0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=2.0000[r0];
+  anullsrc=r=48000:cl=stereo,atrim=end=20.000000,aformat=sample_fmts=fltp[bed];
+  [r0][bed]amix=inputs=2:duration=longest:normalize=0,atrim=end=20.000000[mix];
+  [mix]atempo=2.000000[al];
+  [al]alimiter=limit=0.85:attack=5:release=50:level=disabled:latency=1[a]
+-map [v]
+-map [a]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-enc_time_base:v 1/90000
+-force_key_frames expr:gte(t,n_forced*1)
+-metadata:s:a:0 title=Audio
+-metadata:s:a:0 handler_name=Audio
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## speed 1.5 on the whole edit
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.500000/TB'[vj];
+  [vj]null,select='if(gte(t,ld(0)-0.0002),st(0,max(ld(0),t-1/30)+1/30)*0+1,0)',format=yuv420p[v];
+  [1:a:0]atempo=1.500000[a0]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-enc_time_base:v 1/90000
+-force_key_frames expr:gte(t,n_forced*1)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## text mask, zooming
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-f image2 -pattern_type none -i {png}
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vb];
+  [2:v]format=gray,loop=loop=-1:size=1,settb=AVTB,setpts=N/(30*TB)+1.0000/TB,trim=end=4.2000,zoompan=z='1+0.3*clip((it-1)/3,0,1)':x='0.5*iw-0.5*iw/zoom':y='0.48*ih-0.48*ih/zoom':d=1:s=1280x720:fps=30,setpts=N/(30*TB)+1.0000/TB[mz0];
+  color=c=0x000000:s=1280x720:r=30:d=4.2000[mc0];
+  [mc0][mz0]alphamerge[ml0];
+  [vb][ml0]overlay=0:0:eof_action=pass:enable='between(t,1.0000,4.0000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## text, fading
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-f image2 -pattern_type none -i <tmp>/overlays/<id1>-cut.png
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vb];
+  [2:v]loop=loop=-1:size=1,settb=AVTB,setpts='max(0,N/(30*TB)+0.999500/TB)',trim=end=4.2000,format=rgba,fade=t=in:st=1.0000:d=1.0000:alpha=1,fade=t=out:st=3.0000:d=1.0000:alpha=1[op0];
+  [vb][op0]overlay=192:92:enable='between(t,1.0000,4.0000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## text, moving
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-loop 1 -framerate 30 -t 21.000 -f image2 -pattern_type none -i {png}
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vb];
+  [2:v]format=rgba,scale=w='max(2,400*(1+1*clip((t-1)/2,0,1)*clip((t-1)/2,0,1)*(3-2*clip((t-1)/2,0,1))))':h='max(2,229.99968*(1+1*clip((t-1)/2,0,1)*clip((t-1)/2,0,1)*(3-2*clip((t-1)/2,0,1))))':eval=frame[op0];
+  [vb][op0]overlay=x='1280*(0.313699+(0+0.3*clip((t-1)/2,0,1)*clip((t-1)/2,0,1)*(3-2*clip((t-1)/2,0,1))))-overlay_w/2':y='720*(0.384+(0+0.2*clip((t-1)/2,0,1)*clip((t-1)/2,0,1)*(3-2*clip((t-1)/2,0,1))))-overlay_h/2':shortest=1:enable='between(t,1.0000,4.0000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy -t 20.000000
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## transition: crossfade
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 6.000000 -t 1.100 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]setpts=(PTS-STARTPTS)/1+6/TB,format=rgba,fade=t=out:st=6.0000:d=0.6000:alpha=1,scale=1280:720[op0];
+  [vb][op0]overlay=0:0:enable='between(t,6.0000,6.6000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## transition: dip to black
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-f image2 -pattern_type none -i <tmp>/overlays/<id1>-cut.png
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]loop=loop=-1:size=1,settb=AVTB,setpts='max(0,N/(30*TB)+5.699500/TB)',trim=end=6.5000,format=rgba,fade=t=in:st=5.7000:d=0.3000:alpha=1,fade=t=out:st=6.0000:d=0.3000:alpha=1[op0];
+  [vb][op0]overlay=192:92:enable='between(t,5.7000,6.3000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## transition: flash
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-f image2 -pattern_type none -i <tmp>/overlays/<id1>-cut.png
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]loop=loop=-1:size=1,settb=AVTB,setpts='max(0,N/(30*TB)+5.866167/TB)',trim=end=6.6800,format=rgba,fade=t=in:st=5.8800:d=0.1200:alpha=1,fade=t=out:st=6.0000:d=0.4800:alpha=1[op0];
+  [vb][op0]overlay=192:92:enable='between(t,5.8800,6.4800)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## transition: push
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 6.000000 -t 1.100 -i <src>
+-ss 9.000000 -t 1.100 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]setpts=(PTS-STARTPTS)/1+6/TB,fps=30,format=rgba,scale=w='max(2,1280*(1))':h='max(2,720*(1))':eval=frame[op0];
+  [vb][op0]overlay=x='1280*(0.5+(0-1*clip((t-6)/0.6,0,1)*clip((t-6)/0.6,0,1)*(3-2*clip((t-6)/0.6,0,1))))-overlay_w/2':y='720*(0.5+(0))-overlay_h/2':enable='between(t,6.0000,6.6000)'[vo0];
+  [4:v]setpts=(PTS-STARTPTS)/1+6/TB,fps=30,format=rgba,scale=w='max(2,1280*(1))':h='max(2,720*(1))':eval=frame[op1];
+  [vo0][op1]overlay=x='1280*(0.5+(1-1*clip((t-6)/0.6,0,1)*clip((t-6)/0.6,0,1)*(3-2*clip((t-6)/0.6,0,1))))-overlay_w/2':y='720*(0.5+(0))-overlay_h/2':enable='between(t,6.0000,6.6000)'[vo1];
+  [vo1]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## transition: slide
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 6.000000 -t 1.100 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]setpts=(PTS-STARTPTS)/1+6/TB,fps=30,format=rgba,scale=w='max(2,1280*(1))':h='max(2,720*(1))':eval=frame[op0];
+  [vb][op0]overlay=x='1280*(0.5+(0-1*clip((t-6)/0.6,0,1)*clip((t-6)/0.6,0,1)*(3-2*clip((t-6)/0.6,0,1))))-overlay_w/2':y='720*(0.5+(0))-overlay_h/2':enable='between(t,6.0000,6.6000)'[vo0];
+  [vo0]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## transition: zoom
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 5.700000 -t 0.800 -i <src>
+-ss 9.000000 -t 0.800 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]setpts=(PTS-STARTPTS)/1+5.7/TB,fps=30,format=rgba,scale=w='max(2,1280*(1+0.25*clip((t-5.7)/0.15,0,1)+0.75*clip((t-5.85)/0.15,0,1)))':h='max(2,720*(1+0.25*clip((t-5.7)/0.15,0,1)+0.75*clip((t-5.85)/0.15,0,1)))':eval=frame[op0];
+  [vb][op0]overlay=x='1280*(0.5+(0))-overlay_w/2':y='720*(0.5+(0))-overlay_h/2':enable='between(t,5.7000,6.0000)'[vo0];
+  [4:v]setpts=(PTS-STARTPTS)/1+6/TB,fps=30,format=rgba,scale=w='max(2,1280*(2-0.75*clip((t-6)/0.15,0,1)-0.25*clip((t-6.15)/0.15,0,1)))':h='max(2,720*(2-0.75*clip((t-6)/0.15,0,1)-0.25*clip((t-6.15)/0.15,0,1)))':eval=frame[op1];
+  [vo0][op1]overlay=x='1280*(0.5+(0))-overlay_w/2':y='720*(0.5+(0))-overlay_h/2':enable='between(t,6.0000,6.3000)'[vo1];
+  [vo1]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## velocity: hit
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 2.900000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.399500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.432833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.499500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.532833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.599500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.632833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.699500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.732833 -t 1.000500 -i <src>
+-threads <cores> -reinit_filter 0 -ss 3.232833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 3.299500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 3.332833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 3.399500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 3.432833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 3.499500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 3.532833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 3.599500 -t 2.900500 -i <src>
+-reinit_filter 0 -ss 0.000000 -t 6.000000 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=2.399500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000))/2.000000)/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(1.200000+if(eq(N,0),0,max(0,T-0.000500))/1.890834)/1.000000/TB'[v1];
+  [2:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(1.217629+if(eq(N,0),0,max(0,T-0.000500))/1.676289)/1.000000/TB'[v2];
+  [3:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(1.257399+if(eq(N,0),0,max(0,T-0.000500))/1.461669)/1.000000/TB'[v3];
+  [4:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(1.280204+if(eq(N,0),0,max(0,T-0.000500))/1.246933)/1.000000/TB'[v4];
+  [5:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(1.333669+if(eq(N,0),0,max(0,T-0.000500))/1.032009)/1.000000/TB'[v5];
+  [6:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(1.365968+if(eq(N,0),0,max(0,T-0.000500))/0.816749)/1.000000/TB'[v6];
+  [7:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(1.447593+if(eq(N,0),0,max(0,T-0.000500))/0.600787)/1.000000/TB'[v7];
+  [8:V:0]setsar=sar:max=65535,trim=end=0.500000,setpts='(1.503075+if(eq(N,0),0,max(0,T-0.000500))/0.500000)/1.000000/TB'[v8];
+  [9:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(2.503075+if(eq(N,0),0,max(0,T-0.000500))/0.600787)/1.000000/TB'[v9];
+  [10:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(2.614041+if(eq(N,0),0,max(0,T-0.000500))/0.816749)/1.000000/TB'[v10];
+  [11:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(2.654853+if(eq(N,0),0,max(0,T-0.000500))/1.032009)/1.000000/TB'[v11];
+  [12:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(2.719452+if(eq(N,0),0,max(0,T-0.000500))/1.246933)/1.000000/TB'[v12];
+  [13:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(2.746184+if(eq(N,0),0,max(0,T-0.000500))/1.461669)/1.000000/TB'[v13];
+  [14:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(2.791794+if(eq(N,0),0,max(0,T-0.000500))/1.676289)/1.000000/TB'[v14];
+  [15:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(2.811679+if(eq(N,0),0,max(0,T-0.000500))/1.890834)/1.000000/TB'[v15];
+  [16:V:0]setsar=sar:max=65535,trim=end=2.400000,setpts='(2.846937+if(eq(N,0),0,max(0,T-0.000500))/2.000000)/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v16];
+  [v0][v1][v2][v3][v4][v5][v6][v7][v8][v9][v10][v11][v12][v13][v14][v15][v16]interleave=nb_inputs=17[vj];
+  [vj]trim=end=4.063604,select='if(gte(t,ld(0)-0.0002),st(0,max(ld(0),t-1/30)+1/30)*0+1,0)',format=yuv420p[v];
+  [17:a:0]asplit=17[t0c0][t0c1][t0c2][t0c3][t0c4][t0c5][t0c6][t0c7][t0c8][t0c9][t0c10][t0c11][t0c12][t0c13][t0c14][t0c15][t0c16];
+  [t0c0]atrim=start=0.000000:end=2.400000,asetpts=PTS-STARTPTS,atempo=2.000000,apad=whole_dur=1.200000,atrim=end=1.200000[t0s0];
+  [t0c1]atrim=start=2.400000:end=2.433333,asetpts=PTS-STARTPTS,atempo=1.890834,apad=whole_dur=0.017629,atrim=end=0.017629[t0s1];
+  [t0c2]atrim=start=2.433333:end=2.500000,asetpts=PTS-STARTPTS,atempo=1.676289,apad=whole_dur=0.039771,atrim=end=0.039771[t0s2];
+  [t0c3]atrim=start=2.500000:end=2.533333,asetpts=PTS-STARTPTS,atempo=1.461669,apad=whole_dur=0.022805,atrim=end=0.022805[t0s3];
+  [t0c4]atrim=start=2.533333:end=2.600000,asetpts=PTS-STARTPTS,atempo=1.246933,apad=whole_dur=0.053465,atrim=end=0.053465[t0s4];
+  [t0c5]atrim=start=2.600000:end=2.633333,asetpts=PTS-STARTPTS,atempo=1.032009,apad=whole_dur=0.032299,atrim=end=0.032299[t0s5];
+  [t0c6]atrim=start=2.633333:end=2.700000,asetpts=PTS-STARTPTS,atempo=0.816749,apad=whole_dur=0.081625,atrim=end=0.081625[t0s6];
+  [t0c7]atrim=start=2.700000:end=2.733333,asetpts=PTS-STARTPTS,atempo=0.600787,apad=whole_dur=0.055482,atrim=end=0.055482[t0s7];
+  [t0c8]atrim=start=2.733333:end=3.233333,asetpts=PTS-STARTPTS,atempo=0.500000,apad=whole_dur=1.000000,atrim=end=1.000000[t0s8];
+  [t0c9]atrim=start=3.233333:end=3.300000,asetpts=PTS-STARTPTS,atempo=0.600787,apad=whole_dur=0.110966,atrim=end=0.110966[t0s9];
+  [t0c10]atrim=start=3.300000:end=3.333333,asetpts=PTS-STARTPTS,atempo=0.816749,apad=whole_dur=0.040812,atrim=end=0.040812[t0s10];
+  [t0c11]atrim=start=3.333333:end=3.400000,asetpts=PTS-STARTPTS,atempo=1.032009,apad=whole_dur=0.064599,atrim=end=0.064599[t0s11];
+  [t0c12]atrim=start=3.400000:end=3.433333,asetpts=PTS-STARTPTS,atempo=1.246933,apad=whole_dur=0.026732,atrim=end=0.026732[t0s12];
+  [t0c13]atrim=start=3.433333:end=3.500000,asetpts=PTS-STARTPTS,atempo=1.461669,apad=whole_dur=0.045610,atrim=end=0.045610[t0s13];
+  [t0c14]atrim=start=3.500000:end=3.533333,asetpts=PTS-STARTPTS,atempo=1.676289,apad=whole_dur=0.019885,atrim=end=0.019885[t0s14];
+  [t0c15]atrim=start=3.533333:end=3.600000,asetpts=PTS-STARTPTS,atempo=1.890834,apad=whole_dur=0.035258,atrim=end=0.035258[t0s15];
+  [t0c16]atrim=start=3.600000:end=6.000000,asetpts=PTS-STARTPTS,atempo=2.000000,apad=whole_dur=1.200000,atrim=end=1.200000[t0s16];
+  [t0s0][t0s1][t0s2][t0s3][t0s4][t0s5][t0s6][t0s7][t0s8][t0s9][t0s10][t0s11][t0s12][t0s13][t0s14][t0s15][t0s16]concat=n=17:v=0:a=1,anull[a0]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-bf 0
+-fps_mode vfr
+-enc_time_base:v 1/90000
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,4.038604)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## velocity: on a piece, the whole at 1.25x
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 1.900000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 1.399500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 1.432833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 1.499500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 1.532833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 1.599500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 1.632833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 1.699500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 1.732833 -t 1.000500 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.232833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.299500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.332833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.399500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.432833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.499500 -t 0.533833 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.532833 -t 0.567167 -i <src>
+-threads <cores> -reinit_filter 0 -ss 2.599500 -t 2.900500 -i <src>
+-threads <cores> -reinit_filter 0 -ss 4.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=1.399500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000))/2.000000)/1.250000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(0.700000+if(eq(N,0),0,max(0,T-0.000500))/1.890834)/1.250000/TB'[v1];
+  [2:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(0.717629+if(eq(N,0),0,max(0,T-0.000500))/1.676289)/1.250000/TB'[v2];
+  [3:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(0.757399+if(eq(N,0),0,max(0,T-0.000500))/1.461669)/1.250000/TB'[v3];
+  [4:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(0.780204+if(eq(N,0),0,max(0,T-0.000500))/1.246933)/1.250000/TB'[v4];
+  [5:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(0.833669+if(eq(N,0),0,max(0,T-0.000500))/1.032009)/1.250000/TB'[v5];
+  [6:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(0.865968+if(eq(N,0),0,max(0,T-0.000500))/0.816749)/1.250000/TB'[v6];
+  [7:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(0.947593+if(eq(N,0),0,max(0,T-0.000500))/0.600787)/1.250000/TB'[v7];
+  [8:V:0]setsar=sar:max=65535,trim=end=0.500000,setpts='(1.003075+if(eq(N,0),0,max(0,T-0.000500))/0.500000)/1.250000/TB'[v8];
+  [9:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(2.003075+if(eq(N,0),0,max(0,T-0.000500))/0.600787)/1.250000/TB'[v9];
+  [10:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(2.114041+if(eq(N,0),0,max(0,T-0.000500))/0.816749)/1.250000/TB'[v10];
+  [11:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(2.154853+if(eq(N,0),0,max(0,T-0.000500))/1.032009)/1.250000/TB'[v11];
+  [12:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(2.219452+if(eq(N,0),0,max(0,T-0.000500))/1.246933)/1.250000/TB'[v12];
+  [13:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(2.246184+if(eq(N,0),0,max(0,T-0.000500))/1.461669)/1.250000/TB'[v13];
+  [14:V:0]setsar=sar:max=65535,trim=end=0.033333,setpts='(2.291794+if(eq(N,0),0,max(0,T-0.000500))/1.676289)/1.250000/TB'[v14];
+  [15:V:0]setsar=sar:max=65535,trim=end=0.066667,setpts='(2.311679+if(eq(N,0),0,max(0,T-0.000500))/1.890834)/1.250000/TB'[v15];
+  [16:V:0]setsar=sar:max=65535,trim=end=2.400000,setpts='(2.346937+if(eq(N,0),0,max(0,T-0.000500))/2.000000)/1.250000/TB'[v16];
+  [17:V:0]setsar=sar:max=65535,setpts='(3.546937+if(eq(N,0),0,max(0,T-0.000500)))/1.250000/TB',tpad=stop_mode=clone:stop_duration=0.2[v17];
+  [v0][v1][v2][v3][v4][v5][v6][v7][v8][v9][v10][v11][v12][v13][v14][v15][v16][v17]interleave=nb_inputs=18[vj];
+  [vj]trim=end=14.854217,select='if(gte(t,ld(0)-0.0002),st(0,max(ld(0),t-1/30)+1/30)*0+1,0)',format=yuv420p[v];
+  [18:a:0]asplit=18[t0c0][t0c1][t0c2][t0c3][t0c4][t0c5][t0c6][t0c7][t0c8][t0c9][t0c10][t0c11][t0c12][t0c13][t0c14][t0c15][t0c16][t0c17];
+  [t0c0]atrim=start=0.000000:end=1.400000,asetpts=PTS-STARTPTS,atempo=2.000000,apad=whole_dur=0.700000,atrim=end=0.700000[t0s0];
+  [t0c1]atrim=start=1.400000:end=1.433333,asetpts=PTS-STARTPTS,atempo=1.890834,apad=whole_dur=0.017629,atrim=end=0.017629[t0s1];
+  [t0c2]atrim=start=1.433333:end=1.500000,asetpts=PTS-STARTPTS,atempo=1.676289,apad=whole_dur=0.039771,atrim=end=0.039771[t0s2];
+  [t0c3]atrim=start=1.500000:end=1.533333,asetpts=PTS-STARTPTS,atempo=1.461669,apad=whole_dur=0.022805,atrim=end=0.022805[t0s3];
+  [t0c4]atrim=start=1.533333:end=1.600000,asetpts=PTS-STARTPTS,atempo=1.246933,apad=whole_dur=0.053465,atrim=end=0.053465[t0s4];
+  [t0c5]atrim=start=1.600000:end=1.633333,asetpts=PTS-STARTPTS,atempo=1.032009,apad=whole_dur=0.032299,atrim=end=0.032299[t0s5];
+  [t0c6]atrim=start=1.633333:end=1.700000,asetpts=PTS-STARTPTS,atempo=0.816749,apad=whole_dur=0.081625,atrim=end=0.081625[t0s6];
+  [t0c7]atrim=start=1.700000:end=1.733333,asetpts=PTS-STARTPTS,atempo=0.600787,apad=whole_dur=0.055482,atrim=end=0.055482[t0s7];
+  [t0c8]atrim=start=1.733333:end=2.233333,asetpts=PTS-STARTPTS,atempo=0.500000,apad=whole_dur=1.000000,atrim=end=1.000000[t0s8];
+  [t0c9]atrim=start=2.233333:end=2.300000,asetpts=PTS-STARTPTS,atempo=0.600787,apad=whole_dur=0.110966,atrim=end=0.110966[t0s9];
+  [t0c10]atrim=start=2.300000:end=2.333333,asetpts=PTS-STARTPTS,atempo=0.816749,apad=whole_dur=0.040812,atrim=end=0.040812[t0s10];
+  [t0c11]atrim=start=2.333333:end=2.400000,asetpts=PTS-STARTPTS,atempo=1.032009,apad=whole_dur=0.064599,atrim=end=0.064599[t0s11];
+  [t0c12]atrim=start=2.400000:end=2.433333,asetpts=PTS-STARTPTS,atempo=1.246933,apad=whole_dur=0.026732,atrim=end=0.026732[t0s12];
+  [t0c13]atrim=start=2.433333:end=2.500000,asetpts=PTS-STARTPTS,atempo=1.461669,apad=whole_dur=0.045610,atrim=end=0.045610[t0s13];
+  [t0c14]atrim=start=2.500000:end=2.533333,asetpts=PTS-STARTPTS,atempo=1.676289,apad=whole_dur=0.019885,atrim=end=0.019885[t0s14];
+  [t0c15]atrim=start=2.533333:end=2.600000,asetpts=PTS-STARTPTS,atempo=1.890834,apad=whole_dur=0.035258,atrim=end=0.035258[t0s15];
+  [t0c16]atrim=start=2.600000:end=5.000000,asetpts=PTS-STARTPTS,atempo=2.000000,apad=whole_dur=1.200000,atrim=end=1.200000[t0s16];
+  [t0c17]atrim=start=5.000000,asetpts=PTS-STARTPTS[t0s17];
+  [t0s0][t0s1][t0s2][t0s3][t0s4][t0s5][t0s6][t0s7][t0s8][t0s9][t0s10][t0s11][t0s12][t0s13][t0s14][t0s15][t0s16][t0s17]concat=n=18:v=0:a=1,atempo=1.250000[a0]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-bf 0
+-fps_mode vfr
+-enc_time_base:v 1/90000
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,14.829217)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## zoom transition in a turned video
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-ss 5.700000 -t 0.800 -i <src>
+-ss 9.000000 -t 0.800 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,colorchannelmixer=rr=0.44910:rg=0.50050:rb=0.05040:gr=0.14910:gg=0.80050:gb=0.05040:br=0.14910:bg=0.50050:bb=0.35040,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p,scale=1548:872:flags=bicubic,rotate=a=0.12217305:ow=1280:oh=720:c=black,format=yuv420p[vb];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0];
+  [3:v]setpts=(PTS-STARTPTS)/1+5.7/TB,scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,colorchannelmixer=rr=0.44910:rg=0.50050:rb=0.05040:gr=0.14910:gg=0.80050:gb=0.05040:br=0.14910:bg=0.50050:bb=0.35040,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p,scale=1548:872:flags=bicubic,rotate=a=0.12217305:ow=1280:oh=720:c=black[x0v];
+  [4:v]setpts=(PTS-STARTPTS)/1+6/TB,scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,scale=in_color_matrix=bt709:in_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=rgb24,colorchannelmixer=rr=0.44910:rg=0.50050:rb=0.05040:gr=0.14910:gg=0.80050:gb=0.05040:br=0.14910:bg=0.50050:bb=0.35040,scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd,format=yuv420p,scale=1548:872:flags=bicubic,rotate=a=0.12217305:ow=1280:oh=720:c=black[x1v];
+  [x0v]fps=30,format=rgba,scale=w='max(2,1280*(1+0.25*clip((t-5.7)/0.15,0,1)+0.75*clip((t-5.85)/0.15,0,1)))':h='max(2,720*(1+0.25*clip((t-5.7)/0.15,0,1)+0.75*clip((t-5.85)/0.15,0,1)))':eval=frame[op0];
+  [vb][op0]overlay=x='1280*(0.5+(0))-overlay_w/2':y='720*(0.5+(0))-overlay_h/2':enable='between(t,5.7000,6.0000)'[vo0];
+  [x1v]fps=30,format=rgba,scale=w='max(2,1280*(2-0.75*clip((t-6)/0.15,0,1)-0.25*clip((t-6.15)/0.15,0,1)))':h='max(2,720*(2-0.75*clip((t-6)/0.15,0,1)-0.25*clip((t-6.15)/0.15,0,1)))':eval=frame[op1];
+  [vo0][op1]overlay=x='1280*(0.5+(0))-overlay_w/2':y='720*(0.5+(0))-overlay_h/2':enable='between(t,6.0000,6.3000)'[vo1];
+  [vo1]format=yuv420p[v]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k -t 17.016667
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## zoom: at 2x speed
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/2.000000/TB'[vj];
+  [vj]null,select='if(gte(t,ld(0)-0.0002),st(0,max(ld(0),t-1/30)+1/30)*0+1,0)',format=yuv420p[vc];
+  [vc]split=2[cb][cpm0];
+  [cb]crop=2:2:0:0,lutyuv=y=16:u=128:v=128,scale=1280:720:flags=neighbor,setsar=1[cbg];
+  [cpm0]split=2[km0a][km0b];
+  [km0a]crop=1280:720:0:0,setsar=1[km0c];
+  [km0b]scale=w='max(1280,1280*1280/min(1280*(1)/(1+2*clip((t-0.5)/1,0,1)*clip((t-0.5)/1,0,1)*(3-2*clip((t-0.5)/1,0,1))),1280))':h='max(720,720*720/min(720*(1)/(1+2*clip((t-0.5)/1,0,1)*clip((t-0.5)/1,0,1)*(3-2*clip((t-0.5)/1,0,1))),720))':eval=frame,setsar=1[km0d];
+  [km0c][km0d]overlay=x='-clip((0.5-0.2*clip((t-0.5)/1,0,1)*clip((t-0.5)/1,0,1)*(3-2*clip((t-0.5)/1,0,1)))*overlay_w-1280/2,0,overlay_w-1280)':y='-clip((0.5+0.1*clip((t-0.5)/1,0,1)*clip((t-0.5)/1,0,1)*(3-2*clip((t-0.5)/1,0,1)))*overlay_h-720/2,0,overlay_h-720)'[km0e];
+  [km0e]scale=w='max(2,1280*(1))':h='max(2,720*(1))':eval=frame,setsar=1[kq0];
+  [cbg][kq0]overlay=x='1280*(0)':y='720*(0)'[cvm0];
+  [cvm0]format=yuv420p,setsar=1[v];
+  [1:a:0]atempo=2.000000[a0]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-enc_time_base:v 1/90000
+-force_key_frames expr:gte(t,n_forced*1)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## zoom: keyframes
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -reinit_filter 0 -ss 0.000000 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[vj];
+  [vj]null,format=yuv420p[vc];
+  [vc]split=2[cb][cpm0];
+  [cb]crop=2:2:0:0,lutyuv=y=16:u=128:v=128,scale=1280:720:flags=neighbor,setsar=1[cbg];
+  [cpm0]split=2[km0a][km0b];
+  [km0a]crop=1280:720:0:0,setsar=1[km0c];
+  [km0b]scale=w='max(1280,1280*1280/min(1280*(1)/(1+1.5*clip((t-1)/1,0,1)*clip((t-1)/1,0,1)*(3-2*clip((t-1)/1,0,1))),1280))':h='max(720,720*720/min(720*(1)/(1+1.5*clip((t-1)/1,0,1)*clip((t-1)/1,0,1)*(3-2*clip((t-1)/1,0,1))),720))':eval=frame,setsar=1[km0d];
+  [km0c][km0d]overlay=x='-clip((0.5-0.2*clip((t-1)/1,0,1)*clip((t-1)/1,0,1)*(3-2*clip((t-1)/1,0,1)))*overlay_w-1280/2,0,overlay_w-1280)':y='-clip((0.5+0.1*clip((t-1)/1,0,1)*clip((t-1)/1,0,1)*(3-2*clip((t-1)/1,0,1)))*overlay_h-720/2,0,overlay_h-720)'[km0e];
+  [km0e]scale=w='max(2,1280*(1))':h='max(2,720*(1))':eval=frame,setsar=1[kq0];
+  [cbg][kq0]overlay=x='1280*(0)':y='720*(0)'[cvm0];
+  [cvm0]format=yuv420p,setsar=1[v]
+-map [v]
+-map 1:a
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)
+-c:a copy
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>
+
+## zoom: one clip only
+-hide_banner
+-loglevel error
+-nostdin
+-nostats
+-y -threads <cores> -reinit_filter 0 -ss 0.000000 -t 6.500000 -i <src>
+-threads <cores> -reinit_filter 0 -ss 8.999500 -i <src>
+-reinit_filter 0 -ss 0.000000 -i <src>
+-filter_complex 
+  [0:V:0]setsar=sar:max=65535,trim=end=5.999500,setpts='(0.000000+if(eq(N,0),0,max(0,T-0.000000)))/1.000000/TB'[v0];
+  [1:V:0]setsar=sar:max=65535,setpts='(6.000000+if(eq(N,0),0,max(0,T-0.000500)))/1.000000/TB',tpad=stop_mode=clone:stop_duration=0.2[v1];
+  [v0][v1]interleave=nb_inputs=2[vj];
+  [vj]trim=end=17.016667,format=yuv420p[vc];
+  [vc]split=2[cb][cpm0];
+  [cb]crop=2:2:0:0,lutyuv=y=16:u=128:v=128,scale=1280:720:flags=neighbor,setsar=1[cbg];
+  [cpm0]split=2[km0a][km0b];
+  [km0a]crop=1280:720:0:0,setsar=1[km0c];
+  [km0b]scale=w='max(1280,1280*1280/min(1280*(1)/(2-1*gte(t,6)),1280))':h='max(720,720*720/min(720*(1)/(2-1*gte(t,6)),720))':eval=frame,setsar=1[km0d];
+  [km0c][km0d]overlay=x='-clip((0.3+0.2*gte(t,6))*overlay_w-1280/2,0,overlay_w-1280)':y='-clip((0.6-0.1*gte(t,6))*overlay_h-720/2,0,overlay_h-720)'[km0e];
+  [km0e]scale=w='max(2,1280*(1))':h='max(2,720*(1))':eval=frame,setsar=1[kq0];
+  [cbg][kq0]overlay=x='1280*(0)':y='720*(0)'[cvm0];
+  [cvm0]format=yuv420p,setsar=1[v];
+  [2:a:0]asplit=2[t0c0][t0c1];
+  [t0c0]atrim=start=0.000000:end=6.000000,asetpts=PTS-STARTPTS[t0s0];
+  [t0c1]atrim=start=9.000000,asetpts=PTS-STARTPTS[t0s1];
+  [t0s0][t0s1]concat=n=2:v=0:a=1,anull[a0]
+-map [v]
+-map [a0]
+-c:v libx264
+-preset veryfast
+-crf 18
+-fps_mode vfr
+-force_key_frames expr:gte(t,n_forced*1)+gte(t,16.991667)
+-metadata:s:a:0 title=Track 1
+-metadata:s:a:0 handler_name=Track 1
+-disposition:a:0 default
+-c:a aac
+-b:a 160k
+-metadata title=src (edited)
+-movflags +faststart
+-progress pipe:1 <out>

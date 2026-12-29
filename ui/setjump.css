@@ -1,0 +1,14 @@
+#view .section.sj-flash { animation: sj-flash 1.6s ease-out both; }
+@keyframes sj-flash {
+  0% { box-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent; }
+  12% { box-shadow: 0 0 0 2px var(--sj-c), 0 0 14px 2px color-mix(in srgb, var(--sj-c) 35%, transparent); }
+  55% { box-shadow: 0 0 0 2px var(--sj-c), 0 0 10px 1px color-mix(in srgb, var(--sj-c) 22%, transparent); }
+  100% { box-shadow: 0 0 0 2px transparent, 0 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #view .section.sj-flash { animation-name: sj-flash-still; }
+}
+@keyframes sj-flash-still {
+  0%, 60% { box-shadow: 0 0 0 2px var(--sj-c); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}

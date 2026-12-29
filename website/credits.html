@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Credits · Glint</title>
+<meta name="description" content="The projects Glint is built with, who made them and their licences.">
+<meta name="theme-color" content="#05070b">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+<style>
+.cr { padding: clamp(40px, 6vw, 80px) 0 clamp(60px, 8vw, 110px); }
+.cr h1 { max-width: none; margin: 0; font-size: clamp(34px, 5vw, 52px); line-height: 1.1; letter-spacing: -.02em; }
+.cr .lede { max-width: 640px; margin: 14px 0 0; font-size: 17px; text-wrap: wrap; }
+.cr .lede a, .cr-note a { color: var(--accent); }
+.cr h2 { margin: 44px 0 6px; font-size: 20px; }
+.cr-list li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 4px 28px; padding: 16px 0; border-bottom: 1px solid var(--line); }
+.cr-list b { font-weight: 600; }
+.cr-list a:hover { text-decoration: underline; text-underline-offset: 4px; }
+.cr-by, .cr-use { color: var(--muted); font-size: 15px; }
+.cr-lic { font-size: 15px; }
+.cr-note { margin-top: 12px; color: var(--muted); font-size: 15px; max-width: 720px; }
+.cr-crates { margin-top: 14px; columns: 3 220px; column-gap: 28px; font-size: 13.5px; color: var(--muted); }
+.cr-crates li { break-inside: avoid; padding: 2px 0; }
+.cr-crates span { color: var(--text); }
+@media (max-width: 640px) { .cr-list li { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="index.html" aria-label="Glint, home">
+      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><path d="M21 4l4.2 13.8L39 22l-13.8 4.2L21 40l-4.2-13.8L3 22l13.8-4.2z"/><path class="spark" d="M38 3l1.8 5.2L45 10l-5.2 1.8L38 17l-1.8-5.2L31 10l5.2-1.8z"/></svg>
+      <span>Glint</span>
+    </a>
+  </div>
+</header>
+
+<main class="cr">
+  <div class="wrap">
+    <h1>Credits</h1>
+    <p class="lede">Glint is free software under the <a href="https://github.com/swamie/glint/blob/main/LICENSE" rel="noopener">GNU General Public License, version 3</a>, and its source code is on <a href="https://github.com/swamie/glint" rel="noopener">GitHub</a>. It is built on other people's work. Thank you to everyone who made these. The full licence texts are in <a href="THIRD_PARTY_LICENSES.txt">THIRD_PARTY_LICENSES.txt</a>, which also comes with Glint.</p>
+    <div id="credits"></div>
+    <h2>Rust libraries</h2>
+    <p class="cr-note" id="crate-note"></p>
+    <ul class="cr-crates" id="crates"></ul>
+    <noscript><p class="cr-note">The list is in <a href="THIRD_PARTY_LICENSES.txt">THIRD_PARTY_LICENSES.txt</a>.</p></noscript>
+  </div>
+</main>
+
+<script src="credits-data.js"></script>
+<script>
+(() => {
+  const data = window.GLINT_CREDITS;
+  if (!data) return;
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const root = document.getElementById("credits");
+  for (const g of data.groups) {
+    const items = data.components.filter((c) => c.group === g.id);
+    if (!items.length) continue;
+    root.append(el("h2", "", g.title));
+    const ul = el("ul", "cr-list");
+    for (const c of items) {
+      const li = el("li");
+      const left = el("div");
+      const name = el("b");
+      const a = el("a", "", c.name);
+      a.href = c.url; a.rel = "noopener";
+      name.append(a);
+      left.append(name, el("div", "cr-by", c.by));
+      const right = el("div");
+      right.append(el("div", "cr-lic", c.licence), el("div", "cr-use", c.use));
+      li.append(left, right);
+      ul.append(li);
+    }
+    root.append(ul);
+  }
+  document.getElementById("crate-note").textContent = `${data.crates.length} Rust libraries are compiled into Glint. Most are under MIT or Apache-2.0.`;
+  const crates = document.getElementById("crates");
+  for (const [name, ver, lic, url] of data.crates) {
+    const li = el("li");
+    const a = el("a");
+    a.href = url; a.rel = "noopener";
+    a.append(el("span", "", name), ` ${ver} · ${lic}`);
+    li.append(a);
+    crates.append(li);
+  }
+})();
+</script>
+</body>
+</html>

@@ -2072,12 +2072,12 @@ function chatAfter(c, root) {
     e.preventDefault(); input.value = chat.draft = `/${first.dataset.cmd} `;
     root.querySelector(".st-slash").innerHTML = "";
   });
-  root.addEventListener("contextmenu", (e) => {
+  root.oncontextmenu = (e) => {
     const who = e.target.closest(".st-who");
     if (!who) return;
     e.preventDefault(); e.stopPropagation();
     chat.open = who.dataset.mid; paintChat(c);
-  });
+  };
   input.addEventListener("focus", () => { chat.focus = true; });
   input.addEventListener("blur", () => { chat.focus = false; });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); chatSend(c); } });

@@ -1,0 +1,149 @@
+{
+  "about": "The sources of a clip or recording, and the sound tracks its file gets. Read by the tests of src-tauri/src/tracks.rs and of the Recording plugin.",
+  "cases": [
+    {
+      "name": "everything on",
+      "separate": true,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "mic", "kind": "mic"}, {"id": "game", "kind": "game"}, {"id": "discord", "kind": "app", "title": "Discord"}, {"id": "spotify", "kind": "app", "title": "Spotify"}],
+      "tracks": [{"title": "Mix", "parts": ["desktop", "mic"]}, {"title": "Desktop", "parts": ["desktop"]}, {"title": "Microphone", "parts": ["mic"]}, {"title": "Game", "parts": ["game"]}, {"title": "Discord", "parts": ["discord"]}, {"title": "Spotify", "parts": ["spotify"]}]
+    },
+    {
+      "name": "desktop and microphone",
+      "separate": true,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "mic", "kind": "mic"}],
+      "tracks": [{"title": "Mix", "parts": ["desktop", "mic"]}, {"title": "Desktop", "parts": ["desktop"]}, {"title": "Microphone", "parts": ["mic"]}]
+    },
+    {
+      "name": "desktop, microphone and game",
+      "separate": true,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "mic", "kind": "mic"}, {"id": "game", "kind": "game"}],
+      "tracks": [{"title": "Mix", "parts": ["desktop", "mic"]}, {"title": "Desktop", "parts": ["desktop"]}, {"title": "Microphone", "parts": ["mic"]}, {"title": "Game", "parts": ["game"]}]
+    },
+    {
+      "name": "desktop alone",
+      "separate": true,
+      "sources": [{"id": "desktop", "kind": "desktop"}],
+      "tracks": [{"title": "Desktop", "parts": ["desktop"]}]
+    },
+    {
+      "name": "microphone alone",
+      "separate": true,
+      "sources": [{"id": "mic", "kind": "mic"}],
+      "tracks": [{"title": "Microphone", "parts": ["mic"]}]
+    },
+    {
+      "name": "game alone",
+      "separate": true,
+      "sources": [{"id": "game", "kind": "game"}],
+      "tracks": [{"title": "Game", "parts": ["game"]}]
+    },
+    {
+      "name": "one app alone",
+      "separate": true,
+      "sources": [{"id": "discord", "kind": "app", "title": "Discord"}],
+      "tracks": [{"title": "Discord", "parts": ["discord"]}]
+    },
+    {
+      "name": "desktop and game: the mix would be a copy of Desktop",
+      "separate": true,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "game", "kind": "game"}],
+      "tracks": [{"title": "Desktop", "parts": ["desktop"]}, {"title": "Game", "parts": ["game"]}]
+    },
+    {
+      "name": "desktop, game and apps, no microphone",
+      "separate": true,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "game", "kind": "game"}, {"id": "discord", "kind": "app", "title": "Discord"}, {"id": "spotify", "kind": "app", "title": "Spotify"}],
+      "tracks": [{"title": "Desktop", "parts": ["desktop"]}, {"title": "Game", "parts": ["game"]}, {"title": "Discord", "parts": ["discord"]}, {"title": "Spotify", "parts": ["spotify"]}]
+    },
+    {
+      "name": "no desktop: game and microphone",
+      "separate": true,
+      "sources": [{"id": "mic", "kind": "mic"}, {"id": "game", "kind": "game"}],
+      "tracks": [{"title": "Mix", "parts": ["mic", "game"]}, {"title": "Microphone", "parts": ["mic"]}, {"title": "Game", "parts": ["game"]}]
+    },
+    {
+      "name": "no desktop: everything else is mixed",
+      "separate": true,
+      "sources": [{"id": "mic", "kind": "mic"}, {"id": "game", "kind": "game"}, {"id": "discord", "kind": "app", "title": "Discord"}, {"id": "spotify", "kind": "app", "title": "Spotify"}],
+      "tracks": [{"title": "Mix", "parts": ["mic", "game", "discord", "spotify"]}, {"title": "Microphone", "parts": ["mic"]}, {"title": "Game", "parts": ["game"]}, {"title": "Discord", "parts": ["discord"]}, {"title": "Spotify", "parts": ["spotify"]}]
+    },
+    {
+      "name": "no desktop: game and an app",
+      "separate": true,
+      "sources": [{"id": "game", "kind": "game"}, {"id": "discord", "kind": "app", "title": "Discord"}],
+      "tracks": [{"title": "Mix", "parts": ["game", "discord"]}, {"title": "Game", "parts": ["game"]}, {"title": "Discord", "parts": ["discord"]}]
+    },
+    {
+      "name": "no desktop: two apps",
+      "separate": true,
+      "sources": [{"id": "discord", "kind": "app", "title": "Discord"}, {"id": "spotify", "kind": "app", "title": "Spotify"}],
+      "tracks": [{"title": "Mix", "parts": ["discord", "spotify"]}, {"title": "Discord", "parts": ["discord"]}, {"title": "Spotify", "parts": ["spotify"]}]
+    },
+    {
+      "name": "order: whatever order the sources come in",
+      "separate": true,
+      "sources": [{"id": "spotify", "kind": "app", "title": "Spotify"}, {"id": "game", "kind": "game"}, {"id": "discord", "kind": "app", "title": "Discord"}, {"id": "mic", "kind": "mic"}, {"id": "desktop", "kind": "desktop"}],
+      "tracks": [{"title": "Mix", "parts": ["desktop", "mic"]}, {"title": "Desktop", "parts": ["desktop"]}, {"title": "Microphone", "parts": ["mic"]}, {"title": "Game", "parts": ["game"]}, {"title": "Spotify", "parts": ["spotify"]}, {"title": "Discord", "parts": ["discord"]}]
+    },
+    {
+      "name": "other output: the game is not in Desktop",
+      "separate": true,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "mic", "kind": "mic"}, {"id": "game", "kind": "game", "other_output": true}],
+      "tracks": [{"title": "Mix", "parts": ["desktop", "mic", "game"]}, {"title": "Desktop", "parts": ["desktop"]}, {"title": "Microphone", "parts": ["mic"]}, {"title": "Game", "parts": ["game"]}]
+    },
+    {
+      "name": "other output: desktop and game",
+      "separate": true,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "game", "kind": "game", "other_output": true}],
+      "tracks": [{"title": "Mix", "parts": ["desktop", "game"]}, {"title": "Desktop", "parts": ["desktop"]}, {"title": "Game", "parts": ["game"]}]
+    },
+    {
+      "name": "other output: an app, while the game is in Desktop",
+      "separate": true,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "game", "kind": "game"}, {"id": "discord", "kind": "app", "title": "Discord", "other_output": true}],
+      "tracks": [{"title": "Mix", "parts": ["desktop", "discord"]}, {"title": "Desktop", "parts": ["desktop"]}, {"title": "Game", "parts": ["game"]}, {"title": "Discord", "parts": ["discord"]}]
+    },
+    {
+      "name": "names: two apps of one name",
+      "separate": true,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "a", "kind": "app", "title": "Voice Chat"}, {"id": "b", "kind": "app", "title": "Voice Chat"}],
+      "tracks": [{"title": "Desktop", "parts": ["desktop"]}, {"title": "Voice Chat", "parts": ["a"]}, {"title": "Voice Chat (2)", "parts": ["b"]}]
+    },
+    {
+      "name": "names: an app is never called like a source",
+      "separate": true,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "a", "kind": "app", "title": "Game"}, {"id": "b", "kind": "app", "title": "mix"}, {"id": "c", "kind": "app", "title": "  "}],
+      "tracks": [{"title": "Desktop", "parts": ["desktop"]}, {"title": "Game (2)", "parts": ["a"]}, {"title": "mix (2)", "parts": ["b"]}, {"title": "App", "parts": ["c"]}]
+    },
+    {
+      "name": "nothing on",
+      "separate": true,
+      "sources": [],
+      "tracks": []
+    },
+    {
+      "name": "separate tracks off",
+      "separate": false,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "mic", "kind": "mic"}, {"id": "game", "kind": "game"}, {"id": "discord", "kind": "app", "title": "Discord"}],
+      "tracks": [{"title": "Mix", "parts": ["desktop", "mic"]}]
+    },
+    {
+      "name": "separate tracks off, no desktop",
+      "separate": false,
+      "sources": [{"id": "mic", "kind": "mic"}, {"id": "game", "kind": "game"}, {"id": "discord", "kind": "app", "title": "Discord"}],
+      "tracks": [{"title": "Mix", "parts": ["mic", "game", "discord"]}]
+    },
+    {
+      "name": "separate tracks off, one source",
+      "separate": false,
+      "sources": [{"id": "desktop", "kind": "desktop"}, {"id": "game", "kind": "game"}],
+      "tracks": [{"title": "Mix", "parts": ["desktop"]}]
+    },
+    {
+      "name": "separate tracks off, nothing on",
+      "separate": false,
+      "sources": [],
+      "tracks": []
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+# Checks the public release every 6 hours. A run fails, and GitHub sends an e-mail, when it would not install or update.
+# tools/release-check.sh reads its names, title and signature. .github/release-files.sh downloads the files as a player does.
+name: Release check
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to check (empty = latest)"
+        required: false
+  schedule:
+    - cron: "17 */6 * * *"
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'swamie/glint'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Names, title and signature
+        env:
+          # Left signed out, so that the check reads what everyone sees.
+          GH_TOKEN: ""
+          TAG: ${{ inputs.tag }}
+        run: |
+          if grep -q '= "RW' src-tauri/src/signing_keys.rs; then sudo apt-get update -q && sudo apt-get install -y -q minisign; fi
+          tools/release-check.sh "$TAG"
+      - name: Download the files and compare their checksums
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: bash .github/release-files.sh "$TAG"

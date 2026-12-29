@@ -1,0 +1,20 @@
+"use strict";
+glintAddLanguage("ko", "한국어", {
+  "{keys} to clip the last {length}": "{keys}로 최근 {length} 저장",
+  "Custom…": "직접 고르기…",
+  "No color": "색 없음",
+  "Red": "빨강",
+  "Orange": "주황",
+  "Yellow": "노랑",
+  "Green": "초록",
+  "Teal": "청록",
+  "Blue": "파랑",
+  "Purple": "보라",
+  "Pink": "분홍",
+  "Back to the color it had": "원래 색으로 되돌리기",
+  "Back to the first color": "처음 색으로 되돌리기",
+  "Reload icon": "아이콘 다시 적용",
+  "Set the window, taskbar, tray and shortcut icons again": "창, 작업 표시줄, 트레이, 바로 가기 아이콘 다시 적용",
+  "Icon reloaded": "아이콘을 다시 적용했어요",
+  "Icon reloaded on the window. The tray icon could not be changed.": "창의 아이콘은 다시 적용했어요. 트레이 아이콘은 바꾸지 못했어요.",
+});

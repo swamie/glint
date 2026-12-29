@@ -1,0 +1,21 @@
+"use strict";
+glintAddLanguage("ko", "한국어", {
+  "App": "앱",
+  "Interface": "인터페이스",
+  "Sounds": "소리",
+  "Window": "창",
+  "Exports": "내보내기",
+  "Library and clips": "라이브러리와 클립",
+  "Recordings": "녹화",
+  "Clip format": "클립 형식",
+  "Some apps and sites only play MP4": "MP4만 재생되는 앱과 사이트도 있어요",
+  "Silent while the clip sound is off": "클립 소리가 꺼져 있는 동안에는 소리가 나지 않아요",
+  "Only a part of the file plays. Choose it again to play all of it": "파일의 일부만 재생돼요. 전체를 재생하려면 다시 선택하세요",
+  "No file chosen": "선택한 파일 없음",
+  "Choose a file…": "파일 선택…",
+  "Everything you hear on these headphones or speakers": "이 헤드폰이나 스피커로 들리는 모든 소리",
+  "Search results": "검색 결과",
+  "Open this page": "이 페이지 열기",
+  "Open Components": "구성 요소 열기",
+  "<b>ffmpeg.exe was not found.</b> Glint needs ffmpeg 8 or newer.": "<b>ffmpeg.exe를 찾을 수 없어요.</b> Glint에는 ffmpeg 8 이상이 필요해요.",
+});

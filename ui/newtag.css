@@ -1,0 +1,11 @@
+.nt-tag {
+  display: inline-block; flex: none; margin-left: 6px; padding: 0 6px; border-radius: 999px;
+  background: #f2777a; color: #2a0608;
+  font: 600 10.5px/16px var(--sans); letter-spacing: 0; text-transform: none; font-style: normal;
+  white-space: nowrap; vertical-align: 1px; pointer-events: none; user-select: none;
+}
+.wn-txt > .nt-tag { margin: 0 6px 0 0; }
+.nt-host { position: relative; }
+.nt-tag.nt-corner { position: absolute; top: -7px; right: -6px; margin: 0; line-height: 14px; font-size: 10px; z-index: 1; }
+.ws-tabs > .nt-tag.nt-corner { top: 2px; right: 4px; }
+

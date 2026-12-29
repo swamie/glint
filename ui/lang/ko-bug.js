@@ -1,0 +1,22 @@
+"use strict";
+glintAddLanguage("ko", "한국어", {
+  "Could not check for updates: {error}": "업데이트를 확인하지 못했어요: {error}",
+  "Report a bug": "버그 신고",
+  "Close": "닫기",
+  "Thanks! Your report was sent to the Glint developers.": "고마워요! 신고가 Glint 개발자에게 전달됐어요.",
+  "This goes to the Glint developers on Discord. Nothing is sent until you press Send.": "신고는 Discord로 Glint 개발자에게 전달돼요. 보내기를 누르기 전에는 아무것도 보내지 않아요.",
+  "Description": "설명",
+  "For example: I pressed the clip key in a game, but no clip was saved.": "예: 게임 중에 클립 키를 눌렀는데 클립이 저장되지 않았어요.",
+  "Contact (optional)": "연락처 (선택)",
+  "For example your Discord name": "예: Discord 이름",
+  "Include the end of Glint's log": "Glint 로그의 마지막 부분 포함",
+  "Without your name, clip titles and file names": "이름, 클립 제목, 파일 이름은 빼고 보내요",
+  "Included data": "포함되는 정보",
+  "Your description and how to reach you, and:": "적어 주신 설명과 연락 방법, 그리고:",
+  "This PC and Glint": "이 PC와 Glint",
+  "The end of Glint's log": "Glint 로그의 마지막 부분",
+  "(The log is empty.)": "(로그가 비어 있어요.)",
+  "Cancel": "취소",
+  "Sending": "보내는 중",
+  "Send": "보내기",
+});

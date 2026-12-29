@@ -217,6 +217,8 @@ const webNeedsSync = (c) => {
 const isGif = (x) => /\.gif$/i.test(x.file || "");
 const sigmaOf = (x) => 2 + x.strength * 0.4;
 const untouched = (x) => !vfCount(x) && x.x === 0 && x.y === 0 && x.w === 1 && x.h === 1 && !x.rot && !x.flip && !x.vflip && x.opacity === 100 && x.crop.every((v) => !v);
+const FADE_MS = [50, 5000];
+const fadeMs = (c) => clamp(Math.round(num(c.s.fade_ms, 500)), ...FADE_MS);
 const plain = (c) => { const v = shown(c); return c.s.transition !== "fade" && v.length === 1 && v[0].type === "screen" && untouched(v[0]); };
 const fillsCanvas = (x, b) => b.x === 0 && b.y === 0 && b.w === 1 && b.h === 1 && !x.rot && x.opacity === 100 && x.crop.every((v) => !v) && !(x.vf && x.vf.key);
 function shapeOf(c, x) {
@@ -629,7 +631,7 @@ function specOf(from, sites = [], withRec = recPic, next = false) {
   const slow = (want) => (want < cap ? `fps=${want},` : "");
   const scene = plain(c) && !T && !R ? null : sceneGraph(c, cap, w, h, T);
   const stamp = `settb=1/90000,${STAMP}`;
-  const fade = c.s.transition === "fade" ? `fade=t=in:s=0:n=${Math.round(fps / 2)},` : "";
+  const fade = c.s.transition === "fade" ? `fade=t=in:s=0:n=${Math.max(1, Math.round((fps * fadeMs(c)) / 1000))},` : "";
   const fmt = (e) => `format=${e === "x264" ? "yuv420p" : "nv12"}`;
   const pixfmt = fmt(enc);
   let graph;
@@ -1095,14 +1097,13 @@ function layoutHtml(c) {
 let devices = null;
 let asking = false;
 /** The screen as the preview last showed it. */
-let shot = null;
+let shot = null, shotOf = -1;
 let shotBusy = false;
 let feedTimer = 0;
 let visBound = false, feedCtx = null;
 let setting = false;
 const cams = {};
 const ICON = {
-  layout: '<svg viewBox="0 0 24 24"><rect x="3.500" y="4" width="17" height="16" rx="2"/><path d="M3.500 14h11M14.500 4v16"/></svg>',
   text: '<svg viewBox="0 0 24 24"><path d="M5 6.500V5h14v1.500M12 5v14M9 19h6"/></svg>',
   studio: '<svg viewBox="0 0 24 24"><rect x="2.500" y="4" width="8.500" height="6.500" rx="1"/><rect x="13" y="4" width="8.500" height="6.500" rx="1"/><path d="M2.500 14h19M2.500 17.500h12M2.500 21h7"/></svg>',
   full: '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg>',
@@ -1254,19 +1255,32 @@ function paintCams(c) {
     if (msg && x) msg.textContent = camMsg(x, c);
   }
 }
-let mov = null, movTag = 0, movBound = false;
-const MOV_HEAD = 16;
+/** At most this many wait after the one that a frame draws. */
+const MOV_AT_ONCE = 3, MOV_WAIT = 2;
+/** As in pvrun.rs, Ring. */
+const MOV_HEADER = 4096, MOV_SLOT_HEAD = 32;
+let mov = null, movTag = 0, movBound = false, movDrawn = 0, movEyes = null, movBoxes = new WeakMap();
 function previewFps(c) {
   if (obsMode === "stream") return streamFps(c);
   if (clipsMode(c)) return clamp(Math.round(+((c.glint.status || {}).fps) || +c.glint.settings.fps || 60), 1, 240);
   return recOpts(c).video === "stream" ? streamFps(c) : recFps(c);
 }
-function previewWidth(c) {
-  const stage = document.querySelector(".st-stage"), shown = stage ? stage.clientWidth * (window.devicePixelRatio || 1) : 0;
-  const outW = obsMode === "stream" || recOpts(c).video === "stream" ? sizeOf(c).w : recSize(c).w;
-  return clamp(Math.ceil(shown / 320) * 320, 640, Math.max(640, Math.min(outW, 1920)));
+/** Called after each render, which makes the canvases anew. */
+function movWatch() {
+  if (!movBind()) return;
+  movEyes ||= new ResizeObserver((list) => {
+    for (const e of list) movBoxes.set(e.target, e.devicePixelContentBoxSize[0]);
+    if (feedCtx) movWant(feedCtx);
+  });
+  movEyes.disconnect();
+  for (const cv of shotCanvases()) movEyes.observe(cv, { box: "device-pixel-content-box" });
 }
-/** WebView2 hands the page the memory into which Glint writes the newest picture (livepreview.rs, Slot): nothing is sent for a picture. */
+/** The larger one of two (Studio mode, the tall canvas): the browser scales the other one down. */
+function movBox() {
+  const area = (b) => (b ? b.inlineSize * b.blockSize : 0);
+  return shotCanvases().map((cv) => movBoxes.get(cv)).reduce((a, b) => (area(b) > area(a) ? b : a), null);
+}
+/** WebView2 hands the page the memory into which Glint writes the pictures (pvrun.rs, Ring): nothing is sent for a picture. */
 function movBind() {
   const wv = window.chrome && window.chrome.webview;
   if (!wv || typeof wv.addEventListener !== "function" || typeof wv.releaseBuffer !== "function" || typeof ImageDecoder !== "function") return null;
@@ -1277,63 +1291,106 @@ function movBind() {
     if (!tag) return;
     const buf = e.getBuffer(), me = mov;
     if (!me || me.tag !== tag || me.failed || me.buf) return wv.releaseBuffer(buf);
-    me.buf = buf; me.head = new Int32Array(buf, 0, 2);
-    me.raf = requestAnimationFrame(() => movStep(me));
+    me.buf = buf; me.words = new Uint32Array(buf);
+    me.raf = requestAnimationFrame((at) => movStep(me, at));
   });
   return wv;
 }
-function movStart(c) {
-  const index = monitorOf(c).index, fps = previewFps(c), width = previewWidth(c), key = `${index}/${fps}/${width}`;
+function movWant(c) {
+  const box = movBox();
+  // Only `feed`'s timer keeps a preview alive, and it rests while the window is hidden.
+  if (!box || !feedTimer) return;
+  const want = { monitor: monitorOf(c).index, fps: previewFps(c), w: box.inlineSize, h: box.blockSize }, key = JSON.stringify(want);
   if (mov && mov.key === key) return;
-  movStop(c);
+  if (mov && mov.failed) {
+    if (mov.want.monitor === want.monitor && mov.want.fps === want.fps) return;
+    movStop(c);
+  }
+  if (!mov) return movStart(c, want, key);
+  if (mov.want.monitor !== want.monitor) { mov.got = 0; mov.t0 = Date.now(); }
+  Object.assign(mov, { want, key });
+  if (mov.id) c.invoke("live_preview_want", { id: mov.id, want }).catch(() => {});
+}
+function movStart(c, want, key) {
   const wv = movBind();
   if (!wv) return;
-  const me = (mov = { wv, id: 0, tag: (movTag = Math.max(movTag + 1, Date.now())), key, t0: Date.now(), got: 0, bad: 0, failed: false, busy: false, buf: null, head: null, seq: 0, raf: 0, keep: 0 });
-  c.invoke("live_preview_start", { index, fps, width, tag: me.tag })
-    .then((id) => { if (mov === me && !me.failed) me.id = id; else c.invoke("live_preview_stop", { id }).catch(() => {}); })
+  const me = (mov = { wv, id: 0, tag: (movTag = Math.max(movTag + 1, Date.now())), want, key, t0: Date.now(), got: 0, bad: 0, failed: false, buf: null, words: null, raf: 0, keep: 0, read: 0, busy: 0, line: [], shown: 0, at: 0, drawn: 0, skipped: 0, late: 0 });
+  c.invoke("live_preview_start", { want, tag: me.tag })
+    .then((id) => {
+      if (mov !== me || me.failed) return c.invoke("live_preview_stop", { id, stats: movStats(me) }).catch(() => {});
+      me.id = id;
+      if (me.key !== key) c.invoke("live_preview_want", { id, want: me.want }).catch(() => {});
+    })
     .catch(() => { me.failed = true; });
 }
-function movStep(me) {
+/** One frame of the window: reads what is new, and draws the next picture in order. */
+function movStep(me, at) {
   if (mov !== me || !me.buf) return;
-  me.raf = requestAnimationFrame(() => movStep(me));
-  if (me.busy) return;
-  const seq = Atomics.load(me.head, 0), len = me.head[1];
-  if (seq === me.seq || seq & 1 || len <= 0 || len > me.buf.byteLength - MOV_HEAD) return;
-  let pic;
-  try { pic = unpack(new Uint8Array(me.buf, MOV_HEAD, len)); } catch (e) { pic = Promise.reject(e); }
-  // Glint may have written the next picture under the copy `unpack` took.
-  const whole = Atomics.load(me.head, 0) === seq;
-  if (whole) me.seq = seq;
-  me.busy = true;
-  pic.then((p) => {
-    if (whole && mov === me) { showShot(p); me.got++; } else p.close();
-  }, () => {
-    if (whole && !me.got && ++me.bad >= 30 && mov === me && feedCtx) { me.failed = true; movEnd(me, feedCtx); }
-  }).finally(() => { me.busy = false; });
+  me.raf = requestAnimationFrame((t) => movStep(me, t));
+  for (const newest = Atomics.load(me.words, 0); me.busy < MOV_AT_ONCE && me.read < newest;) movRead(me, (me.read = Math.max(me.read + 1, newest - MOV_WAIT)));
+  for (let ready = me.line.filter((x) => x.pic).length; ready > 1 + MOV_WAIT;) {
+    const x = me.line.shift();
+    x.gone = true;
+    if (x.pic) { x.pic.close(); ready--; }
+  }
+  if (!me.line.length || !me.line[0].pic) return;
+  const { n, of, since, pic } = me.line.shift();
+  me.skipped += n - me.shown - 1;
+  me.shown = n;
+  if (of !== monitorOf(feedCtx).index) return pic.close();
+  if (me.at) me.late = Math.max(me.late, at - me.at - since);
+  me.at = at;
+  me.drawn++; me.got++; movDrawn++;
+  showShot(pic, of);
+}
+function movRead(me, n) {
+  const w = me.words, i = (MOV_HEADER + (n % w[1]) * w[2]) / 4, count = Atomics.load(w, i), [no, of, len, since] = w.subarray(i + 1, i + 5);
+  if (count & 1 || no !== n || len > w[2] - MOV_SLOT_HEAD) return;
+  let read;
+  try { read = unpack(new Uint8Array(me.buf, i * 4 + MOV_SLOT_HEAD, len)); } catch (e) { read = Promise.reject(e); }
+  // Glint may have written another picture under the copy `unpack` took.
+  if (Atomics.load(w, i) !== count) return void read.then((p) => p.close(), () => {});
+  const x = { n, of, since, pic: null, gone: false };
+  me.line.push(x); me.busy++;
+  read.then((p) => { if (x.gone || mov !== me) p.close(); else x.pic = p; }, () => {
+    me.line = me.line.filter((y) => y !== x);
+    if (!me.got && ++me.bad >= 30 && mov === me && feedCtx) { me.failed = true; movEnd(me, feedCtx); }
+  }).finally(() => { me.busy--; });
 }
 /** Takes its copy of the JPEG before it returns; the picture comes later. */
 function unpack(bytes) {
   const dec = new ImageDecoder({ data: bytes, type: "image/jpeg" });
   return dec.decode().then((r) => r.image).finally(() => dec.close());
 }
-function showShot(pic) {
+const shotCanvases = () => [...document.querySelectorAll(".st-stage canvas[data-shot]")];
+function showShot(pic, of) {
   if (shot) shot.close();
-  shot = pic;
+  shot = pic; shotOf = of;
   paintShot();
+}
+/** Another monitor is black until its first picture. */
+function dropShot(c) {
+  if (!shot || shotOf === monitorOf(c).index) return;
+  shot.close();
+  shot = null;
+  for (const cv of shotCanvases()) cv.width = cv.width;
 }
 function paintShot() {
   if (!shot) return;
   const w = shot.displayWidth || shot.width, h = shot.displayHeight || shot.height;
-  for (const cv of document.querySelectorAll(".st-stage canvas[data-shot]")) {
+  for (const cv of shotCanvases()) {
     if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
     cv.getContext("2d").drawImage(shot, 0, 0);
   }
 }
+const movStats = (me) => ({ drawn: me.drawn, skipped: me.skipped, late_ms: Math.round(me.late) });
 function movEnd(me, c) {
   cancelAnimationFrame(me.raf);
   if (me.buf) me.wv.releaseBuffer(me.buf);
-  me.buf = me.head = null;
-  if (me.id) c.invoke("live_preview_stop", { id: me.id }).catch(() => {});
+  me.buf = me.words = null;
+  for (const x of me.line) { x.gone = true; if (x.pic) x.pic.close(); }
+  me.line = [];
+  if (me.id) c.invoke("live_preview_stop", { id: me.id, stats: movStats(me) }).catch(() => {});
   me.id = 0;
 }
 function movStop(c) {
@@ -1343,7 +1400,7 @@ function movStop(c) {
 }
 /** Glint ended the pictures (its ffmpeg stopped, or the page was not heard from): start again if they ever came. */
 function movKeep(c, me) {
-  c.invoke("live_preview_keep", { id: me.id }).then((on) => {
+  c.invoke("live_preview_keep", { id: me.id, stats: movStats(me) }).then((on) => {
     if (on !== false || mov !== me) return;
     if (me.got) movStop(c); else { me.failed = true; movEnd(me, c); }
   }).catch(() => {});
@@ -1352,17 +1409,20 @@ function feed(c) {
   const tick = () => {
     if (!document.querySelector(".st-stage") || c.s.preview === false) return stopFeed(c);
     if (document.hidden || !document.querySelector(".st-stage canvas[data-shot]")) return movStop(c);
-    movStart(c);
+    dropShot(c);
+    movWant(c);
     if (mov && mov.id && ++mov.keep % 4 === 0) movKeep(c, mov);
-    if (mov && !mov.failed && (mov.got || Date.now() - mov.t0 < 3000)) return;
+    if (mov ? !mov.failed && (mov.got || Date.now() - mov.t0 < 3000) : movBind()) return;
     if (shotBusy) return;
     shotBusy = true;
-    c.invoke("monitor_preview", { index: monitorOf(c).index, width: previewWidth(c) }).then(async (url) => {
+    const index = monitorOf(c).index, moved = movDrawn;
+    c.invoke("monitor_preview", { index, width: 640, ifSeen: true }).then(async (url) => {
       if (!url) return;
       const img = new Image();
       img.src = url;
       await img.decode();
-      showShot(await createImageBitmap(img));
+      const pic = await createImageBitmap(img);
+      if (movDrawn === moved && monitorOf(c).index === index) showShot(pic, index); else pic.close();
     }).catch(() => {}).finally(() => { shotBusy = false; });
   };
   feedCtx = c;
@@ -1374,8 +1434,10 @@ function feed(c) {
     });
   }
   paintCams(c);
+  dropShot(c);
   paintShot();
   if (c.s.preview === false) return stopFeed(c);
+  movWatch();
   if (document.hidden) return;
   if (!feedTimer) feedTimer = setInterval(tick, 500);
   tick();
@@ -1418,19 +1480,19 @@ function stageHtml(c, sc = workScene(c), edit = true) {
 }
 const LOCK = '<svg viewBox="0 0 24 24"><rect x="5.500" y="10.500" width="13" height="9.500" rx="1.500"/><path d="M8.500 10.500V8a3.500 3.500 0 0 1 7 0v2.500"/></svg>';
 const UNLOCK = '<svg viewBox="0 0 24 24"><rect x="5.500" y="10.500" width="13" height="9.500" rx="1.500"/><path d="M8.500 10.500V8a3.500 3.500 0 0 1 6.800-1.200"/></svg>';
-function listHtml(c, sc = workScene(c)) {
+function listHtml(c, sc = workScene(c), plain = false) {
   const list = editList(c, sc);
   if (!list.length) return `<div class="st-none st-empty">${t("This scene is empty. Add a source below.")}</div>`;
   return [...list].reverse().map((x) => {
-    const i = list.indexOf(x);
-    return `<div class="st-item${x.id === sel ? " sel" : ""}${x.visible ? "" : " hid"}">
-      <button class="st-ib" data-pact="src-eye" data-id="${esc(x.id)}" title="${esc(x.visible ? t("Hide") : t("Show"))}">${x.visible ? ICON.eye : ICON.eyeOff}</button>
-      ${renaming === x.id ? `<input class="field st-rename" data-id="${esc(x.id)}" value="${esc(nameOf(x))}" maxlength="40" spellcheck="false">` : `<button class="st-name" data-pact="src-sel" data-id="${esc(x.id)}" data-src-row="${esc(x.id)}">${ICON[x.type]}<span>${esc(nameOf(x))}</span></button>`}
-      <button class="st-ib${x.locked ? " on" : ""}" data-pact="src-lock" data-id="${esc(x.id)}" title="${esc(x.locked ? t("Unlock") : t("Lock"))}">${x.locked ? LOCK : UNLOCK}</button>
-      <button class="st-ib" data-pact="src-up" data-id="${esc(x.id)}" title="${esc(t("Bring forward"))}"${i === list.length - 1 ? " disabled" : ""}>${ICON.up}</button>
-      <button class="st-ib" data-pact="src-down" data-id="${esc(x.id)}" title="${esc(t("Send back"))}"${i === 0 ? " disabled" : ""}>${ICON.down}</button>
-      <button class="st-ib" data-pact="src-del" data-id="${esc(x.id)}" title="${esc(t("Remove"))}">${ICON.bin}</button>
-    </div>`;
+    const i = list.indexOf(x), id = `data-id="${esc(x.id)}"`;
+    const eye = `<button class="st-ib" data-pact="src-eye" ${id} title="${esc(x.visible ? t("Hide") : t("Show"))}">${x.visible ? ICON.eye : ICON.eyeOff}</button>`;
+    const lock = `<button class="st-ib${x.locked ? " on" : ""}" data-pact="src-lock" ${id} title="${esc(x.locked ? t("Unlock") : t("Lock"))}">${x.locked ? LOCK : UNLOCK}</button>`;
+    const name = renaming === x.id ? `<input class="field st-rename" ${id} data-in="${esc(sc.id)}" value="${esc(nameOf(x))}" maxlength="40" spellcheck="false">`
+      : `<button class="st-name" data-pact="src-sel" ${id} data-src-row="${esc(x.id)}"${plain ? ` aria-pressed="${x.id === sel}"` : ""}>${ICON[x.type]}<span>${esc(nameOf(x))}</span></button>`;
+    return `<div class="st-item${x.id === sel ? " sel" : ""}${x.visible ? "" : " hid"}">${plain ? name + eye + lock : `${eye}${name}${lock}
+      <button class="st-ib" data-pact="src-up" ${id} title="${esc(t("Bring forward"))}"${i === list.length - 1 ? " disabled" : ""}>${ICON.up}</button>
+      <button class="st-ib" data-pact="src-down" ${id} title="${esc(t("Send back"))}"${i === 0 ? " disabled" : ""}>${ICON.down}</button>
+      <button class="st-ib" data-pact="src-del" ${id} title="${esc(t("Remove"))}">${ICON.bin}</button>`}</div>`;
   }).join("");
 }
 function addHtml(c, sc = workScene(c)) {
@@ -1438,6 +1500,7 @@ function addHtml(c, sc = workScene(c)) {
   return [sources(c, sc).some((x) => x.type === "screen") ? "" : b("scr-add", ICON.screen, t("Screen")), ON_LINUX ? "" : b("cam-add", ICON.camera, t("Camera")), b("img-add", ICON.image, t("Picture")), b("vid-add", ICON.video, t("Video")), b("txt-add", ICON.text, t("Text")), b("color-add", ICON.color, t("Colour")), b("blur-add", ICON.blur, t("Blur")), ON_LINUX ? "" : b("web-add", ICON.web, t("Browser")), ON_LINUX ? "" : b("wid-open", ICON.alert, "Streamlabs"),
     !ext || sources(c, sc).some((x) => x.type === "chat") ? "" : b("chatbox-add", ICON.chat, t("Chat")), !ext || sources(c, sc).some((x) => x.type === "alert") ? "" : b("alertbox-add", ICON.alert, t("Alerts"))].join("");
 }
+const propsOf = (sc) => `data-in="${esc(sc.id)}" data-of="${esc(sel)}"`;
 function propsHtml(c, sc = workScene(c), withVf = true) {
   if (urlShown !== sel || !document.querySelector('[data-st="url"]')) urlShown = "";
   const x = editList(c, sc).find((v) => v.id === sel);
@@ -1526,9 +1589,10 @@ function fitSource(c, x, fill) {
   x.w = wide ? 1 : shape / frame; x.h = wide ? frame / shape : 1;
   x.x = (1 - x.w) / 2; x.y = (1 - x.h) / 2;
 }
+/** Saves a field of Properties or Filters for the source it was drawn for, which need not be the selected one any more. */
 function setProp(c, el) {
-  const sc = workScene(c), x = editList(c, sc).find((v) => v.id === sel);
-  if (!x || setting) return;
+  const of = el.closest("[data-of]").dataset, sc = scenesOf(c).find((v) => v.id === of.in), x = sc && editList(c, sc).find((v) => v.id === of.of);
+  if (!x) return;
   const { w, h } = canvasOf(c), key = el.dataset.st, v = num(el.value, 0);
   if (key === "device") { x.device = el.value; closeCam(x.id); }
   else if (key === "label") x.label = el.value.trim();
@@ -1544,8 +1608,6 @@ function setProp(c, el) {
   else if (key === "rot") x.rot = v; else if (key === "opacity") x.opacity = v; else if (key === "strength") x.strength = v; else if (key === "vol") x.vol = v;
   else { const i = ["cl", "ct", "cr", "cb"].indexOf(key); if (i >= 0) x.crop[i] = clamp(v, 0, 95) / 100; }
   sources(c, sc); c.save();
-  setting = true;
-  try { c.render(); } finally { setting = false; }
 }
 function pointerDown(e, c, stage) {
   if (e.button || stage.dataset.role !== "edit") return;
@@ -1570,6 +1632,7 @@ function pointerDown(e, c, stage) {
   const fixed = x.type === "text";
   let moved = false;
   const move = (ev) => {
+    if (!ev.buttons) { up(); return; }
     const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
     if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
     moved = true;
@@ -1627,7 +1690,14 @@ function after(c, root) {
   webFit(root);
   root.addEventListener("change", (e) => {
     const el = e.target;
-    if (el.closest("[data-st]") && el.closest(".st-studio, .st-obs")) { e.stopPropagation(); return setProp(c, el.closest("[data-st]")); }
+    if (el.closest("[data-st]") && el.closest(".st-studio, .st-obs")) {
+      e.stopPropagation();
+      if (setting) return;
+      setProp(c, el.closest("[data-st]"));
+      setting = true;
+      try { c.render(); } finally { setting = false; }
+      return;
+    }
     if (el.matches("[data-studio]")) return studioSet(c, el);
   });
   root.addEventListener("input", (e) => { if (e.target.matches('[data-st="url"]')) e.target.type = urlType(e.target.value); });
@@ -2113,13 +2183,15 @@ function onAirHtml(c) {
   const rec = recording() ? `<span class="st-air rec"><i></i>${t("REC")}<b>${esc(recTime())}</b></span>` : "";
   return (X("air") || (rec ? "" : `<span class="st-air off"><i></i>${t("Not recording")}</span>`)) + rec;
 }
-function scenesHtml(c) {
+/** `plain`: only the names, for a dock with a tool row of its own. */
+function scenesHtml(c, plain = false) {
   const list = scenesOf(c);
   return list.map((sc, i) => {
     const on = sc.id === c.s.scene_live, ed = sc.id === c.s.scene_edit;
     const name = renaming === sc.id
       ? `<input class="field st-rename" data-native data-studio="rename" data-id="${esc(sc.id)}" value="${esc(sc.name)}" maxlength="40" spellcheck="false">`
-      : `<button class="st-name" data-pact="sc-edit" data-id="${esc(sc.id)}" title="${esc(t("Double-click to switch to it"))}"><span class="st-key">${i < 9 ? i + 1 : ""}</span><span>${esc(sc.name)}</span>${on && !(obsPage && !studio) ? `<em class="st-live-tag">${t("Live")}</em>` : ""}</button>`;
+      : `<button class="st-name" data-pact="sc-edit" data-id="${esc(sc.id)}" title="${esc(t("Double-click to switch to it"))}"><span class="st-key">${i < 9 ? i + 1 : ""}</span><span>${esc(sc.name)}</span>${on ? `<em class="st-live-tag">${t("Live")}</em>` : ""}</button>`;
+    if (plain) return `<div class="st-item st-sc${ed ? " sel" : ""}" data-scene-row="${esc(sc.id)}">${renaming === sc.id ? name : `<button class="st-name" data-pact="sc-edit" data-id="${esc(sc.id)}" aria-pressed="${ed}"><span>${esc(sc.name)}</span></button>`}</div>`;
     return `<div class="st-item st-sc${ed ? " sel" : ""}${on ? " live" : ""}" data-scene-row="${esc(sc.id)}">${name}
       <button class="st-ib" data-pact="sc-rename" data-id="${esc(sc.id)}" title="${esc(t("Rename"))}">${ICON.pen}</button>
       <button class="st-ib" data-pact="sc-up" data-id="${esc(sc.id)}" title="${esc(t("Move up"))}"${i === 0 ? " disabled" : ""}>${ICON.up}</button>
@@ -2252,7 +2324,7 @@ function studioHtml(c) {
       <div class="st-dock">
         <section class="st-panel"><h3><span>${t("Scenes")}</span><span><button class="st-ib" data-pact="sc-add" title="${esc(t("New scene"))}">${ICON.plus}</button><button class="st-ib" data-pact="sc-dup" title="${esc(t("Duplicate"))}">${ICON.copy}</button><button class="st-ib" data-pact="sc-del" title="${esc(t("Delete scene"))}"${scenesOf(c).length < 2 ? " disabled" : ""}>${ICON.bin}</button></span></h3>${setHtml(c)}<div class="st-plist">${scenesHtml(c)}</div><div class="st-foot">${t("1 to 9 pick a scene, Enter switches")}</div></section>
         <section class="st-panel"><h3><span>${t("Sources")}</span></h3><div class="st-plist">${listHtml(c, ed)}</div><div class="st-add">${addHtml(c, ed)}</div></section>
-        <section class="st-panel st-props-panel"><h3><span>${t("Properties")}</span></h3><div class="st-props">${propsHtml(c, ed)}</div></section>
+        <section class="st-panel st-props-panel"><h3><span>${t("Properties")}</span></h3><div class="st-props" ${propsOf(ed)}>${propsHtml(c, ed)}</div></section>
         <section class="st-panel"><h3><span>${t("Mixer")}</span></h3><div class="st-mixer">${mixerHtml(c)}</div></section>
       </div>
     </div>
@@ -2261,18 +2333,24 @@ function studioHtml(c) {
   </div>`;
 }
 function studioSet(c, el) {
-  if (el.dataset.studio === "transition") { c.s.transition = el.value === "fade" ? "fade" : "cut"; c.save(); return; }
+  if (el.dataset.studio === "transition") { c.s.transition = el.value === "fade" ? "fade" : "cut"; c.save(); if (!studio) c.render(); return; }
+  if (el.dataset.studio === "fade_ms") { c.s.fade_ms = +el.value || 500; c.s.fade_ms = fadeMs(c); el.value = el.defaultValue = c.s.fade_ms; c.save(); return; }
   if (el.dataset.studio === "rename") renameDone(c, el);
 }
-function renameDone(c, el) {
+function renameKeep(c, el) {
   const sc = scenesOf(c).find((x) => x.id === el.dataset.id);
   if (renaming !== el.dataset.id) return;
   renaming = "";
   const name = el.value.trim().slice(0, 40);
   if (sc && name) sc.name = name;
-  const src = !sc && sources(c, workScene(c)).find((x) => x.id === el.dataset.id);
+  const src = !sc && sources(c, scenesOf(c).find((x) => x.id === el.dataset.in) || workScene(c)).find((x) => x.id === el.dataset.id);
   if (src) src.label = name;
-  c.save(); c.render();
+  c.save();
+}
+function renameDone(c, el) {
+  if (renaming !== el.dataset.id) return;
+  renameKeep(c, el);
+  c.render();
 }
 function studioAfter(c, root) {
   renameAfter(c, root);
@@ -2306,7 +2384,12 @@ function transform(c, x, how) {
   else if (how === "rot-ccw") turn(-90);
   else if (how === "rot-180") turn(180);
 }
-function menuClose() { for (const m of document.querySelectorAll(".st-srcmenu")) m.remove(); }
+let menuEars = null;
+function menuClose() {
+  for (const m of document.querySelectorAll(".st-srcmenu")) m.remove();
+  if (menuEars) menuEars.abort();
+  menuEars = null;
+}
 function srcMenuHtml(c, x) {
   const it = (act, label, { off = false, on = false, danger = false } = {}) => `<button data-pact="${act}" data-id="${esc(x.id)}" class="${on ? "on" : ""}${danger ? " danger" : ""}"${off ? " disabled" : ""}><svg></svg><span>${esc(label)}</span></button>`;
   const sub = (label, inner) => `<div class="has-sub"><button tabindex="-1"><svg></svg><span>${esc(label)}</span><b class="chev">›</b></button><div class="submenu">${inner}</div></div>`;
@@ -2344,10 +2427,10 @@ function openSrcMenu(c, id, at, host) {
   m.style.top = `${clamp(at.y, 8, window.innerHeight - r.height - 8)}px`;
   m.classList.toggle("flip", at.x + r.width + 240 > window.innerWidth);
   m.classList.toggle("up", at.y > window.innerHeight * 0.55);
-  const off = (e) => { if (!m.contains(e.target)) { menuClose(); window.removeEventListener("pointerdown", off, true); } };
-  const esc_ = (e) => { if (e.key === "Escape") { menuClose(); window.removeEventListener("keydown", esc_, true); } };
-  window.addEventListener("pointerdown", off, true);
-  window.addEventListener("keydown", esc_, true);
+  menuEars = new AbortController();
+  const heard = { capture: true, signal: menuEars.signal };
+  window.addEventListener("pointerdown", (e) => { if (!m.contains(e.target)) menuClose(); }, heard);
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape") menuClose(); }, heard);
 }
 function srcMenuAfter(c, root) {
   root.addEventListener("contextmenu", (e) => {
@@ -2360,7 +2443,7 @@ function srcMenuAfter(c, root) {
 }
 function renameAfter(c, root) {
   const rn = root.querySelector(".st-rename");
-  if (rn) {
+  if (rn && rn !== rn.ownerDocument.activeElement) {
     rn.focus(); rn.select();
     rn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); rn.blur(); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); renaming = ""; c.render(); } });
     rn.addEventListener("blur", () => renameDone(c, rn));
@@ -2506,30 +2589,26 @@ function obsStatusHtml(c, mode) {
 const DOCK_POP = '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
 const DOCK_IN = '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 14.500h16M12 11V6.500M9.500 9 12 11.500 14.500 9"/></svg>';
 const DOCK_CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.500 10 17.500 19 7"/></svg>';
-const DOCK_H = [160, 600];
-const SIDE_W = [220, 720];
-let docksMenu = false;
+const MIX_TURN = '<svg viewBox="0 0 24 24"><path d="M4 6.500h16M4 12h16M4 17.500h16"/><circle cx="15" cy="6.500" r="1.800"/><circle cx="8" cy="12" r="1.800"/><circle cx="13" cy="17.500" r="1.800"/></svg>';
+const DOCK_BAR = 28, DOCK_ROOM = { view: [380, 230], gap: 1, tabs: 26 };
+const DOCK_LEAST = { scenes: [120, 120], sources: [150, 120], mixer: [150, 180], transitions: [140, 110], controls: [130, 130], chat: [150, 160], feed: [150, 110], session: [150, 110], stats: [150, 90], notes: [130, 90] };
+/** Which menu is open: "all" is the Docks menu, a dock's id the menu of its title bar. */
+let docksMenu = "";
+let dockBox = { x: 0, y: 0, w: 1300, h: 780 };
+let dockSizes = null;
+const dockRead = new WeakMap();
 const pops = new Map();
 let popTimer = 0;
-function dockLay(c, mode) {
-  const all = (c.s.docks && typeof c.s.docks === "object") ? c.s.docks : (c.s.docks = {});
-  const L = all[mode] && typeof all[mode] === "object" ? all[mode] : (all[mode] = {});
-  if (!Array.isArray(L.order)) L.order = [];
-  if (!Array.isArray(L.hidden)) L.hidden = [];
-  if (!L.w || typeof L.w !== "object") L.w = {};
-  if (!L.at || typeof L.at !== "object") L.at = {};
-  if (!L.made) { L.made = 1; if (mode === "stream" && !L.hidden.length) L.hidden = ["transitions"]; }
-  if (!Array.isArray(L.side)) L.side = [];
-  if (!Array.isArray(L.extra)) L.extra = [];
-  L.sw = clamp(Math.round(+L.sw || 340), SIDE_W[0], SIDE_W[1]);
-  L.mix = L.mix === "h" ? "h" : "v";
-  L.h = clamp(Math.round(+L.h || 270), DOCK_H[0], DOCK_H[1]);
-  return L;
+const dockAll = (c) => (c.s.docks && typeof c.s.docks === "object" ? c.s.docks : (c.s.docks = {}));
+function dockLay(c, mode, defs = dockDefs(c, mode)) {
+  const all = dockAll(c), ids = defs.map((d) => d.id).join();
+  if (dockRead.get(all[mode]) !== ids) { all[mode] = dkRead(all[mode], defs); dockRead.set(all[mode], ids); }
+  return all[mode];
 }
 function dockDefs(c, mode) {
   const sc = liveScene(c), x = editList(c, sc).find((v) => v.id === sel);
   const ib = (pact, icon, title, off = false) => `<button class="st-ib" data-pact="${pact}" title="${esc(title)}"${off ? " disabled" : ""}>${icon}</button>`;
-  const rec = recording(), n = recOf().markers || 0;
+  const rec = recording(), n = recOf().markers || 0, flat = (dockAll(c)[mode] || {}).mix === "h", at = scenesOf(c).indexOf(sc), last = scenesOf(c).length - 1;
   const settingsBtn = `<button class="btn st-obs-c${rpPane === "settings" ? " on" : ""}" data-pact="rp-settings">${t("Settings")}</button>`;
   const studioBtn = `<button class="btn st-obs-c" data-pact="studio">${t("Studio Mode")}</button>`;
   const controls = () => (mode === "stream" ? [X("controls") || "", studioBtn, settingsBtn] : [
@@ -2539,13 +2618,13 @@ function dockDefs(c, mode) {
     studioBtn, settingsBtn,
   ]).join("");
   const list = [
-    { id: "scenes", title: t("Scenes"), w: 1, body: () => `${setHtml(c)}<div class="st-plist">${scenesHtml(c)}</div>
-      <div class="st-obs-tools">${ib("sc-add", ICON.plus, t("New scene"))}${ib("sc-del", ICON.bin, t("Delete scene"), scenesOf(c).length < 2)}${ib("sc-dup", ICON.copy, t("Duplicate"))}</div>` },
-    { id: "sources", title: t("Sources"), w: 1.3, body: () => `<div class="st-plist">${listHtml(c, sc)}</div>
+    { id: "scenes", title: t("Scenes"), w: 1, body: () => `${setHtml(c)}<div class="st-plist">${scenesHtml(c, true)}</div>
+      <div class="st-obs-tools">${ib("sc-add", ICON.plus, t("New scene"))}${ib("sc-del", ICON.bin, t("Delete scene"), last < 1)}${ib("sc-dup", ICON.copy, t("Duplicate"))}${ib("sc-rename", ICON.pen, t("Rename"))}${ib("sc-up", ICON.up, t("Move up"), at < 1)}${ib("sc-down", ICON.down, t("Move down"), at >= last)}</div>` },
+    { id: "sources", title: t("Sources"), w: 1.3, body: () => `<div class="st-plist">${listHtml(c, sc, true)}</div>
       <div class="st-obs-tools">${ib("rp-add", ICON.plus, t("Add Source"))}${ib("src-del", ICON.bin, t("Remove"), !x)}${ib("rp-props", ICON.gear, t("Properties"), !x)}${ib("src-up", ICON.up, t("Bring forward"), !x)}${ib("src-down", ICON.down, t("Send back"), !x)}</div>` },
-    { id: "mixer", title: t("Audio Mixer"), cls: dockLay(c, mode).mix === "h" ? "st-obs-mixh" : "st-obs-mix", w: 1.6, body: () => `<div class="st-mixer">${mixerHtml(c)}</div>
-      <div class="st-obs-tools">${ib("rp-audio", ICON.plus, t("Add Audio Source"), mixOf(c).inputs.length >= MAX_INPUTS)}</div>` },
-    { id: "transitions", title: t("Scene Transitions"), cls: "st-obs-trans", w: 0.9, body: () => `<div class="st-obs-pad"><select class="field" data-studio="transition"><option value="cut"${c.s.transition === "cut" ? " selected" : ""}>${t("Cut")}</option><option value="fade"${c.s.transition === "fade" ? " selected" : ""}>${t("Fade")}</option></select></div>` },
+    { id: "mixer", title: t("Audio Mixer"), cls: flat ? "st-obs-mixh" : "st-obs-mix", w: 1.6, body: () => `<div class="st-mixer">${mixerHtml(c)}</div>
+      <div class="st-obs-tools">${ib("rp-audio", ICON.plus, t("Add Audio Source"), mixOf(c).inputs.length >= MAX_INPUTS)}<span class="st-grow"></span><button class="st-ib${flat ? "" : " on"}" data-pact="dock-mix" title="${esc(t("Vertical layout"))}" aria-pressed="${!flat}">${MIX_TURN}</button></div>` },
+    { id: "transitions", title: t("Scene Transitions"), cls: "st-obs-trans", w: 0.9, body: () => `<div class="st-obs-pad"><select class="field" data-studio="transition"><option value="cut"${c.s.transition === "cut" ? " selected" : ""}>${t("Cut")}</option><option value="fade"${c.s.transition === "fade" ? " selected" : ""}>${t("Fade")}</option></select>${c.s.transition === "fade" ? `<label class="st-obs-dur"><span>${t("Duration")}</span><input class="field" type="number" data-studio="fade_ms" min="${FADE_MS[0]}" max="${FADE_MS[1]}" step="50" value="${fadeMs(c)}"><span>ms</span></label>` : ""}</div>` },
     { id: "controls", title: t("Controls"), cls: "st-obs-ctl", w: 1, body: () => `<div class="st-obs-pad">${controls()}</div>` },
   ];
   if (mode === "stream") for (const d of X("docks") || []) if (d && d.id && !list.some((v) => v.id === d.id)) list.push(d);
@@ -2553,44 +2632,38 @@ function dockDefs(c, mode) {
   list.push({ id: "notes", title: t("Notes"), cls: "st-obs-notes", w: 1, extra: true, body: () => `<div class="st-notes-w"><textarea class="field st-notes" spellcheck="true" placeholder="${esc(t("Notes for this stream"))}">${esc(typeof c.s.notes === "string" ? c.s.notes : "")}</textarea></div>` });
   return list;
 }
-function dockOrder(c, mode, defs) {
-  const L = dockLay(c, mode), ids = defs.map((d) => d.id);
-  const out = L.order.filter((id) => ids.includes(id));
-  ids.forEach((id, i) => { if (!out.includes(id)) out.splice(Math.min(i, out.length), 0, id); });
-  return out.map((id) => defs.find((d) => d.id === id));
+const DOCK_GRIPS = ["n", "e", "s", "w", "ne", "se", "sw", "nw"].map((g) => `<i class="st-dk-rs st-dk-rs-${g}" data-rs="${g}" data-hold></i>`).join("");
+function dockHtml(d, mode, popped = false, lock = false) {
+  const btns = popped ? `<button class="st-ib" data-pact="dock-in" title="${esc(t("Dock"))}">${DOCK_IN}</button>`
+    : lock ? "" : `<button class="st-ib" data-pact="dock-pop" title="${esc(t("Pop out"))}">${DOCK_POP}</button><button class="st-ib st-dk-x" data-pact="dock-hide" title="${esc(t("Close"))}">${ICON.close}</button>`;
+  const name = popped || lock ? `<span class="st-dk-name">${esc(d.title)}</span>` : `<button class="st-dk-name" data-name aria-haspopup="menu">${esc(d.title)}</button>`;
+  return `<section class="st-panel st-dk${d.cls ? ` ${d.cls}` : ""}" id="st-dk-${esc(d.id)}" data-dock="${esc(d.id)}" aria-label="${esc(d.title)}"><h3 class="st-dk-h" data-hold>${name}<span class="st-dk-btns">${btns}</span></h3>${d.body()}${popped || lock ? "" : DOCK_GRIPS}</section>`;
 }
-function dockHtml(d, mode, popped = false) {
-  const btns = popped
-    ? `<button class="st-ib" data-pact="dock-in" data-dock="${esc(d.id)}" data-mode="${mode}" title="${esc(t("Dock"))}">${DOCK_IN}</button>`
-    : `<button class="st-ib" data-pact="dock-pop" data-dock="${esc(d.id)}" title="${esc(t("Pop out"))}">${DOCK_POP}</button><button class="st-ib" data-pact="dock-hide" data-dock="${esc(d.id)}" title="${esc(t("Close"))}">${ICON.close}</button>`;
-  return `<section class="st-panel st-dk${d.cls ? ` ${d.cls}` : ""}" data-dock="${esc(d.id)}"><h3 class="st-dk-h"${popped ? "" : ` title="${esc(t("Drag onto another dock to move it"))}"`}><span>${esc(d.title)}</span><span class="st-dk-btns">${btns}</span></h3>${d.body()}</section>`;
+const dockHere = (mode, L, defs) => (id) => defs.some((d) => d.id === id) && !L.off.includes(id) && !pops.has(`${mode}:${id}`);
+function dockPlace(mode, L, defs, without = "") {
+  const here = dockHere(mode, L, defs), least = (id) => (defs.find((d) => d.id === id) || {}).min || DOCK_LEAST[id] || [150, 120];
+  return dkPlace(dkShown(L.tree, (id) => here(id) && !L.up.includes(id) && id !== without), dockBox, { ...DOCK_ROOM, of: least });
 }
-const dockOn = (L, d) => !L.hidden.includes(d.id) && (!d.extra || L.extra.includes(d.id));
-function sideDocks(c, mode, defs = dockDefs(c, mode)) {
-  const L = dockLay(c, mode);
-  return L.side.map((id) => defs.find((d) => d.id === id)).filter((d) => d && dockOn(L, d) && !pops.has(`${mode}:${d.id}`));
+function dockAreaHtml(c, mode, view) {
+  const defs = dockDefs(c, mode), L = dockLay(c, mode, defs), here = dockHere(mode, L, defs);
+  const ids = [...dockPlace(mode, L, defs).groups.flatMap((g) => g.ids), ...L.up.filter(here)];
+  return `<div class="st-dk-area${L.lock ? " st-dk-locked" : ""}"><div class="st-obs-view">${view}</div>${ids.map((id) => dockHtml(defs.find((d) => d.id === id), mode, false, L.lock)).join("")}<div class="st-dk-lines"></div><div class="st-dk-land" hidden></div></div>`;
 }
-function dockColHtml(c, mode) {
-  const L = dockLay(c, mode), list = sideDocks(c, mode);
-  if (!list.length) return "";
-  return `<div class="st-dk-col"><div class="st-dk-colgrip" title="${esc(t("Drag to size"))}"></div>${list.map((d, i) => `${i ? `<div class="st-dk-split st-dk-hsplit" title="${esc(t("Drag to size"))}"></div>` : ""}<div class="st-dk-cell" data-cell="${esc(d.id)}" data-area="side" style="flex:${+L.w[d.id] || d.w || 1} 1 0">${dockHtml(d, mode)}</div>`).join("")}</div>`;
-}
-function dockRowHtml(c, mode) {
-  const L = dockLay(c, mode), defs = dockDefs(c, mode);
-  const shown = dockOrder(c, mode, defs).filter((d) => dockOn(L, d) && !L.side.includes(d.id) && !pops.has(`${mode}:${d.id}`));
-  if (!shown.length && sideDocks(c, mode, defs).length) return "";
-  if (!shown.length) return `<div class="st-obs-dock st-dk-none"><span>${t("Every dock is closed or in its own window.")}</span><button class="btn sm" data-pact="dock-reset">${t("Reset docks")}</button></div>`;
-  return `<div class="st-obs-dock st-dk-row">${shown.map((d, i) => `${i ? `<div class="st-dk-split" data-split="${esc(d.id)}" title="${esc(t("Drag to size"))}"></div>` : ""}<div class="st-dk-cell" data-cell="${esc(d.id)}" data-area="row" style="flex:${+L.w[d.id] || d.w || 1} 1 0">${dockHtml(d, mode)}</div>`).join("")}</div>`;
-}
-function docksMenuHtml(c, mode) {
-  const L = dockLay(c, mode), defs = dockOrder(c, mode, dockDefs(c, mode));
-  const btn = `<button class="btn sm${docksMenu ? " on" : ""}" data-pact="dock-menu" aria-expanded="${docksMenu}">${t("Docks")}</button>`;
-  if (!docksMenu) return `<span class="st-dk-mwrap">${btn}</span>`;
-  const item = (d) => {
-    const popped = pops.has(`${mode}:${d.id}`), on = dockOn(L, d);
-    return `<button class="st-dk-mi" role="menuitemcheckbox" aria-checked="${on}" data-pact="dock-toggle" data-dock="${esc(d.id)}"><span class="st-dk-check">${on ? DOCK_CHECK : ""}</span><span>${esc(d.title)}</span>${popped ? `<em>${t("In its own window")}</em>` : ""}</button>`;
-  };
-  return `<span class="st-dk-mwrap">${btn}<div class="st-dk-menu" role="menu">${defs.map(item).join("")}<div class="st-dk-sep"></div><button class="st-dk-mi" data-pact="lay-open"><span class="st-dk-check"></span><span>${t("Edit layout…")}</span></button><button class="st-dk-mi" data-pact="dock-reset"><span class="st-dk-check"></span><span>${t("Reset docks")}</span></button></div></span>`;
+function dockMenuHtml(c, mode) {
+  if (!docksMenu) return "";
+  const defs = dockDefs(c, mode), L = dockLay(c, mode, defs);
+  const item = (pact, label, on = null, data = "", note = "") => `<button class="st-dk-mi" role="${on === null ? "menuitem" : "menuitemcheckbox"}"${on === null ? "" : ` aria-checked="${on}"`} tabindex="-1" data-pact="${pact}"${data}><span class="st-dk-check">${on ? DOCK_CHECK : ""}</span><span>${esc(label)}</span>${note ? `<em>${esc(note)}</em>` : ""}</button>`;
+  const line = `<div class="st-dk-sep" role="separator"></div>`;
+  const menu = (label, body) => `<div class="st-dk-menu" role="menu" aria-label="${esc(label)}">${body}</div>`;
+  if (docksMenu !== "all") {
+    const d = defs.find((v) => v.id === docksMenu);
+    if (!d) return "";
+    const go = (to, label) => item("dock-go", label, null, ` data-dock="${esc(d.id)}" data-to="${to}"`);
+    return menu(d.title, go("left", t("Move to the left")) + go("right", t("Move to the right")) + go("top", t("Move to the top")) + go("bottom", t("Move to the bottom")) + line + go("float", L.up.includes(d.id) ? t("Dock") : t("Float")));
+  }
+  return menu(t("Docks"), defs.map((d) => item("dock-toggle", d.title, !L.off.includes(d.id), ` data-dock="${esc(d.id)}"`, pops.has(`${mode}:${d.id}`) ? t("In its own window") : "")).join("") + line
+    + item("dock-lock", t("Lock docks"), L.lock) + item("dock-reset", t("Reset docks")) + line
+    + item("dock-full", t("Full-height docks on the left"), L.full.left, ' data-side="left"') + item("dock-full", t("Full-height docks on the right"), L.full.right, ' data-side="right"'));
 }
 function dockDocs() {
   const out = [document];
@@ -2602,7 +2675,7 @@ function popOut(c, mode, id) {
   const key = `${mode}:${id}`, L = dockLay(c, mode);
   const had = pops.get(key);
   if (had && had.win && !had.win.closed) { had.win.focus(); return; }
-  const sec = document.querySelector(`.st-obs [data-dock="${CSS.escape(id)}"]`), r = sec ? sec.getBoundingClientRect() : null;
+  const sec = document.querySelector(`.st-dk-area > [data-dock="${CSS.escape(id)}"]`), r = sec ? sec.getBoundingClientRect() : null;
   const at = L.at[id] || {};
   const w = Math.round(clamp(+at.w || (r ? Math.max(r.width, 300) : 360), 220, 2400)), h = Math.round(clamp(+at.h || (r ? Math.max(r.height, 320) : 420), 140, 1600));
   const left = Math.round(Number.isFinite(+at.x) && at.x !== undefined ? +at.x : window.screenX + (r ? r.left : 80) + 24);
@@ -2613,7 +2686,7 @@ function popOut(c, mode, id) {
   const p = { win, mode, id, sig: "" };
   pops.set(key, p);
   popSetup(c, p);
-  docksMenu = false;
+  docksMenu = "";
   c.render();
   if (!document.querySelector(".st-obs")) popDraw(c);
   if (!popTimer) popTimer = setInterval(() => popWatch(c), 700);
@@ -2623,6 +2696,8 @@ function popSetup(c, p) {
   if (!d.body) d.documentElement.append(d.createElement("body"));
   popStyles(p);
   d.body.innerHTML = `<div class="plug-page st-pop-page" data-plugin="${p.mode === "stream" ? "stream" : "recording"}"><div class="st-obs st-obs-pop" data-mode="${p.mode}"></div></div>`;
+  d.addEventListener("change", (e) => { if (e.target.matches("[data-studio]")) studioSet(c, e.target); });
+  d.addEventListener("keydown", keepNot, true);
   for (const type of ["click", "change", "input", "contextmenu", "dblclick"]) {
     d.addEventListener(type, (e) => {
       if (e.__glintFwd) return;
@@ -2635,8 +2710,9 @@ function popSetup(c, p) {
       if (type !== "input") setTimeout(() => popDraw(c), 0);
     });
   }
-  d.addEventListener("keydown", (e) => { if (e.key === "Escape" && (docksMenu || rpPane)) { docksMenu = false; rpPane = ""; paneBack = ""; c.render(); popDraw(c); } });
+  d.addEventListener("keydown", (e) => { if (e.key === "Escape" && (docksMenu || rpPane)) { docksMenu = ""; rpPane = ""; paneBack = ""; c.render(); popDraw(c); } });
   p.win.addEventListener("beforeunload", () => {
+    if (d.activeElement) d.activeElement.blur();
     const L = dockLay(c, p.mode);
     try { L.at[p.id] = { x: p.win.screenX, y: p.win.screenY, w: p.win.innerWidth, h: p.win.innerHeight }; c.save(); } catch {}
   });
@@ -2667,19 +2743,15 @@ function popDraw(c) {
     const want = `${d.title} - Glint`;
     if (doc.title !== want) doc.title = want;
     const typing = doc.activeElement && /^(INPUT|TEXTAREA)$/.test(doc.activeElement.tagName) && doc.activeElement.type !== "range" && host.contains(doc.activeElement);
-    if (typing && !doc.activeElement.classList.contains("st-rename")) continue;
+    if (typing && (!doc.activeElement.matches(".st-rename") || doc.activeElement.dataset.id === renaming)) continue;
     const prev = host.querySelector(".st-plist, .st-chat-list"), scroll = prev ? prev.scrollTop : 0;
     host.innerHTML = dockHtml(d, p.mode, true);
-    popAfter(c, p, host, d);
+    popAfter(c, host, d);
     const now = host.querySelector(".st-plist");
     if (now) now.scrollTop = scroll;
   }
 }
-function popAfter(c, p, host, d) {
-  host.addEventListener("change", (e) => {
-    const el = e.target;
-    if (el.matches("[data-studio]")) { studioSet(c, el); e.stopPropagation(); }
-  });
+function popAfter(c, host, d) {
   renameAfter(c, host);
   if (typeof d.after === "function") { try { d.after(host); } catch (e) { console.error("Glint Recording: a dock's after failed", e); } }
   meters(c);
@@ -2697,102 +2769,6 @@ function popIn(c, mode, id) {
   c.save(); c.render();
 }
 window.addEventListener("beforeunload", () => { for (const p of pops.values()) try { p.win.close(); } catch {} });
-function dockMove(c, mode, id, area, near = "", after = false) {
-  const L = dockLay(c, mode), defs = dockDefs(c, mode), d = defs.find((v) => v.id === id);
-  if (!d) return;
-  if (area === "off") { dockSet(c, mode, id, false); return; }
-  dockSet(c, mode, id, true);
-  const put = (list) => { list = list.filter((v) => v !== id); const i = near ? list.indexOf(near) : -1; list.splice(i < 0 ? list.length : i + (after ? 1 : 0), 0, id); return list; };
-  if (area === "side") { L.side = put(L.side); return; }
-  L.side = L.side.filter((v) => v !== id);
-  L.order = put(dockOrder(c, mode, defs).map((v) => v.id));
-}
-let layDrag = "";
-const layTemplates = (mode) => ({
-  row: { name: "Docks below", desc: "Everything in one row under the preview, as in OBS" },
-  side: mode === "stream" ? { name: "Chat on the right", desc: "A column on the right for the chat and the feed" } : { name: "Controls on the right", desc: "A column on the right for the controls and stats" },
-  col: { name: "Docks on the right", desc: "The largest preview, every dock in one column" },
-});
-function layTemplate(c, mode, id) {
-  const L = dockLay(c, mode), defs = dockDefs(c, mode);
-  const on = defs.filter((d) => dockOn(L, d)).map((d) => d.id);
-  if (id === "row") L.side = [];
-  else if (id === "side") {
-    const want = mode === "stream" ? ["chat", "feed"] : ["controls", "stats"];
-    for (const w of want) if (!on.includes(w)) dockSet(c, mode, w, true);
-    L.side = want.filter((w) => defs.some((d) => d.id === w));
-  } else L.side = dockOrder(c, mode, defs).filter((d) => dockOn(L, d)).map((d) => d.id);
-}
-function layNow(c, mode) {
-  const L = dockLay(c, mode), side = sideDocks(c, mode).map((d) => d.id), row = dockOrder(c, mode, dockDefs(c, mode)).filter((d) => dockOn(L, d) && !L.side.includes(d.id));
-  return !side.length ? "row" : !row.length ? "col" : "side";
-}
-function layoutWinHtml(c, mode) {
-  const L = dockLay(c, mode), defs = dockDefs(c, mode);
-  const sideIds = sideDocks(c, mode, defs).map((d) => d.id);
-  const rowDocks = dockOrder(c, mode, defs).filter((d) => dockOn(L, d) && !L.side.includes(d.id));
-  const off = defs.filter((d) => !dockOn(L, d));
-  const desc = { scenes: t("Pick the scene that goes out"), sources: t("What the scene is made of"), mixer: t("Volume and meters for each sound"), transitions: t("Cut or fade between scenes"), controls: t("Start, stop, markers and settings"),
-    chat: t("Read and write in every chat at once"), feed: t("The newest follows, subs, gifts, bits and raids"), session: t("Live time, viewers and this stream's follows and subs"), stats: t("Frame rate, dropped frames, bitrate, CPU and memory"), notes: mode === "stream" ? t("Your own notes for the stream") : t("Your own notes for the recording") };
-  const now = layNow(c, mode);
-  const slot = (d, area) => `<div class="st-lay-chip" draggable="true" data-lay="${esc(d.id)}" data-area="${area}" title="${esc(desc[d.id] || d.title)}">${LAY_GRIP}<span class="st-lay-name">${esc(d.title)}</span><span class="st-lay-acts"><button class="st-ib" data-pact="lay-swap" data-dock="${esc(d.id)}" title="${esc(area === "side" ? t("Move to the row below") : t("Move to the column on the right"))}">${area === "side" ? LAY_DOWNLEFT : LAY_UPRIGHT}</button><button class="st-ib" data-pact="lay-off" data-dock="${esc(d.id)}" title="${esc(t("Remove"))}">${ICON.close}</button></span></div>`;
-  const tpl = Object.entries(layTemplates(mode)).map(([id, x]) => `<button class="st-lay-tpl${now === id ? " on" : ""}" data-pact="lay-tpl" data-tpl="${id}" title="${esc(t(x.desc))}"><span class="st-lay-pic st-lay-pic-${id}"><i></i><b></b><em></em></span><span>${esc(t(x.name))}</span></button>`).join("");
-  const body = `<div class="st-lay">
-    <section class="st-lay-sec"><h4>${t("Start from")}</h4><div class="st-lay-tpls">${tpl}</div></section>
-    <section class="st-lay-sec"><h4>${t("Your page")}<span>${t("Drag a dock to move it, or onto the other area")}</span></h4>
-      <div class="st-lay-map">
-        <div class="st-lay-main"><div class="st-lay-prev">${t("Preview")}</div>
-          <div class="st-lay-zone st-lay-row" data-zone="row">${rowDocks.map((d) => slot(d, "row")).join("") || `<span class="st-lay-empty">${t("Drop docks here")}</span>`}</div></div>
-        <div class="st-lay-zone st-lay-side" data-zone="side">${sideIds.map((id) => slot(defs.find((d) => d.id === id), "side")).join("") || `<span class="st-lay-empty">${t("Drop docks here for a column on the right")}</span>`}</div>
-      </div></section>
-    <section class="st-lay-sec"><h4>${t("Add docks")}</h4>
-      <div class="st-lay-zone st-lay-off" data-zone="off">${off.map((d) => `<div class="st-lay-card" draggable="true" data-lay="${esc(d.id)}" data-area="off"><div><b>${esc(d.title)}</b><span>${esc(desc[d.id] || "")}</span></div><button class="btn sm" data-pact="lay-add" data-dock="${esc(d.id)}">${ICON.plus}${t("Add")}</button></div>`).join("") || `<span class="st-lay-empty">${t("Every dock is on the page")}</span>`}</div></section>
-    <section class="st-lay-sec st-lay-opts"><h4>${t("Audio Mixer")}</h4><span class="st-seg" role="group"><button class="${L.mix === "v" ? "on" : ""}" data-pact="lay-mix" data-mix="v">${t("Vertical")}</button><button class="${L.mix === "h" ? "on" : ""}" data-pact="lay-mix" data-mix="h">${t("Horizontal")}</button></span></section>
-  </div>`;
-  return modalHtml("st-lay-dlg", t("Layout"), body, `<div class="st-dlg-f"><button class="btn" data-pact="lay-reset">${t("Reset docks")}</button><span class="st-grow"></span><button class="btn primary" data-pact="rp-close">${t("Done")}</button></div>`);
-}
-const LAY_GRIP = '<svg class="st-lay-grip" viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></svg>';
-const LAY_UPRIGHT = '<svg viewBox="0 0 24 24"><path d="M7 17 17 7M9 7h8v8"/></svg>';
-const LAY_DOWNLEFT = '<svg viewBox="0 0 24 24"><path d="M17 7 7 17M15 17H7V9"/></svg>';
-function layAct(name, el, c) {
-  const mode = obsMode, L = dockLay(c, mode), id = el.dataset.dock || "", done = () => { c.save(); c.render(); return true; };
-  if (name === "lay-open") { rpPane = "layout"; docksMenu = false; return done(); }
-  if (name === "lay-tpl") { layTemplate(c, mode, el.dataset.tpl); return done(); }
-  if (name === "lay-mix") { L.mix = el.dataset.mix === "h" ? "h" : "v"; return done(); }
-  if (name === "lay-add") { dockMove(c, mode, id, "row"); return done(); }
-  if (name === "lay-off") { dockMove(c, mode, id, "off"); return done(); }
-  if (name === "lay-swap") { dockMove(c, mode, id, L.side.includes(id) ? "row" : "side"); return done(); }
-  if (name === "lay-up" || name === "lay-down") {
-    const inSide = L.side.includes(id), defs = dockDefs(c, mode);
-    const list = inSide ? sideDocks(c, mode, defs).map((d) => d.id) : dockOrder(c, mode, defs).filter((d) => dockOn(L, d) && !L.side.includes(d.id)).map((d) => d.id);
-    const i = list.indexOf(id), j = i + (name === "lay-up" ? -1 : 1);
-    if (i >= 0 && j >= 0 && j < list.length) dockMove(c, mode, id, inSide ? "side" : "row", list[j], name === "lay-down");
-    return done();
-  }
-  if (name === "lay-reset") { for (const [key, p] of pops) if (p.mode === mode) { try { p.win.close(); } catch {} pops.delete(key); } c.s.docks[mode] = {}; dockLay(c, mode); return done(); }
-  return false;
-}
-function layBind(c, root) {
-  const dlg = root.querySelector(".st-lay-dlg");
-  if (!dlg) return;
-  for (const ch of dlg.querySelectorAll(".st-lay-chip, .st-lay-card")) {
-    ch.addEventListener("dragstart", (e) => { layDrag = ch.dataset.lay; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/x-glint-lay", layDrag); ch.classList.add("dragging"); });
-    ch.addEventListener("dragend", () => { layDrag = ""; ch.classList.remove("dragging"); for (const z of dlg.querySelectorAll(".over")) z.classList.remove("over"); });
-  }
-  for (const z of dlg.querySelectorAll(".st-lay-zone")) {
-    z.addEventListener("dragover", (e) => { if (!layDrag) return; e.preventDefault(); z.classList.add("over"); });
-    z.addEventListener("dragleave", (e) => { if (!z.contains(e.relatedTarget)) z.classList.remove("over"); });
-    z.addEventListener("drop", (e) => {
-      if (!layDrag) return;
-      e.preventDefault();
-      const area = z.dataset.zone, near = e.target.closest && e.target.closest(".st-lay-chip");
-      let after = false;
-      if (near) { const r = near.getBoundingClientRect(); after = area === "side" ? e.clientY > r.top + r.height / 2 : e.clientX > r.left + r.width / 2; }
-      dockMove(c, obsMode, layDrag, area, near && near.dataset.lay !== layDrag ? near.dataset.lay : "", after);
-      layDrag = ""; c.save(); c.render();
-    });
-  }
-}
 function statsHtml(c) {
   const st = c.glint.status || {}, live = (run.running && run.live) || {}, outs = live.outs || {};
   const row = (k, v, cls = "") => `<div class="st-stat${cls ? ` ${cls}` : ""}"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
@@ -2824,114 +2800,362 @@ document.addEventListener("input", (e) => {
 });
 document.addEventListener("change", (e) => { if (e.target && e.target.dataset && "setUse" in e.target.dataset) { setUse(ctx, e.target.value); ctx.save(); ctx.render(); } });
 document.addEventListener("input", (e) => { const n = e.target && e.target.closest && e.target.closest(".st-notes"); if (n) { ctx.s.notes = n.value.slice(0, 20000); ctx.save(); } });
-function dockSet(c, mode, id, on) {
-  const L = dockLay(c, mode), d = dockDefs(c, mode).find((v) => v.id === id);
-  if (!d) return;
-  L.hidden = L.hidden.filter((v) => v !== id);
-  L.extra = L.extra.filter((v) => v !== id);
-  if (on && d.extra) L.extra.push(id);
-  if (!on && !d.extra) L.hidden.push(id);
-  if (!on) L.side = L.side.filter((v) => v !== id);
+/* ---------- the docks on the page ----------
+   docktree.js says where everything is; here it is only put there. Every dock is a child of .st-dk-area at all times, so
+   that moving one never takes its web page, scroll place or typed text from it. */
+const dockArea = () => document.querySelector(".st-obs > .st-dk-area");
+const dockSec = (area, id) => area.querySelector(`:scope > [data-dock="${CSS.escape(id)}"]`);
+function dockPut(el, b) {
+  let moved = false;
+  for (const [k, v] of [["left", b.x], ["top", b.y], ["width", b.w], ["height", b.h]]) if (el.style[k] !== `${v}px`) { el.style[k] = `${v}px`; moved = true; }
+  return moved;
 }
+function dockLinesHtml(P, defs) {
+  const title = (id) => esc((defs.find((d) => d.id === id) || {}).title || id);
+  const tabs = P.groups.filter((g) => g.ids.length > 1).map((g) => `<div class="st-dk-tabs" role="tablist" data-tabs="${esc(g.ids[0])}">${g.ids.map((id) => `<button class="st-dk-tab" role="tab" id="st-tab-${esc(id)}" data-tab="${esc(id)}" aria-controls="st-dk-${esc(id)}">${title(id)}</button>`).join("")}</div>`);
+  const next = (b) => { const kid = b.split.kids[b.k + (b.view >= 0 && b.k < b.view ? 0 : 1)]; return title(dkIds(kid)[0]); };
+  return tabs.join("") + P.borders.map((b) => `<div class="st-dk-split${b.dir === "col" ? " st-dk-hsplit" : ""}" role="separator" tabindex="0" data-hold data-border="${b.key}" aria-orientation="${b.dir === "row" ? "vertical" : "horizontal"}" aria-valuemin="0" aria-valuemax="100" aria-label="${esc(t("Drag to size"))}: ${next(b)}" title="${esc(t("Drag to size"))}"></div>`).join("");
+}
+function dockDraw(area, mode, P, L, defs, lifted = "") {
+  const here = dockHere(mode, L, defs), room = dockPut(area.querySelector(":scope > .st-obs-view"), P.view);
+  for (const sec of area.querySelectorAll(":scope > .st-dk")) {
+    const id = sec.dataset.dock, g = P.groups.find((x) => x.ids.includes(id)), z = L.up.indexOf(id), up = !g && z >= 0 && here(id);
+    if (id === lifted) continue;
+    sec.classList.toggle("st-dk-float", up);
+    sec.style.zIndex = up ? 3 + z : "";
+    sec.hidden = g ? g.on !== id : !up;
+    const tabs = !!g && g.ids.length > 1;
+    if (tabs) { sec.setAttribute("role", "tabpanel"); sec.setAttribute("aria-labelledby", `st-tab-${id}`); } else { sec.removeAttribute("role"); sec.removeAttribute("aria-labelledby"); }
+    if (g) dockPut(sec, tabs ? { ...g, h: g.h - DOCK_ROOM.tabs } : g);
+    else if (up) dockPut(sec, dkInside(L.float[id], dockBox, DOCK_BAR));
+  }
+  const lines = area.querySelector(":scope > .st-dk-lines"), html = dockLinesHtml(P, defs);
+  if (lines.__html !== html) lines.innerHTML = lines.__html = html;
+  for (const g of P.groups) if (g.ids.length > 1) {
+    const bar = lines.querySelector(`[data-tabs="${CSS.escape(g.ids[0])}"]`);
+    dockPut(bar, { x: g.x, y: g.y + g.h - DOCK_ROOM.tabs, w: g.w, h: DOCK_ROOM.tabs });
+    for (const b of bar.children) { const on = b.dataset.tab === g.on; b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1; }
+  }
+  const els = lines.querySelectorAll(".st-dk-split");
+  P.borders.forEach((b, i) => { dockPut(els[i], b); els[i].setAttribute("aria-valuenow", Math.round((100 * b.px[b.k]) / (b.px[b.k] + b.px[b.k + 1]))); });
+  if (room) webFit(area);
+}
+function dockFit(c, area, mode) {
+  if (area.clientWidth && area.clientHeight) dockBox = { x: 0, y: 0, w: area.clientWidth, h: area.clientHeight };
+  const defs = dockDefs(c, mode), L = dockLay(c, mode, defs);
+  dockDraw(area, mode, dockPlace(mode, L, defs), L, defs);
+}
+function dockSet(c, mode, L) {
+  dockAll(c)[mode] = L;
+  c.save();
+  const area = dockArea();
+  if (area && obsMode === mode) dockFit(c, area, mode);
+}
+function dockNow(c, mode, id) {
+  const defs = dockDefs(c, mode), L = dockLay(c, mode, defs);
+  return (L.up.includes(id) && dkInside(L.float[id], dockBox, DOCK_BAR)) || dockPlace(mode, L, defs).groups.find((g) => g.ids.includes(id)) || { x: 40, y: 40, w: 320, h: 270 };
+}
+const dockPx = (b, side) => (side === "left" || side === "right" ? Math.min(b.w, dockBox.w * 0.45) : Math.min(b.h, dockBox.h * 0.45));
+function dockFloat(c, mode, id) {
+  const defs = dockDefs(c, mode), L = dockLay(c, mode, defs);
+  if (L.up.includes(id)) return dkHome(L, id);
+  const b = dockNow(c, mode, id), { view } = dockPlace(mode, L, defs), h = Math.min(b.h, 420);
+  // Above the bar under the preview, whose Docks button stays in reach.
+  return dkLand(L, id, { how: "float", box: dkInside(L.float[id] || { x: b.x + 24, y: clamp(b.y - 24, 0, Math.max(0, view.y + view.h - 60 - h)), w: clamp(b.w, 240, 420), h }, dockBox, DOCK_BAR) });
+}
+/** The pointer may be gone already, after a quick flick. Without the capture the window still hears it. */
+const dockHold = (area, e) => { try { area.setPointerCapture(e.pointerId); } catch {} };
+/** Follows the pointer until it is let go. Esc, a button found up, or the pointer or the page being gone ends it with `cancel`. */
+function dockTrack(area, e, { move, drop, cancel }) {
+  let last = e, frame = 0;
+  const step = () => { frame = 0; if (area.isConnected) move(last); };
+  const mine = (fn) => (ev) => { if (ev.pointerId === e.pointerId) fn(ev); };
+  const on = mine((ev) => { if (!(ev.buttons & 1) || !area.isConnected) return off(); last = ev; if (!frame) frame = requestAnimationFrame(step); });
+  const end = (ok) => {
+    cancelAnimationFrame(frame);
+    for (const h of heard) window.removeEventListener(...h);
+    if (!area.isConnected) return;
+    if (ok) { move(last); drop(); } else cancel();
+  };
+  const up = mine((ev) => { last = ev; end(true); }), off = () => end(false);
+  // A finger's own capture ends when the area takes it.
+  const lost = mine((ev) => { if (ev.target === area || !area.isConnected) off(); });
+  const key = (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); off(); } };
+  const heard = [["pointermove", on], ["pointerup", up], ["pointercancel", mine(off)], ["lostpointercapture", lost], ["blur", off], ["keydown", key, true]];
+  for (const h of heard) window.addEventListener(...h);
+}
+function dockDown(c, area, mode, e) {
+  if (e.button !== 0) return;
+  const on = (sel_) => e.target.closest(sel_), sec = on(".st-dk-area > .st-dk"), split = on(".st-dk-split"), grip = on(".st-dk-rs"), tab = on(".st-dk-tab"), locked = dockLay(c, mode).lock;
+  if (sec && sec.classList.contains("st-dk-float") && dockLay(c, mode).up.at(-1) !== sec.dataset.dock) dockSet(c, mode, dkRaise(dockLay(c, mode), sec.dataset.dock));
+  if (split) return dockPull(c, area, mode, split, e);
+  if (grip) return dockGrow(c, area, mode, sec, grip.dataset.rs, e);
+  if (locked || (!tab && !on(".st-dk-h")) || on(".st-dk-btns")) return;
+  const id = (tab || sec).dataset[tab ? "tab" : "dock"];
+  let lift = null;
+  dockTrack(area, e, {
+    move: (ev) => {
+      if (!lift && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return;
+      lift = lift || dockLift(c, area, mode, id, tab, e);
+      lift.move(ev);
+    },
+    drop: () => { if (lift) lift.drop(); },
+    cancel: () => { if (lift) lift.cancel(); },
+  });
+}
+function dockPull(c, area, mode, split, e) {
+  const defs = dockDefs(c, mode), L = dockLay(c, mode, defs), b = dockPlace(mode, L, defs).borders.find((x) => x.key === split.dataset.border);
+  if (!b) return;
+  e.preventDefault(); split.focus({ preventScroll: true });
+  dockHold(area, e);
+  let next = L;
+  const show = (now) => dockDraw(area, mode, dockPlace(mode, now, defs), now, defs), done = () => { split.classList.remove("dragging"); area.classList.remove("st-dk-pulling"); };
+  split.classList.add("dragging"); area.classList.add("st-dk-pulling");
+  dockTrack(area, e, {
+    move: (ev) => { next = { ...L, tree: dkPull(L.tree, b, Math.round(b.dir === "row" ? ev.clientX - e.clientX : ev.clientY - e.clientY)) }; show(next); },
+    drop: () => { done(); if (next.tree !== L.tree) dockSet(c, mode, next); },
+    cancel: () => { done(); show(L); },
+  });
+}
+function dockGrow(c, area, mode, sec, edge, e) {
+  e.preventDefault();
+  const id = sec.dataset.dock, was = dockNow(c, mode, id), min = [160, 110];
+  let b = was;
+  dockHold(area, e);
+  dockTrack(area, e, {
+    move: (ev) => {
+      const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+      const w = edge.includes("e") ? Math.max(min[0], was.w + dx) : edge.includes("w") ? Math.max(min[0], was.w - dx) : was.w;
+      const h = edge.includes("s") ? Math.max(min[1], was.h + dy) : /^n/.test(edge) ? Math.max(min[1], was.h - dy) : was.h;
+      b = dkInside({ x: edge.includes("w") ? was.x + was.w - w : was.x, y: /^n/.test(edge) ? was.y + was.h - h : was.y, w, h }, dockBox, DOCK_BAR);
+      dockPut(sec, b);
+    },
+    drop: () => { const L = dockLay(c, mode); dockSet(c, mode, { ...L, float: { ...L.float, [id]: b } }); },
+    cancel: () => dockPut(sec, was),
+  });
+}
+/** Takes a dock out of the layout and lets it float under the pointer; the others show how they would lie. */
+function dockLift(c, area, mode, id, tab, from) {
+  const defs = dockDefs(c, mode), L = dockLay(c, mode, defs), b = dockNow(c, mode, id), out = area.getBoundingClientRect(), rest = dockPlace(mode, L, defs, id);
+  const sec = dockSec(area, id), land = area.querySelector(":scope > .st-dk-land");
+  const grab = { x: clamp(from.clientX - out.left - b.x, 8, b.w - 8), y: tab ? DOCK_BAR / 2 : from.clientY - out.top - b.y };
+  let hit = null, said = "-", at = b;
+  // The page is not drawn again while the pressed button is in it (pressHolds in app.js).
+  if (tab) { tab.hidden = true; area.append(tab); }
+  dockHold(area, from);
+  area.classList.add("st-dk-moving");
+  sec.hidden = false;
+  sec.classList.add("st-dk-float", "st-dk-lift");
+  sec.style.zIndex = "";
+  dockPut(sec, { x: 0, y: 0, w: b.w, h: b.h });
+  const done = () => {
+    area.classList.remove("st-dk-moving");
+    sec.classList.remove("st-dk-lift");
+    sec.style.translate = "";
+    land.hidden = true;
+    if (tab) tab.remove();
+  };
+  return {
+    move: (ev) => {
+      const x = ev.clientX - out.left, y = ev.clientY - out.top;
+      at = { x: x - grab.x, y: y - grab.y, w: b.w, h: b.h };
+      sec.style.translate = `${Math.round(at.x)}px ${Math.round(at.y)}px`;
+      hit = dkHit(rest, x, y, L.full, DOCK_ROOM.tabs);
+      if (hit && hit.how === "side") hit.px = dockPx(b, hit.side);
+      const say = JSON.stringify(hit);
+      if (say === said) return;
+      said = say;
+      const next = hit && dkLand(L, id, hit), P = next ? dockPlace(mode, next, defs) : rest;
+      dockDraw(area, mode, hit && hit.how !== "tab" ? P : rest, L, defs, id);
+      land.hidden = !hit;
+      if (hit) dockPut(land, P.groups.find((g) => g.ids.includes(id)));
+    },
+    drop: () => { done(); dockSet(c, mode, dkLand(L, id, hit || { how: "float", box: dkInside(at, dockBox, DOCK_BAR) })); },
+    cancel: () => { done(); dockFit(c, area, mode); },
+  };
+}
+function dockKeys(c, area, mode, e) {
+  const split = e.target.closest(".st-dk-split"), tab = e.target.closest(".st-dk-tab");
+  if (split) {
+    const defs = dockDefs(c, mode), L = dockLay(c, mode, defs), b = dockPlace(mode, L, defs).borders.find((x) => x.key === split.dataset.border);
+    const way = { row: { ArrowLeft: -1, ArrowRight: 1 }, col: { ArrowUp: -1, ArrowDown: 1 } }[b ? b.dir : "row"][e.key];
+    if (!b || !way) return;
+    e.preventDefault(); e.stopPropagation();
+    dockSet(c, mode, { ...L, tree: dkPull(L.tree, b, way * (e.shiftKey ? 50 : 10)) });
+  } else if (tab) {
+    const all = [...tab.parentNode.children], i = all.indexOf(tab), to = { ArrowLeft: all[(i + all.length - 1) % all.length], ArrowRight: all[(i + 1) % all.length], Home: all[0], End: all.at(-1) }[e.key];
+    if (!to) return;
+    e.preventDefault(); e.stopPropagation();
+    dockPick(c, mode, to.dataset.tab); to.focus();
+  }
+}
+const dockPick = (c, mode, id) => { const L = dockLay(c, mode); dockSet(c, mode, { ...L, tree: dkPick(L.tree, id) }); };
+function dockMenuOpen(c, which) { docksMenu = which; c.render(); }
+/** Closes the menu and gives the focus back to what opened it. */
+function dockMenuClose(c) {
+  const which = docksMenu;
+  docksMenu = ""; c.render();
+  const from = document.querySelector(which === "all" ? '.st-obs-bar [data-pact="dock-menu"]' : `.st-dk-area > [data-dock="${CSS.escape(which)}"] .st-dk-name`);
+  if (from) from.focus({ preventScroll: true });
+}
+function dockMenuBind(c, root) {
+  const menu = root.querySelector(".st-dk-menu");
+  if (!menu) return;
+  const from = root.querySelector(docksMenu === "all" ? '.st-obs-bar [data-pact="dock-menu"]' : `.st-dk-area > [data-dock="${CSS.escape(docksMenu)}"] > h3`);
+  if (!from) { docksMenu = ""; menu.remove(); return; }
+  const a = from.getBoundingClientRect(), m = menu.getBoundingClientRect(), below = a.bottom + 4;
+  menu.style.left = `${clamp(docksMenu === "all" ? a.right - m.width : a.left, 8, window.innerWidth - m.width - 8)}px`;
+  menu.style.top = `${Math.max(8, below + m.height <= window.innerHeight - 8 ? below : a.top - m.height - 4)}px`;
+  if (!kept || !kept.focus || !kept.focus.menu) menu.querySelector("button").focus({ preventScroll: true });
+  menu.addEventListener("keydown", (e) => {
+    const all = [...menu.querySelectorAll("button")], i = all.indexOf(document.activeElement);
+    const to = { ArrowDown: all[(i + 1) % all.length], ArrowUp: all[(i + all.length - 1) % all.length], Home: all[0], End: all.at(-1) }[e.key];
+    if (to) { e.preventDefault(); to.focus(); } else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); dockMenuClose(c); }
+  });
+}
+document.addEventListener("pointerdown", (e) => {
+  const menu = docksMenu && document.querySelector(".st-dk-menu");
+  if (!menu || menu.contains(e.target) || e.target.closest('[data-pact="dock-menu"]')) return;
+  docksMenu = ""; menu.remove();
+  const b = document.querySelector('.st-obs-bar [data-pact="dock-menu"]');
+  if (b) { b.classList.remove("on"); b.setAttribute("aria-expanded", "false"); }
+}, true);
 function dockAct(name, el, c) {
-  if (name.startsWith("lay-")) return layAct(name, el, c);
-  if (!name.startsWith("dock-")) { if (docksMenu) { docksMenu = false; c.render(); } return false; }
-  const mode = el.dataset.mode || obsMode, id = el.dataset.dock || "", L = dockLay(c, mode);
-  if (name === "dock-menu") { docksMenu = !docksMenu; c.render(); return true; }
+  if (!name.startsWith("dock-")) { if (docksMenu) { docksMenu = ""; c.render(); } return false; }
+  const of = (k) => { const at = el.closest(`[data-${k}]`); return at ? at.dataset[k] : ""; };
+  const mode = of("mode") || obsMode, id = of("dock"), L = dockLay(c, mode), key = `${mode}:${id}`;
+  const done = (next) => { dockAll(c)[mode] = next; c.save(); c.render(); return true; };
+  if (name === "dock-menu") { if (docksMenu) dockMenuClose(c); else dockMenuOpen(c, "all"); return true; }
   if (name === "dock-pop") { popOut(c, mode, id); return true; }
   if (name === "dock-in") { popIn(c, mode, id); return true; }
-  if (name === "dock-hide") { dockSet(c, mode, id, false); c.save(); c.render(); return true; }
+  if (name === "dock-hide") return done(dkShow(L, id, false));
   if (name === "dock-toggle") {
-    if (pops.has(`${mode}:${id}`)) { popIn(c, mode, id); return true; }
-    const d = dockDefs(c, mode).find((v) => v.id === id);
-    if (d) dockSet(c, mode, id, !dockOn(L, d));
-    c.save(); c.render(); return true;
+    if (pops.has(key)) { popIn(c, mode, id); return true; }
+    return done(dkShow(L, id, L.off.includes(id)));
+  }
+  if (name === "dock-lock") return done({ ...L, lock: !L.lock });
+  if (name === "dock-full") return done(dkFull(L, el.dataset.side, !L.full[el.dataset.side]));
+  if (name === "dock-mix") return done({ ...L, mix: L.mix === "h" ? "v" : "h" });
+  if (name === "dock-go") {
+    const to = el.dataset.to, next = to === "float" ? dockFloat(c, mode, id) : dkLand(L, id, { how: "side", side: to, edge: true, px: dockPx(dockNow(c, mode, id), to) });
+    dockAll(c)[mode] = next; c.save(); dockMenuClose(c); return true;
   }
   if (name === "dock-reset") {
-    for (const [key, p] of pops) if (p.mode === mode) { try { p.win.close(); } catch {} pops.delete(key); }
-    c.s.docks[mode] = {}; dockLay(c, mode); docksMenu = false;
-    c.save(); c.render(); return true;
+    for (const [k, p] of pops) if (p.mode === mode) { try { p.win.close(); } catch {} pops.delete(k); }
+    docksMenu = "";
+    return done({ ...dkRead(null, dockDefs(c, mode)), mix: L.mix });
   }
   return false;
 }
 function dockBind(c, root, mode) {
-  const row = root.querySelector(".st-dk-row"), col = root.querySelector(".st-dk-col");
-  const L = dockLay(c, mode);
-  let dragId = "";
-  const cells = [...root.querySelectorAll(".st-dk-row > .st-dk-cell, .st-dk-col > .st-dk-cell")];
-  for (const h of root.querySelectorAll(".st-dk-cell > .st-dk > .st-dk-h")) {
-    h.draggable = true;
-    h.addEventListener("dragstart", (e) => { if (e.target.closest("button")) return e.preventDefault(); dragId = h.closest("[data-dock]").dataset.dock; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/x-glint-dock", dragId); h.closest(".st-dk-cell").classList.add("st-dk-dragging"); });
-    h.addEventListener("dragend", () => { dragId = ""; for (const x of root.querySelectorAll(".st-dk-dragging, .st-dk-before, .st-dk-after")) x.classList.remove("st-dk-dragging", "st-dk-before", "st-dk-after"); });
-  }
-  for (const cell of cells) {
-    const inSide = cell.dataset.area === "side";
-    const side = (e) => { const r = cell.getBoundingClientRect(); return (inSide ? e.clientY - r.top > r.height / 2 : e.clientX - r.left > r.width / 2) ? "after" : "before"; };
-    cell.addEventListener("dragover", (e) => {
-      if (!dragId || cell.dataset.cell === dragId) return;
-      e.preventDefault(); e.dataTransfer.dropEffect = "move";
-      const s = side(e); cell.classList.toggle("st-dk-before", s === "before"); cell.classList.toggle("st-dk-after", s === "after");
-    });
-    cell.addEventListener("dragleave", () => cell.classList.remove("st-dk-before", "st-dk-after"));
-    cell.addEventListener("drop", (e) => {
-      if (!dragId || cell.dataset.cell === dragId) return;
-      e.preventDefault();
-      dockMove(c, mode, dragId, inSide ? "side" : "row", cell.dataset.cell, side(e) === "after");
-      dragId = ""; c.save(); c.render();
-    });
-  }
-  for (const sp of root.querySelectorAll(".st-dk-split")) sp.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const b = sp.nextElementSibling, a = sp.previousElementSibling, v = sp.classList.contains("st-dk-hsplit");
-    if (!a || !b) return;
-    const size = (el) => (v ? el.offsetHeight : el.offsetWidth), at = (ev) => (v ? ev.clientY : ev.clientX);
-    const wa = size(a), wb = size(b), fa = parseFloat(a.style.flexGrow) || 1, fb = parseFloat(b.style.flexGrow) || 1, x0 = at(e), per = (fa + fb) / Math.max(1, wa + wb), min = v ? 90 : 120;
-    const move = (ev) => {
-      const dx = clamp(at(ev) - x0, min - wa, wb - min);
-      a.style.flexGrow = ((wa + dx) * per).toFixed(3); b.style.flexGrow = ((wb - dx) * per).toFixed(3);
-    };
-    const up = () => {
-      sp.releasePointerCapture(e.pointerId); sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); sp.classList.remove("dragging");
-      L.w[a.dataset.cell] = +a.style.flexGrow; L.w[b.dataset.cell] = +b.style.flexGrow; c.save();
-    };
-    sp.setPointerCapture(e.pointerId); sp.classList.add("dragging");
-    sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up);
+  const area = root.querySelector(".st-dk-area"), defs = dockDefs(c, mode), L = dockLay(c, mode, defs), here = dockHere(mode, L, defs);
+  if (dockSizes) dockSizes.disconnect();
+  dockSizes = new ResizeObserver(() => { if (area.isConnected && !area.matches(".st-dk-moving, .st-dk-pulling") && (area.clientWidth !== dockBox.w || area.clientHeight !== dockBox.h)) dockFit(c, area, mode); });
+  dockSizes.observe(area);
+  area.addEventListener("pointerdown", (e) => dockDown(c, area, mode, e));
+  area.addEventListener("keydown", (e) => dockKeys(c, area, mode, e));
+  area.addEventListener("click", (e) => {
+    const tab = e.target.closest(".st-dk-tab"), name = e.target.closest("[data-name]");
+    if (tab) dockPick(c, mode, tab.dataset.tab);
+    else if (name && e.detail === 0) dockMenuOpen(c, name.closest("[data-dock]").dataset.dock);
   });
-  const cg = col && col.querySelector(".st-dk-colgrip"), obsEl = root.querySelector(".st-obs");
-  if (cg && obsEl) cg.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const x0 = e.clientX, w0 = L.sw;
-    const move = (ev) => { L.sw = clamp(Math.round(w0 - (ev.clientX - x0)), SIDE_W[0], Math.min(SIDE_W[1], obsEl.clientWidth - 360)); obsEl.style.setProperty("--side-w", `${L.sw}px`); };
-    const up = () => { cg.releasePointerCapture(e.pointerId); cg.removeEventListener("pointermove", move); cg.removeEventListener("pointerup", up); cg.classList.remove("dragging"); c.save(); };
-    cg.setPointerCapture(e.pointerId); cg.classList.add("dragging");
-    cg.addEventListener("pointermove", move); cg.addEventListener("pointerup", up);
-  });
-  if (row || col) statsWatch(c);
-  const grip = root.querySelector(".st-dk-grip"), obs = root.querySelector(".st-obs");
-  if (grip && obs) grip.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const y0 = e.clientY, h0 = L.h;
-    const move = (ev) => { L.h = clamp(Math.round(h0 - (ev.clientY - y0)), DOCK_H[0], Math.min(DOCK_H[1], obs.clientHeight - 200)); obs.style.setProperty("--dock-h", `${L.h}px`); };
-    const up = () => { grip.releasePointerCapture(e.pointerId); grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); grip.classList.remove("dragging"); c.save(); };
-    grip.setPointerCapture(e.pointerId); grip.classList.add("dragging");
-    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up);
-  });
-  const menu = root.querySelector(".st-dk-mwrap");
-  if (docksMenu && menu) {
-    const off = (e) => { if (!menu.isConnected) return document.removeEventListener("pointerdown", off, true); if (!menu.contains(e.target)) { document.removeEventListener("pointerdown", off, true); docksMenu = false; c.render(); } };
-    setTimeout(() => document.addEventListener("pointerdown", off, true), 0);
-  }
-  for (const d of dockDefs(c, mode)) if (typeof d.after === "function" && dockOn(L, d) && !pops.has(`${mode}:${d.id}`)) {
-    const sec = root.querySelector(`.st-dk-cell > [data-dock="${CSS.escape(d.id)}"]`);
+  const title = (e) => { const h = e.target.closest(".st-dk-area > .st-dk > .st-dk-h"); return h && !dockLay(c, mode).lock && !e.target.closest(".st-dk-btns") ? h.parentNode.dataset.dock : ""; };
+  // A title that is dragged does not take the focus, but a text box being typed in still gives it up.
+  area.addEventListener("mousedown", (e) => { if (title(e)) { e.preventDefault(); if (document.activeElement !== document.body) document.activeElement.blur(); } });
+  area.addEventListener("dblclick", (e) => { const id = title(e); if (id) dockSet(c, mode, dockFloat(c, mode, id)); });
+  area.addEventListener("contextmenu", (e) => { const id = title(e); if (id) { e.preventDefault(); dockMenuOpen(c, id); } });
+  dockMenuBind(c, root);
+  statsWatch(c);
+  for (const d of defs) if (typeof d.after === "function" && here(d.id)) {
+    const sec = dockSec(area, d.id);
     if (sec) try { d.after(sec); } catch (e) { console.error("Glint Recording: a dock's after failed", e); }
   }
   popDraw(c);
 }
 
+/* ---------- what a redraw must not take away ----------
+   Drawing the page puts all of it there anew. The pictures that run (cameras, videos, web pages) and the box that is being
+   typed in are moved over from the page before, which moveBefore does without stopping them. A box taken out of the page
+   would fire its change event half-way through the text, and a copy of it none at all. */
+const KEEP_RUNS = ".st-stage iframe.st-webpg, .st-stage video", KEEP_SCROLL = ".st-plist, .st-mixer, .st-obs-pad, .st-stats, .st-notes, .st-chat-list, .st-feed-list, .st-ses";
+// The menus and dialogs over the page see to their own focus.
+const KEEP_FOCUS = ".st-dk-area > .st-dk, .st-dk-lines, .st-obs-bar, .st-obs-win, .st-dk-menu";
+const KEEP_TYPED = ":is(input, textarea):is([data-st], [data-studio])";
+const keepTyped = new WeakSet();
+document.addEventListener("input", (e) => { if (e.target.matches && e.target.matches(KEEP_TYPED)) keepTyped.add(e.target); }, true);
+document.addEventListener("change", (e) => keepTyped.delete(e.target), true);
+/** Esc puts back what was there before the typing. */
+function keepNot(e) {
+  if (e.key !== "Escape" || !e.target.matches || !e.target.matches(KEEP_TYPED)) return;
+  e.target.value = e.target.defaultValue;
+  e.target.dispatchEvent(new Event("input", { bubbles: true }));
+  keepTyped.delete(e.target);
+}
+document.addEventListener("keydown", keepNot, true);
+let kept = null;
+const keepRun = (el) => JSON.stringify([el.closest(".st-stage").dataset.role, el.closest("[data-src]").dataset.src, el.tagName, el.getAttribute("src"), el.getAttribute("allow")]);
+const keepName = (el) => {
+  const own = [...el.attributes].filter((a) => a.name.startsWith("data-")).map((a) => `${a.name}=${a.value}`).join("|"), dock = el.closest("[data-dock]");
+  return `${dock && dock !== el ? dock.dataset.dock : ""}/${el.tagName}/${own || el.className}`;
+};
+function keepTake(c) {
+  for (const el of document.querySelectorAll("body > .st-kept")) el.remove();
+  const page = document.querySelector(".plug-page:has(.st-stage)");
+  kept = null;
+  if (!page) return;
+  const el = document.activeElement, held = el && el.closest(KEEP_FOCUS) && (el.matches(":focus-visible, .st-dk-menu *")) ? el : null;
+  const text = held && typeof held.selectionStart === "number";
+  kept = {
+    runs: new Map(), hold: null, box: null,
+    focus: held && { name: keepName(held), menu: held.matches(".st-dk-menu *"), from: text ? held.selectionStart : null, to: text ? held.selectionEnd : null },
+    scroll: [...page.querySelectorAll(KEEP_SCROLL)].filter((x) => x.scrollTop || x.scrollLeft).map((x) => ({ name: keepName(x), top: x.scrollTop, left: x.scrollLeft, end: x.scrollHeight - x.scrollTop - x.clientHeight < 40 })),
+  };
+  if (typeof page.moveBefore !== "function") return;
+  kept.hold = document.createElement("div");
+  kept.hold.className = "st-kept";
+  document.body.append(kept.hold);
+  if (el && (el.matches(".st-rename") || keepTyped.has(el))) {
+    const of = el.closest("[data-of]"), home = of || el;
+    const stays = (!of || of.dataset.of === sel) && (!home.dataset.in || home.dataset.in === workScene(c).id);
+    if (!stays && of) setProp(c, el);
+    else if (!stays) renameKeep(c, el);
+    kept.box = { el, name: stays && keepName(el) };
+    kept.hold.moveBefore(el, null);
+  }
+  for (const x of page.querySelectorAll(KEEP_RUNS)) { kept.runs.set(keepRun(x), x); kept.hold.moveBefore(x, null); }
+}
+function keepRuns(c, root) {
+  if (!kept || !kept.hold) return;
+  const { box } = kept, home = box && box.name && [...root.querySelectorAll("input, textarea")].find((x) => keepName(x) === box.name);
+  for (const fresh of [...root.querySelectorAll(KEEP_RUNS), ...(home ? [home] : [])]) {
+    const old = fresh === home ? box.el : kept.runs.get(keepRun(fresh));
+    if (!old) continue;
+    for (const a of [...old.attributes]) if (!fresh.hasAttribute(a.name)) old.removeAttribute(a.name);
+    for (const a of fresh.attributes) if (a.name !== "src" && a.name !== "type" && old.getAttribute(a.name) !== a.value) old.setAttribute(a.name, a.value);
+    fresh.parentNode.moveBefore(old, fresh);
+    fresh.remove();
+  }
+  // The box is not on this page: what was typed counts, as if it had been left.
+  if (box && box.name && !home) {
+    if (box.el.matches(".st-rename")) renameKeep(c, box.el);
+    else studioSet(c, box.el);
+  }
+  kept.hold.remove();
+}
+function keepBack(root) {
+  if (!kept) return;
+  const { focus, scroll } = kept;
+  for (const s of scroll) for (const x of root.querySelectorAll(KEEP_SCROLL)) if (keepName(x) === s.name && !(s.end && x.matches(".st-chat-list"))) { x.scrollTop = s.top; x.scrollLeft = s.left; }
+  const now = document.activeElement;
+  if (!focus || (now && now !== document.body && root.contains(now) && keepName(now) !== focus.name)) return;
+  const el = [...root.querySelectorAll(".st-obs button, .st-obs input, .st-obs select, .st-obs textarea, .st-obs [tabindex]")].find((x) => keepName(x) === focus.name);
+  if (!el) return;
+  if (now !== el) el.focus({ preventScroll: true });
+  if (focus.from !== null) try { el.setSelectionRange(focus.from, focus.to); } catch { /* a number box has no place in its text */ }
+}
+
 function obsHtml(c, mode) {
+  keepTake(c);
   if (studio) return studioHtml(c);
   obsPage = true; obsMode = mode;
   const sc = liveScene(c);
@@ -2945,28 +3169,29 @@ function obsHtml(c, mode) {
     : rpPane === "filters" ? [t("Filters for '{name}'", { name: nameOf(x) }), vfPaneHtml(c, sc)]
     : null;
   const win = !pane ? "" : pane[0] === "fx" ? `<div class="st-obs-win st-obs-fxwin">${pane[1]}</div>`
-    : `<div class="st-obs-win"><div class="st-obs-win-h"><b>${esc(pane[0])}</b><button class="st-ib" data-pact="rp-close" title="${esc(t("Close"))}">${ICON.close}</button></div><div class="st-obs-win-b st-props">${pane[1]}</div></div>`;
-  const modal = rpPane === "settings" ? settingsHtml(c, mode) : rpPane === "add" ? addWinHtml(c, sc) : rpPane === "audio" ? audioWinHtml(c) : rpPane === "layout" ? layoutWinHtml(c, mode) : rpPane.startsWith("x:") ? extWinHtml(rpPane.slice(2)) : importWinHtml();
-  const L = dockLay(c, mode), side = dockColHtml(c, mode), rowHtml = dockRowHtml(c, mode);
-  return `<div class="st-obs${side ? " st-obs-side" : ""}${rowHtml ? "" : " st-obs-norow"}" data-mode="${mode}" style="--dock-h:${rowHtml ? L.h : 0}px;--side-w:${L.sw}px">
-    <div class="st-obs-preview" title="${esc(t("Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop."))}">${mode === "stream" ? X("previewTop") || "" : ""}${stageHtml(c, sc, true)}${camNoteHtml(c, sc)}${win}</div>
-    <div class="st-obs-bar"><div class="st-dk-grip" title="${esc(t("Drag to size the docks"))}"></div><span class="st-obs-sel">${x ? esc(nameOf(x)) : t("No source selected")}</span>
-      <button class="btn sm${rpPane === "props" ? " on" : ""}" data-pact="rp-props"${x ? "" : " disabled"}>${ICON.gear}${t("Properties")}</button>
-      <button class="btn sm${rpPane === "filters" ? " on" : ""}" data-pact="rp-filters"${x && x.vf ? "" : " disabled"}>${ICON.fx}${t("Filters")}${x && vfCount(x) ? ` (${vfCount(x)})` : ""}</button>
-      <span class="st-grow"></span>${layoutHtml(c)}<button class="btn sm" data-pact="lay-open" title="${esc(t("Choose the docks and where they go"))}">${ICON.layout}${t("Layout")}</button><button class="btn sm${c.s.preview !== false ? " on" : ""}" data-pact="preview">${c.s.preview !== false ? t("Preview on") : t("Preview off")}</button>${docksMenuHtml(c, mode)}</div>
-    ${rowHtml}
-    ${side}
+    : `<div class="st-obs-win"><div class="st-obs-win-h"><b>${esc(pane[0])}</b><button class="st-ib" data-pact="rp-close" title="${esc(t("Close"))}">${ICON.close}</button></div><div class="st-obs-win-b st-props" ${propsOf(sc)}>${pane[1]}</div></div>`;
+  const modal = rpPane === "settings" ? settingsHtml(c, mode) : rpPane === "add" ? addWinHtml(c, sc) : rpPane === "audio" ? audioWinHtml(c) : rpPane.startsWith("x:") ? extWinHtml(rpPane.slice(2)) : importWinHtml();
+  const view = `<div class="st-obs-preview" title="${esc(t("Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop."))}">${mode === "stream" ? X("previewTop") || "" : ""}${stageHtml(c, sc, true)}${camNoteHtml(c, sc)}${win}</div>
+    <div class="st-obs-bar"><span class="st-obs-sel">${x ? esc(nameOf(x)) : t("No source selected")}</span>
+      <button class="btn sm${rpPane === "props" ? " on" : ""}" data-pact="rp-props" title="${esc(t("Properties"))}"${x ? "" : " disabled"}>${ICON.gear}<span>${t("Properties")}</span></button>
+      <button class="btn sm${rpPane === "filters" ? " on" : ""}" data-pact="rp-filters" title="${esc(t("Filters"))}"${x && x.vf ? "" : " disabled"}>${ICON.fx}<span>${t("Filters")}${x && vfCount(x) ? ` (${vfCount(x)})` : ""}</span></button>
+      <span class="st-grow"></span>${layoutHtml(c)}<button class="btn sm${c.s.preview !== false ? " on" : ""}" data-pact="preview">${c.s.preview !== false ? t("Preview on") : t("Preview off")}</button><button class="btn sm${docksMenu === "all" ? " on" : ""}" data-pact="dock-menu" aria-haspopup="menu" aria-expanded="${docksMenu === "all"}">${t("Docks")}</button></div>`;
+  return `<div class="st-obs" data-mode="${mode}">
+    ${dockAreaHtml(c, mode, view)}
     ${obsStatusHtml(c, mode)}
+    ${dockMenuHtml(c, mode)}
     ${mode === "stream" ? X("previewMenu") || "" : ""}
     ${modal}
   </div>`;
 }
 function afterRec(c, root, mode = obsMode) {
+  const area = root.querySelector(".st-dk-area");
+  if (area) dockFit(c, area, mode);
+  keepRuns(c, root);
   after(c, root);
   if (!studio) {
     renameAfter(c, root);
     meters(c);
-    layBind(c, root);
     if (root.querySelector("canvas.st-alertcv")) alertTick(c);
   }
   const modal = root.querySelector(".st-modal");
@@ -3003,6 +3228,7 @@ function afterRec(c, root, mode = obsMode) {
   }, 1000);
   dockBind(c, root, mode);
   if (mode === "stream") X("pageAfter", root);
+  keepBack(root);
 }
 
 function lrecTake(v) {
@@ -3149,10 +3375,17 @@ const LANG = {
     "Dock": "다시 붙이기",
     "Docks": "도크",
     "Reset docks": "도크 초기화",
-    "Drag onto another dock to move it": "다른 도크 위로 끌어 옮기기",
+    "Lock docks": "도크 잠금",
+    "Full-height docks on the left": "왼쪽 도크를 전체 높이로",
+    "Full-height docks on the right": "오른쪽 도크를 전체 높이로",
+    "Move to the left": "왼쪽으로 이동",
+    "Move to the right": "오른쪽으로 이동",
+    "Move to the top": "위쪽으로 이동",
+    "Move to the bottom": "아래쪽으로 이동",
+    "Float": "떼어 놓기",
+    "Vertical layout": "세로 배치",
+    "Duration": "길이",
     "Drag to size": "끌어서 크기 조절",
-    "Drag to size the docks": "끌어서 도크 높이 조절",
-    "Every dock is closed or in its own window.": "모든 도크가 닫혀 있거나 별도 창에 있어요.",
     "In its own window": "별도 창",
     "The dock's window could not be opened": "도크 창을 열 수 없어요",
     "Audio": "오디오",
@@ -3457,7 +3690,6 @@ const LANG = {
     "Widescreen": "가로 화면",
     "TikTok": "TikTok",
     "Vertical": "세로",
-    "Horizontal": "가로",
     "Alerts": "알림",
     "Browser": "브라우저",
     "Hello!": "안녕하세요!",
@@ -3500,40 +3732,10 @@ const LANG = {
     "Stats": "통계",
     "Notes": "메모",
     "Notes for this stream": "이 방송의 메모",
-    "Edit layout…": "배치 편집…",
-    "Pick the scene that goes out": "내보낼 장면 선택",
-    "What the scene is made of": "장면을 이루는 소스",
-    "Volume and meters for each sound": "소리별 볼륨과 미터",
-    "Cut or fade between scenes": "장면을 바로 바꾸거나 페이드로 전환",
-    "Start, stop, markers and settings": "시작, 종료, 마커, 설정",
-    "Read and write in every chat at once": "모든 채팅을 한곳에서 읽고 쓰기",
-    "The newest follows, subs, gifts, bits and raids": "최근 팔로우, 구독, 구독 선물, 비트, 레이드",
-    "Live time, viewers and this stream's follows and subs": "방송 시간, 시청자 수, 이번 방송의 팔로우와 구독",
-    "Frame rate, dropped frames, bitrate, CPU and memory": "프레임 속도, 드롭된 프레임, 비트레이트, CPU, 메모리",
-    "Your own notes for the stream": "방송용 개인 메모",
-    "Your own notes for the recording": "녹화용 개인 메모",
-    "Move to the row below": "아래 줄로 이동",
-    "Move to the column on the right": "오른쪽 열로 이동",
-    "Start from": "기본 배치 선택",
-    "Your page": "내 페이지",
-    "Drag a dock to move it, or onto the other area": "도크를 끌어서 옮기거나 다른 영역에 놓으세요",
-    "Drop docks here": "여기에 도크를 놓으세요",
-    "Drop docks here for a column on the right": "오른쪽 열을 만들려면 여기에 도크를 놓으세요",
-    "Add docks": "도크 추가",
-    "Every dock is on the page": "모든 도크가 페이지에 있어요",
-    "Docks below": "아래쪽 도크",
-    "Everything in one row under the preview, as in OBS": "OBS처럼 미리 보기 아래 한 줄에 모두 배치",
-    "Chat on the right": "오른쪽에 채팅",
-    "A column on the right for the chat and the feed": "오른쪽 열에 채팅과 피드 배치",
-    "Controls on the right": "오른쪽에 제어",
-    "A column on the right for the controls and stats": "오른쪽 열에 제어와 통계 배치",
-    "Docks on the right": "오른쪽 도크",
-    "The largest preview, every dock in one column": "미리 보기를 가장 크게, 도크는 모두 한 열에 배치",
     "Dropped frames": "드롭된 프레임",
     "Stopped": "중지됨",
     "CPU (Glint)": "CPU (Glint)",
     "Memory (Glint)": "메모리 (Glint)",
-    "Choose the docks and where they go": "도크와 위치 선택",
     "Glint's Recording page: scenes from your screen, a game or a window, cameras, pictures, videos and text, the sound mixer with filters and monitoring, and recording with settings of its own. Part of Glint.": "Glint의 녹화 페이지예요. 화면, 게임, 창, 카메라, 사진, 영상, 텍스트로 장면을 만들고, 필터와 모니터링이 있는 사운드 믹서를 쓰고, 별도 설정으로 녹화할 수 있어요. Glint에 기본으로 들어 있어요.",
     "A scene has one screen or game in Glint": "Glint에서는 장면마다 화면이나 게임을 하나만 쓸 수 있어요",
     "A scene inside a scene that is turned cannot be taken apart": "회전된 장면 속 장면은 나눌 수 없어요",
@@ -3608,10 +3810,17 @@ const LANG = {
     "Dock": "Επαναφορά στη θέση του",
     "Docks": "Πάνελ",
     "Reset docks": "Επαναφορά πάνελ",
-    "Drag onto another dock to move it": "Σύρε το πάνω σε άλλο πάνελ για να το μετακινήσεις",
+    "Lock docks": "Κλείδωμα πάνελ",
+    "Full-height docks on the left": "Πάνελ σε όλο το ύψος αριστερά",
+    "Full-height docks on the right": "Πάνελ σε όλο το ύψος δεξιά",
+    "Move to the left": "Μετακίνηση αριστερά",
+    "Move to the right": "Μετακίνηση δεξιά",
+    "Move to the top": "Μετακίνηση πάνω",
+    "Move to the bottom": "Μετακίνηση κάτω",
+    "Float": "Αιωρούμενο",
+    "Vertical layout": "Κάθετη διάταξη",
+    "Duration": "Διάρκεια",
     "Drag to size": "Σύρε για αλλαγή μεγέθους",
-    "Drag to size the docks": "Σύρε για το ύψος των πάνελ",
-    "Every dock is closed or in its own window.": "Όλα τα πάνελ είναι κλειστά ή σε δικό τους παράθυρο.",
     "In its own window": "Σε δικό του παράθυρο",
     "The dock's window could not be opened": "Το παράθυρο του πάνελ δεν άνοιξε",
     "Audio": "Ήχος",
@@ -3916,7 +4125,6 @@ const LANG = {
     "Widescreen": "Ευρεία οθόνη",
     "TikTok": "TikTok",
     "Vertical": "Κάθετο",
-    "Horizontal": "Οριζόντιο",
     "Alerts": "Ειδοποιήσεις",
     "Browser": "Browser",
     "Hello!": "Γεια!",
@@ -3959,40 +4167,10 @@ const LANG = {
     "Stats": "Στατιστικά",
     "Notes": "Σημειώσεις",
     "Notes for this stream": "Σημειώσεις για αυτή τη μετάδοση",
-    "Edit layout…": "Επεξεργασία διάταξης…",
-    "Pick the scene that goes out": "Διάλεξε τη σκηνή που βγαίνει έξω",
-    "What the scene is made of": "Από τι αποτελείται η σκηνή",
-    "Volume and meters for each sound": "Ένταση και μετρητές για κάθε ήχο",
-    "Cut or fade between scenes": "Κοπή ή σβήσιμο ανάμεσα σε σκηνές",
-    "Start, stop, markers and settings": "Έναρξη, διακοπή, σημάδια και ρυθμίσεις",
-    "Read and write in every chat at once": "Διάβασε και γράψε σε όλα τα chat μαζί",
-    "The newest follows, subs, gifts, bits and raids": "Τα νεότερα follows, subs, δώρα, bits και raids",
-    "Live time, viewers and this stream's follows and subs": "Χρόνος μετάδοσης, θεατές, και τα follows και subs της",
-    "Frame rate, dropped frames, bitrate, CPU and memory": "Ρυθμός καρέ, χαμένα καρέ, bitrate, CPU και μνήμη",
-    "Your own notes for the stream": "Οι δικές σου σημειώσεις για τη μετάδοση",
-    "Your own notes for the recording": "Οι δικές σου σημειώσεις για την εγγραφή",
-    "Move to the row below": "Μετακίνηση στην κάτω σειρά",
-    "Move to the column on the right": "Μετακίνηση στη δεξιά στήλη",
-    "Start from": "Ξεκίνα από",
-    "Your page": "Η σελίδα σου",
-    "Drag a dock to move it, or onto the other area": "Σύρε ένα πλαίσιο για να το μετακινήσεις, ή στην άλλη περιοχή",
-    "Drop docks here": "Άφησε πλαίσια εδώ",
-    "Drop docks here for a column on the right": "Άφησε πλαίσια εδώ για μια στήλη δεξιά",
-    "Add docks": "Προσθήκη πλαισίων",
-    "Every dock is on the page": "Όλα τα πλαίσια είναι στη σελίδα",
-    "Docks below": "Πλαίσια κάτω",
-    "Everything in one row under the preview, as in OBS": "Όλα σε μία σειρά κάτω από την προεπισκόπηση, όπως στο OBS",
-    "Chat on the right": "Chat δεξιά",
-    "A column on the right for the chat and the feed": "Μια στήλη δεξιά για το chat και τη ροή",
-    "Controls on the right": "Χειριστήρια δεξιά",
-    "A column on the right for the controls and stats": "Μια στήλη δεξιά για τα χειριστήρια και τα στατιστικά",
-    "Docks on the right": "Πλαίσια δεξιά",
-    "The largest preview, every dock in one column": "Η μεγαλύτερη προεπισκόπηση, όλα τα πλαίσια σε μία στήλη",
     "Dropped frames": "Χαμένα καρέ",
     "Stopped": "Σταμάτησε",
     "CPU (Glint)": "CPU (Glint)",
     "Memory (Glint)": "Μνήμη (Glint)",
-    "Choose the docks and where they go": "Διάλεξε τα πλαίσια και τη θέση τους",
     "Glint's Recording page: scenes from your screen, a game or a window, cameras, pictures, videos and text, the sound mixer with filters and monitoring, and recording with settings of its own. Part of Glint.": "Η σελίδα εγγραφής του Glint: σκηνές από την οθόνη, ένα παιχνίδι ή παράθυρο, κάμερες, εικόνες, βίντεο και κείμενο, μίκτης ήχου με φίλτρα και ακρόαση, και εγγραφή με δικές της ρυθμίσεις. Μέρος του Glint.",
     "A scene has one screen or game in Glint": "Στο Glint μια σκηνή έχει μία οθόνη ή ένα παιχνίδι",
     "A scene inside a scene that is turned cannot be taken apart": "Μια περιστραμμένη σκηνή μέσα σε σκηνή δεν μπορεί να χωριστεί",
@@ -4065,7 +4243,7 @@ const LANG = {
 };
 
 Glint.register({
-  defaults: { pause_clips: "ask", source: "monitor", source_picked: false, window_hwnd: 0, window_exe: "", window_title: "", monitor: -1, height: 1080, fps: 60, bitrate: 6000, encoder: "auto", audio: true, mix: null, preview: true, camera_access: "ask", scene: null, scenes: null, scene_live: "", scene_edit: "", transition: "cut", rec: null, moved: 0 },
+  defaults: { pause_clips: "ask", source: "monitor", source_picked: false, window_hwnd: 0, window_exe: "", window_title: "", monitor: -1, height: 1080, fps: 60, bitrate: 6000, encoder: "auto", audio: true, mix: null, preview: true, camera_access: "ask", scene: null, scenes: null, scene_live: "", scene_edit: "", transition: "cut", fade_ms: 500, rec: null, moved: 0 },
   pages: [{
     id: "record",
     title: "Record",

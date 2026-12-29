@@ -1,0 +1,22 @@
+"use strict";
+glintAddLanguage("ko", "한국어", {
+  "Back to the app": "앱으로 돌아가기",
+  "Minimise Glint to the tray": "Glint를 트레이로 최소화",
+  "Open the library": "라이브러리 열기",
+  "Open the editor": "편집기 열기",
+  "Favorite the last clip": "마지막 클립 즐겨찾기",
+  "Open the clips folder": "클립 폴더 열기",
+  "The same keys bring the window back.": "같은 키를 누르면 창이 다시 나와요.",
+  "{combo} is already used above for “{action}”. Only the first binding will fire.": "{combo} 조합은 위에서 이미 “{action}”에 사용 중이라 첫 번째 단축키만 작동해요.",
+  "Windows uses {combo} itself, so this keybind may never fire. Pick other keys.": "{combo} 조합은 Windows가 직접 사용해서 이 단축키가 작동하지 않을 수 있어요. 다른 키를 골라 주세요.",
+  "{combo} is also a shortcut in Glint's window ({what}). While Glint is in front, the keybind fires instead.": "{combo} 조합은 Glint 창의 단축키({what})이기도 해요. Glint가 앞에 있을 때는 이 단축키가 대신 작동해요.",
+  "{combo} is already the key for “{action}”. Move it to this keybind? The other one is left without a key.": "{combo} 조합은 이미 “{action}”의 키예요. 이 단축키로 옮길까요? 다른 단축키는 키 없이 남아요.",
+  "Move the key": "키 옮기기",
+  "search": "검색",
+  "refresh the pictures": "미리보기 새로 고침",
+  "select every clip": "모든 클립 선택",
+  "delete the selected clips": "선택한 클립 삭제",
+  "play and pause": "재생/일시 정지",
+  "step back in a clip": "클립에서 뒤로 이동",
+  "step forward in a clip": "클립에서 앞으로 이동",
+});

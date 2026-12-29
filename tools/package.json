@@ -1,0 +1,12 @@
+{
+  "name": "glint-tests",
+  "description": "What the test scripts in tools/ need. Nothing here goes into the app.",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "engines": { "node": ">=22" },
+  "devDependencies": {
+    "acorn": "8.19.2",
+    "eslint-scope": "9.1.3",
+    "playwright": "1.63.0"
+  }
+}

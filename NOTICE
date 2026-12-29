@@ -1,0 +1,92 @@
+Glint
+Copyright (C) 2026 the Glint developers
+
+Glint is free software: you can redistribute it and/or modify it under the terms
+of the GNU General Public License as published by the Free Software Foundation,
+either version 3 of the License, or (at your option) any later version.
+
+Glint is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details. Its
+text is in the file LICENSE.
+
+This covers every file in this repository, the plugins in it included, except the
+ones named below.
+
+
+Version 3 only
+
+  ui/blurpage.js holds code from Blur by f0e (https://github.com/f0e/blur),
+  rewritten in JavaScript. Blur is under the GNU General Public License,
+  version 3. This file is part of Glint, so a built Glint as a whole is under
+  version 3 of the licence.
+
+
+Music Jam
+
+  Music Jam is a separate plugin. Its source is not published. It is not in this
+  repository or in GlintSetup.exe, and this licence does not cover it. Glint
+  downloads it from Glint's server for people who enter a code.
+  src-tauri/src/rtc.rs, src-tauri/src/rtccmd.rs and server/share/src/party.js only
+  stand in for its parts, so that the rest builds and runs.
+
+  Additional permission under section 7 of the GNU General Public License,
+  version 3: you may combine the Glint developers' own code with Music Jam and
+  pass on Glint in that form. They can give this permission only for code that is
+  theirs, so it does not cover other people's code in Glint, such as the code from
+  Blur in ui/blurpage.js. It gives no right to Music Jam itself.
+
+
+Not under the GPL
+
+  Fonts
+    ui/fonts/Montserrat-ExtraBold.woff2     SIL Open Font License 1.1
+    ui/fonts/BebasNeue-Regular.woff2        SIL Open Font License 1.1
+    ui/fonts/PermanentMarker-Regular.woff2  Apache License 2.0
+    website/fonts/*.woff2                   SIL Open Font License 1.1
+    Their texts are in third-party/texts and website/fonts/OFL.txt.
+
+  Medal's icon
+    ui/logos/medal-icon-black.svg, ui/logos/medal-icon-white.svg
+    Trademarks of Medal B.V. Its page https://medal.tv/brand says: "You can use
+    the Medal logo and the files on this page to refer to Medal, for example in
+    an article, a video, a tournament page, or a list of apps, as long as you
+    follow these rules." One of the rules is: "Use the files on this page as they
+    are." Glint shows the unchanged files in its import dialog, to name Medal.
+    You get no licence to them from Glint. Without the two files Glint shows a
+    medal of its own.
+
+  Pictures and videos that show games
+    docs/images/before-after.webp, docs/images/editor.webp,
+    docs/images/library.webp, and in website/img the files whose names start
+    with colour, editor, library and motion.
+    The games in them belong to their publishers (Overwatch: Blizzard
+    Entertainment, Minecraft: Mojang). They are here only to show what Glint
+    does. You get no licence to them from Glint.
+
+  Licence texts
+    LICENSE and the files in third-party/texts belong to their authors. They may
+    be copied as they are.
+
+
+Names and logos
+
+  The licence covers Glint's code. It gives no right to the name Glint or to the
+  star logo as a mark (section 7e of the GNU General Public License, version 3).
+  If you pass on a changed version, use another name and another logo, and do not
+  suggest that it comes from the Glint developers. You may say that it is based
+  on Glint.
+
+  Discord, GitHub, Kick, Medal, Microsoft, NVIDIA, OBS Studio, Outplayed,
+  ShadowPlay, SteelSeries, TikTok, Twitch, Windows, YouTube and the names of
+  games are trademarks of their owners. Glint names them only to say what it
+  works with. It is not made, endorsed or sponsored by any of them. The drawings
+  of the marks in ui/importer.js and plugins/official/stream/stream.js come from
+  Simple Icons, which puts the drawings under CC0. That is no licence to the
+  marks.
+
+
+Other people's work in the builds
+
+  ui/THIRD_PARTY_LICENSES.txt lists the libraries that are built into Glint, with
+  their licences. It is made by tools/third-party.js and ships with every build.

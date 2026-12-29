@@ -1,0 +1,20 @@
+"use strict";
+glintAddLanguage("el", "Ελληνικά", {
+  "{keys} to clip the last {length}": "{keys}: κλιπ των τελευταίων {length}",
+  "Custom…": "Δικό σας…",
+  "No color": "Χωρίς χρώμα",
+  "Red": "Κόκκινο",
+  "Orange": "Πορτοκαλί",
+  "Yellow": "Κίτρινο",
+  "Green": "Πράσινο",
+  "Teal": "Γαλαζοπράσινο",
+  "Blue": "Μπλε",
+  "Purple": "Μωβ",
+  "Pink": "Ροζ",
+  "Back to the color it had": "Πίσω στο χρώμα που είχε",
+  "Back to the first color": "Πίσω στο πρώτο χρώμα",
+  "Reload icon": "Επαναφόρτωση εικονιδίου",
+  "Set the window, taskbar, tray and shortcut icons again": "Εφαρμογή ξανά του εικονιδίου σε παράθυρο, γραμμή εργασιών, περιοχή ειδοποιήσεων και συντομεύσεις",
+  "Icon reloaded": "Το εικονίδιο επαναφορτώθηκε",
+  "Icon reloaded on the window. The tray icon could not be changed.": "Το εικονίδιο επαναφορτώθηκε στο παράθυρο. Το εικονίδιο στην περιοχή ειδοποιήσεων δεν άλλαξε.",
+});

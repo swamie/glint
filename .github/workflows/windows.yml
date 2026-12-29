@@ -1,0 +1,98 @@
+# Tests on GitHub's own machines, started by hand. It builds no release and publishes nothing.
+#   gh workflow run windows.yml --ref <branch> -f run=test      the unit tests, also of the Store version, and the exe's self-tests
+#   gh workflow run windows.yml --ref <branch> -f run=verify    the TLA+ models in tools/verify
+# Never add a job for a self-hosted runner: in a public repository a stranger's pull request could run code on that PC.
+# tools/app-test.ps1 and store/test-package.ps1 need a real desktop, so run them on your own PC.
+name: Windows tests
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "test: the unit tests and self-tests. verify: the TLA+ models"
+        type: choice
+        options: [test, verify]
+        default: test
+      ref:
+        description: "test only: the branch or commit to test (empty = this one)"
+        required: false
+      only:
+        description: "test only: the self-tests to run, as in buffer,naming (empty = all)"
+        required: false
+      runs-on:
+        description: "test only: the version of Windows"
+        type: choice
+        options: [windows-2022, windows-2025]
+        default: windows-2022
+permissions:
+  contents: read
+jobs:
+  test:
+    if: ${{ inputs.run == 'test' }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [unit, self]
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: ci
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: src
+          ref: ${{ inputs.ref || github.ref }}
+      - name: Rust (GNU) and MinGW
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed mingw-w64-x86_64-gcc
+            "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+      - name: Unit tests
+        if: ${{ matrix.part == 'unit' }}
+        shell: pwsh
+        working-directory: src/src-tauri
+        run: |
+          cargo test --locked --bin glint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --bin glint --features store
+      - name: Build
+        if: ${{ matrix.part == 'self' }}
+        shell: pwsh
+        working-directory: src/src-tauri
+        run: cargo build --release --locked --bin glint
+      - name: Self-tests
+        if: ${{ matrix.part == 'self' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          Remove-Item ff, selftest -Recurse -Force -ErrorAction SilentlyContinue
+          gh release download 8.1.2 --repo GyanD/codexffmpeg --pattern "*full_build-shared.zip" --dir ff
+          Expand-Archive (Get-ChildItem ff\*.zip)[0].FullName ff
+          $env:PATH = "$((Get-ChildItem ff -Recurse -Filter ffmpeg.exe)[0].DirectoryName);$env:PATH"
+          $only = if ($env:ONLY) { @{ Only = $env:ONLY -split "," } } else { @{} }
+          .\ci\tools\selftest.ps1 -Exe src\src-tauri\target\release\glint.exe @only
+  verify:
+    if: ${{ inputs.run == 'verify' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [buffer, library]
+        mode: ["", "--mutants"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/verify/${{ matrix.model }}/check.js ${{ matrix.mode }}

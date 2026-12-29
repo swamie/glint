@@ -1,0 +1,48 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": [
+      "appimage",
+      "deb",
+      "rpm"
+    ],
+    "category": "Video",
+    "shortDescription": "Instant replay clipper",
+    "longDescription": "Glint keeps the last seconds of your screen in memory and saves them as a clip when you press a key.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/256x256.png",
+      "icons/icon.png"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "ffmpeg",
+          "pulseaudio-utils",
+          "curl",
+          "gstreamer1.0-tools",
+          "gstreamer1.0-pipewire",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-plugins-bad",
+          "xdg-desktop-portal"
+        ]
+      },
+      "rpm": {
+        "depends": [
+          "/usr/bin/ffmpeg",
+          "pulseaudio-utils",
+          "curl",
+          "gstreamer1",
+          "pipewire-gstreamer",
+          "gstreamer1-plugins-good",
+          "gstreamer1-plugins-bad-free",
+          "xdg-desktop-portal"
+        ]
+      },
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    }
+  }
+}

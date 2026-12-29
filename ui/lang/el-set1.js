@@ -1,0 +1,22 @@
+"use strict";
+glintAddLanguage("el", "Ελληνικά", {
+  "Back to the app": "Πίσω στην εφαρμογή",
+  "Minimise Glint to the tray": "Ελαχιστοποίηση του Glint στη γραμμή ειδοποιήσεων",
+  "Open the library": "Άνοιγμα της βιβλιοθήκης",
+  "Open the editor": "Άνοιγμα του επεξεργαστή",
+  "Favorite the last clip": "Προσθήκη του τελευταίου κλιπ στα αγαπημένα",
+  "Open the clips folder": "Άνοιγμα του φακέλου κλιπ",
+  "The same keys bring the window back.": "Τα ίδια πλήκτρα επαναφέρουν το παράθυρο.",
+  "{combo} is already used above for “{action}”. Only the first binding will fire.": "Το {combo} χρησιμοποιείται ήδη παραπάνω για «{action}». Θα λειτουργήσει μόνο η πρώτη συντόμευση.",
+  "Windows uses {combo} itself, so this keybind may never fire. Pick other keys.": "Τα Windows χρησιμοποιούν τα ίδια το {combo}, οπότε αυτή η συντόμευση ίσως να μη λειτουργήσει ποτέ. Διάλεξε άλλα πλήκτρα.",
+  "{combo} is also a shortcut in Glint's window ({what}). While Glint is in front, the keybind fires instead.": "Το {combo} είναι και συντόμευση στο παράθυρο του Glint ({what}). Όσο το Glint είναι μπροστά, λειτουργεί αυτή η συντόμευση στη θέση της.",
+  "{combo} is already the key for “{action}”. Move it to this keybind? The other one is left without a key.": "Το {combo} είναι ήδη το πλήκτρο για «{action}». Να μεταφερθεί σε αυτή τη συντόμευση; Η άλλη θα μείνει χωρίς πλήκτρο.",
+  "Move the key": "Μεταφορά πλήκτρου",
+  "search": "αναζήτηση",
+  "refresh the pictures": "ανανέωση των εικόνων",
+  "select every clip": "επιλογή όλων των κλιπ",
+  "delete the selected clips": "διαγραφή των επιλεγμένων κλιπ",
+  "play and pause": "αναπαραγωγή και παύση",
+  "step back in a clip": "βήμα πίσω στο κλιπ",
+  "step forward in a clip": "βήμα μπροστά στο κλιπ",
+});

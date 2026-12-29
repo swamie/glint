@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Glint",
+  "version": "2.7.7",
+  "identifier": "app.glint.clips",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["**"]
+      }
+    }
+  },
+  "bundle": {
+    "active": false,
+    "publisher": "Glint",
+    "copyright": "Copyright (C) 2026 the Glint developers",
+    "icon": ["icons/icon.ico", "icons/icon.png"]
+  }
+}

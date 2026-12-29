@@ -1,0 +1,21 @@
+"use strict";
+glintAddLanguage("el", "Ελληνικά", {
+  "Suggest an idea": "Προτείνετε μια ιδέα",
+  "Your idea goes to the Glint developers on Discord. Nothing is sent until you press Send.": "Η ιδέα σας πηγαίνει στους προγραμματιστές του Glint στο Discord. Τίποτα δεν στέλνεται πριν πατήσετε Αποστολή.",
+  "Your idea": "Η ιδέα σας",
+  "Write a few more words": "Γράψτε λίγα λόγια ακόμα",
+  "Your name (optional)": "Το όνομά σας (προαιρετικό)",
+  "We use it to credit you if your idea is added.": "Το χρησιμοποιούμε για να σας αναφέρουμε, αν προστεθεί η ιδέα σας.",
+  "Screenshots (optional, up to {n})": "Στιγμιότυπα (προαιρετικά, έως {n})",
+  "Add screenshots": "Προσθήκη στιγμιότυπων",
+  "or press Ctrl+V to paste one": "ή πατήστε Ctrl+V για επικόλληση",
+  "Screenshot {n}": "Στιγμιότυπο {n}",
+  "Remove screenshot {n}": "Αφαίρεση στιγμιότυπου {n}",
+  "Only pictures can be added.": "Μπορείτε να προσθέσετε μόνο εικόνες.",
+  "You can add up to {n} screenshots.": "Μπορείτε να προσθέσετε έως {n} στιγμιότυπα.",
+  "That picture could not be opened.": "Δεν ήταν δυνατό το άνοιγμα αυτής της εικόνας.",
+  "Wait a moment before sending another suggestion.": "Περιμένετε λίγο πριν στείλετε άλλη πρόταση.",
+  "Thanks for your idea!": "Ευχαριστούμε για την ιδέα σας!",
+  "This is a new Suggestions button. We are always looking to appeal to our userbase and improve Glint as much as possible. If you have any ideas, please submit them here.": "Αυτό είναι ένα νέο κουμπί για προτάσεις. Θέλουμε πάντα το Glint να αρέσει στους χρήστες του και να γίνεται όσο καλύτερο γίνεται. Αν έχετε ιδέες, στείλτε τις από εδώ.",
+  "The light bulb in the top bar sends your idea for Glint to the developers, with up to 3 screenshots.": "Η λάμπα στην πάνω γραμμή στέλνει την ιδέα σας για το Glint στους προγραμματιστές, με έως 3 στιγμιότυπα.",
+});

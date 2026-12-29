@@ -1,0 +1,12 @@
+.cfa-box { width: min(560px, 92vw); }
+.cfa-box h3 { margin: 0 0 10px; font-size: 16px; }
+.cfa-box p { margin: 0 0 12px; }
+.cfa-box ol { margin: 0 0 12px; padding-left: 20px; line-height: 1.6; }
+.cfa-path { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 8px; }
+.cfa-path .cfa-name { flex: none; width: 56px; font-weight: 600; }
+.cfa-path .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfa-path .btn { flex: none; }
+.cfa-ok { flex: none; color: var(--ok, #4cc38a); }
+.cfa-box .cfa-note { margin: 10px 0 0; font-size: 13px; opacity: .8; }
+.cfa-box .cfa-done { opacity: 1; color: var(--ok, #4cc38a); }
+.cfa-box .confirm-row { margin-top: 16px; }

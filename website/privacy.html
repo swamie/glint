@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy · Glint</title>
+<meta name="description" content="What Glint keeps on your PC, what it sends and to whom, and how to disconnect YouTube, Twitch or Kick.">
+<meta name="theme-color" content="#05070b">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="legal.css">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="index.html" aria-label="Glint, home">
+      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><path d="M21 4l4.2 13.8L39 22l-13.8 4.2L21 40l-4.2-13.8L3 22l13.8-4.2z"/><path class="spark" d="M38 3l1.8 5.2L45 10l-5.2 1.8L38 17l-1.8-5.2L31 10l5.2-1.8z"/></svg>
+      <span>Glint</span>
+    </a>
+  </div>
+</header>
+
+<main class="lg">
+  <div class="wrap">
+    <h1>Privacy policy</h1>
+    <p class="when">Last updated 29 December 2026</p>
+    <p class="lede">Glint is a free program for Windows that records your games and lets you clip, edit and stream them. It has no accounts and no ads, and it does not track what you do. Your clips and settings stay on your PC. This page lists everything Glint does online, what it sends and to whom, and how to undo anything you connected.</p>
+
+    <ul class="toc">
+      <li><a href="#on-your-pc">On your PC</a></li>
+      <li><a href="#online">When Glint goes online</a></li>
+      <li><a href="#youtube">YouTube</a></li>
+      <li><a href="#twitch-kick">Twitch and Kick</a></li>
+      <li><a href="#server">What Glint's server keeps</a></li>
+      <li><a href="#disconnect">Disconnecting</a></li>
+      <li><a href="#website">This website</a></li>
+      <li><a href="#contact">Contact</a></li>
+    </ul>
+
+    <div class="box">
+      <p><b>The short version.</b> Glint does not sell, rent or share your data, and it does not collect what you do in it. The developer only counts how many copies of Glint are in use (see <a href="#polls">Polls and the count of copies in use</a>). Anything you sign in to (YouTube, Twitch, Kick) is saved only on your PC. You can disconnect any of them at any time from the Stream page, and that also deletes what Glint saved for that account.</p>
+    </div>
+
+    <h2 id="on-your-pc">What stays on your PC</h2>
+    <p>Everything Glint makes or needs to work is saved on your own computer and is never uploaded unless you choose to send it somewhere. That includes:</p>
+    <ul>
+      <li>Your clips, recordings, screenshots, projects and exports, in the folders you picked in Settings.</li>
+      <li>Your settings and the program's log (<code>glint.log</code>), in <code>%APPDATA%\Glint</code>.</li>
+      <li>Sign-in details for sites you connect in the Stream plugin (see below), saved with Glint's settings in the same folder.</li>
+    </ul>
+    <p>The window Glint draws in can also keep a few small preferences in its own local storage, for example whether you have already seen a What's new popup. None of it leaves your PC.</p>
+    <h3 id="keyboard">Your keyboard</h3>
+    <p>Glint watches the keyboard so that your keybinds work while a game is in front. It looks for your keybinds and ignores every other key. It does not save or send what you type in games or other programs. The log notes when you use one of your keybinds, and how many key events Glint has seen, but not which keys they were.</p>
+    <p>Two things you can switch on yourself go further. The <a href="#keystrokes">Keystrokes plugin</a> shows the keys you press on your screen. And if you set the environment variable <code>GLINT_DEBUG_KEYS</code>, which is meant for finding faults, Glint writes every key press to <code>glint.log</code>. A bug report can include that log, so remove the variable and delete the log before you send one.</p>
+
+    <h2 id="online">When Glint goes online</h2>
+    <p>This is the full list. Any server Glint contacts sees your IP address, as any website does. Glint's own server is <code>clips.glintclip.com</code>, which runs on Cloudflare.</p>
+    <h3>Updates and downloads</h3>
+    <p>These are ordinary downloads. They name the program ("Glint") and send nothing else about you or your PC.</p>
+    <ul>
+      <li><b>Glint itself.</b> Glint asks GitHub for a newer version about once a day, and downloads it if you let updates install. You can turn off both in Settings, Updates.</li>
+      <li><b>Plugins.</b> Glint gets the plugin list from GitHub when you open the Plugins page, and looks for newer versions a little after it starts and every 6 hours if you have plugins installed. Plugin files come from GitHub.</li>
+      <li><b>Plugins with a code.</b> If you install a plugin that asks for a code, the code you type is sent to Glint's server, which checks it and sends the plugin's files. It is sent again when that plugin updates.</li>
+      <li><b>Tools.</b> FFmpeg, and Blur if you want it, are downloaded from GitHub. The Subtitles plugin downloads its speech program and speech model from GitHub the first time. Speech is read on your PC, and the sound is never sent anywhere.</li>
+      <li><b>Windows part.</b> If your PC does not have Microsoft's WebView2, which draws Glint's window, the installer downloads it from Microsoft. Windows keeps it up to date.</li>
+      <li><b>The Microsoft Store version.</b> If you got Glint from the Microsoft Store, Microsoft installs and updates it. That version does not ask GitHub for new versions of Glint, and FFmpeg comes with it instead of being downloaded.</li>
+    </ul>
+    <p>GitHub's <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement" rel="noopener">privacy statement</a> and <a href="https://www.microsoft.com/privacy/privacystatement" rel="noopener">Microsoft's</a> apply to their side.</p>
+    <h3>Bug reports, feedback and suggestions</h3>
+    <p>Sent only when you press Send. The dialog shows everything first.</p>
+    <ul>
+      <li><b>A bug report</b> holds what you typed, a contact if you added one, and details about Glint and your PC: Glint and Windows version, graphics card and driver, processor, monitors, FFmpeg version, capture and replay buffer state, the video encoder in use, recent capture errors, memory use and Glint's language. It also holds the last 150 lines of <code>glint.log</code>. The box for the log is ticked when the dialog opens; untick it to leave the log out. Glint first takes out your Windows name, your PC's name, the titles of clips and projects, and the names of your files and folders, so a clip shows as <code>&lt;file&gt;.mp4</code>. The names of games, programs, monitors and sound devices stay, with sizes, times and error messages.</li>
+      <li><b>Feedback</b> holds your stars, your text, a contact if you added one, Glint's version and its language.</li>
+      <li><b>A suggestion</b> holds your text, a name if you added one so that we can credit you, up to 3 screenshots you picked, Glint's version and its language. Glint makes smaller copies of the screenshots, without hidden details such as where a photo was taken.</li>
+    </ul>
+    <p>All of them go through Glint's server to a private Discord channel that only the developer reads. They stay there until they are deleted.</p>
+    <h3 id="polls">Polls and the count of copies in use</h3>
+    <p>Now and then Glint shows a short poll from the developer. Glint reads the poll server's address from GitHub, then asks that server (<code>polls.kimolo.dev</code>) for polls a few times a day. It sends a random number made for your copy of Glint, which is not taken from your hardware or your name. A vote sends that number, your answer and a comment if you wrote one. They are kept with the time of the vote until the poll is deleted. The poll server does not save your IP address.</p>
+    <p>The same request is used to count how many copies of Glint are in use. The poll server keeps the random number of each copy with the last day it asked, and how many copies asked on each day. It does not keep the time, your IP address, your Glint version or anything about you or your PC. A number that has not asked for 90 days is deleted. Only the developer sees the totals.</p>
+    <p>You can turn off both in Settings, Updates, with <b>Polls from the developer</b>. Glint then does not contact the poll server at all.</p>
+    <h3>Music Jam</h3>
+    <p>When you start or join a jam, Glint's server holds the jam code, the names people chose, a random number for each listener and the connection details the PCs need to find each other. Those details contain IP addresses, so <b>people in the same jam can find out each other's IP address</b>. To work out how to connect, your PC also contacts Cloudflare (<code>stun.cloudflare.com</code>) and Google (<code>stun.l.google.com</code>), which see your IP address.</p>
+    <p>The music, the track's title, artist, album and cover, and the number of listeners go from the host to the listeners, encrypted. They go from PC to PC where that works. Where it does not, they can pass through a Cloudflare relay, which cannot read them. Nothing is recorded.</p>
+    <h3>Streaming</h3>
+    <p>When you go live, the picture and sound you chose are sent to the sites you switched on (YouTube, Twitch, Kick, TikTok or your own server). What happens to your stream there is covered by that site's own privacy policy. What Glint does with your accounts on those sites is below.</p>
+    <h3>Web pages you add</h3>
+    <ul>
+      <li><b>Browser source.</b> If you add a web page to a scene, Glint opens that page as a browser would. The site sees your IP address and can keep its own cookies, which are saved in Glint's folder on your PC.</li>
+      <li id="keystrokes"><b>Keystrokes plugin.</b> It opens its key display from <code>overlay.girlglock.com</code>, with your key layout in the address. The page runs on your PC. While it is shown, Glint gives it the keys, mouse buttons and mouse movement that your layout shows, so that it can draw them. Glint does not save them. The page is made by girlglock, not by us, and we found no privacy policy for it. It is hosted on GitHub Pages, where <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement" rel="noopener">GitHub's privacy statement</a> applies. It also loads files from Google Fonts and jsDelivr, and counts its visits with counter.dev, which gets the size of your screen. All of these see your IP address.</li>
+      <li><b>CSS themes.</b> A theme you paste or import can load fonts or pictures from the web. Those sites see your IP address.</li>
+    </ul>
+    <h3>Share links</h3>
+    <p>Share links are off, and hidden in the public version of Glint. If they are switched on and you share a clip, the clip, a preview picture, its title, the game, its length and size, and the name you set are uploaded to the server in Settings (Glint's, or your own). Anyone with the link can watch the clip until you delete it.</p>
+
+    <h2 id="youtube">YouTube</h2>
+    <p>The Stream plugin can sign in to your YouTube channel so you can go live without copying a stream key. <b>Glint uses YouTube API Services</b> to do this. By connecting YouTube you agree to the <a href="https://www.youtube.com/t/terms" rel="noopener">YouTube Terms of Service</a>, and Google's handling of your data is covered by the <a href="https://www.google.com/policies/privacy" rel="noopener">Google Privacy Policy</a>.</p>
+    <h3>What Glint reads from YouTube</h3>
+    <ul>
+      <li>Your channel's name and ID, so the Stream page can show which channel is connected.</li>
+      <li>Your channel's stream key, so Glint can send your stream to it. If the channel has none, Glint makes one.</li>
+      <li>While you are live: the stream's status and how many people are watching, about once a minute.</li>
+      <li>Only if you switch on <b>Chat in Glint</b> (it is off by default): your live chat messages and chat events such as Super Chats, Super Stickers and new members, so they show in Glint's chat and alerts.</li>
+    </ul>
+    <h3>What Glint changes on YouTube</h3>
+    <p>Only things you asked for. When you go live, Glint creates the live broadcast with the title, description and visibility you set, starts it and ends it when you stop. It updates the title if you change it while live. With Chat in Glint on, it sends the messages you type, replies to chat commands and timed messages you set up, and deletes messages, times out, bans or adds moderators when you press those buttons.</p>
+    <h3>Where it is kept and for how long</h3>
+    <p>Glint saves your YouTube sign-in tokens, your channel's name and ID, its stream key and the ID of the broadcast you are live on, on your PC only. When you open Glint it reads the channel details again if they are more than a day old. If they cannot be refreshed for 30 days, or Google says Glint no longer has access, Glint deletes them. Chat messages are held in memory while the Stream window is open and are not saved to disk. Everything is deleted when you disconnect.</p>
+    <h3>What goes through Glint's server</h3>
+    <p>Google asks for a secret that cannot be stored safely inside a program people download. So two steps go through Glint's server at <code>clips.glintclip.com</code>: turning your sign-in code into tokens, and renewing a token when it runs out. The server adds the secret, passes the request to Google and passes Google's answer straight back. It does not save your tokens or anything from your channel. To stop abuse it counts sign-in requests (see <a href="#server">what Glint's server keeps</a>). Every other YouTube request goes directly from your PC to Google.</p>
+    <h3>Sharing</h3>
+    <p>Glint does not share, sell or transfer YouTube data to anyone, and does not use it for ads or for anything other than the Stream features described above. Glint's use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+    <h2 id="twitch-kick">Twitch and Kick</h2>
+    <p><b>Twitch.</b> You sign in on twitch.tv and Glint talks to Twitch directly. Glint saves your sign-in tokens, account name and stream key on your PC. It reads your stream key, and while the Stream window is open it reads your chat and events like follows, subs, bits and channel point rewards for alerts. It sends messages, moderation actions and title changes only when you or the commands you set up ask for them. Emote pictures load from Twitch. <a href="https://www.twitch.tv/p/legal/privacy-notice/" rel="noopener">Twitch's privacy notice</a> applies on Twitch's side.</p>
+    <p><b>Kick.</b> With your channel name, Glint reads your channel's public details from Kick and your public chat through Pusher, the service Kick's chat runs on. Pusher sees your IP address and which channel's chat you read, and the <a href="https://bird.com/legal/privacy" rel="noopener">privacy policy of Bird</a>, the company it belongs to, applies there. Emote pictures load from Kick. If you sign in, Glint can also send your messages, moderate and set your title. The sign-in and its renewal go through Glint's server, like YouTube's: the sign-in code waits there for up to 10 minutes until Glint collects it, and your tokens are passed on and not saved. Your tokens, account name and stream key are saved only on your PC. <a href="https://kick.com/privacy-policy" rel="noopener">Kick's privacy policy</a> applies on Kick's side.</p>
+    <p><b>TikTok and custom servers.</b> Glint only uses the stream key and address you paste. It reads nothing from these sites.</p>
+
+    <h2 id="server">What Glint's server keeps</h2>
+    <p>Glint has no accounts, so the server has no profile of you. It keeps these things:</p>
+    <ul>
+      <li><b>Counts that stop abuse.</b> Bug reports, feedback, suggestions, sign-ins, jams and wrong plugin codes are counted per connection. The count is stored under a scrambled form of your IP address (a shortened hash), not the address itself. Counts are deleted after 2 to 3 days.</li>
+      <li><b>Open jams.</b> A jam is deleted when the host ends it. If Glint closes without ending it, its code stops working after 30 minutes, or after a day at most, and what is left is deleted by the nightly clean-up.</li>
+      <li><b>Kick sign-in codes.</b> They work for 10 minutes and are deleted when Glint collects them, or by the nightly clean-up.</li>
+      <li><b>Shared clips,</b> if you use share links, until you delete them.</li>
+    </ul>
+    <p>Poll votes and the count of copies in use are on the poll server, and bug reports, feedback and suggestions are in Discord.</p>
+
+    <h2 id="disconnect">Disconnecting and deleting your data</h2>
+    <ul>
+      <li><b>In Glint:</b> open Tools, Stream, and press <b>Disconnect</b> next to YouTube, Twitch or Kick. Glint asks the site to cancel its access and deletes the tokens, account details and stream key it saved.</li>
+      <li><b>On Google's side:</b> you can remove Glint's access to your Google account at any time on the <a href="https://security.google.com/settings/security/permissions" rel="noopener">Google security settings page</a>. Twitch has the same under Settings, Connections on twitch.tv.</li>
+      <li><b>Everything on your PC:</b> if you have clips in <code>%APPDATA%\Glint</code> or <code>%LOCALAPPDATA%\Glint</code>, move them out first, because Glint 2.0.9 (it called itself 2.6.0 then) and older deletes those two folders whole. Then remove Glint in Windows' Installed apps with <b>Also remove Glint's settings, the clip list and the Blur it installed</b> ticked, and delete the <code>%LOCALAPPDATA%\app.glint.clips</code> folder, which holds the data of Glint's window. Clips in other folders stay until you delete them.</li>
+    </ul>
+    <p>If you want a bug report, feedback, a suggestion or a poll vote removed, get in touch below. Say roughly when you sent it, because Glint has no account to find it by.</p>
+
+    <h2 id="website">This website</h2>
+    <p>glintclip.com does not use cookies, analytics or trackers. It remembers the language you pick in your browser's local storage. The home page asks GitHub for Glint's newest version number, so GitHub sees your IP address. The site is hosted by Vercel and Glint's server runs on Cloudflare. Like any host, they may keep short-lived technical logs such as IP addresses to run and protect the service. The page font is served by glintclip.com itself.</p>
+
+    <h2>Children</h2>
+    <p>Glint is not made for children under 13. YouTube, Twitch and Kick have their own age rules for accounts and streaming.</p>
+
+    <h2>Changes to this policy</h2>
+    <p>If what Glint does with data changes, this page will be updated and the date at the top will change. Bigger changes will also be mentioned in Glint's What's new.</p>
+
+    <h2 id="contact">Contact</h2>
+    <p>Questions or requests about privacy: open an issue on <a href="https://github.com/swamie/glint/issues" rel="noopener">GitHub</a>, or use Report a bug inside Glint and add a way to reach you.</p>
+  </div>
+</main>
+
+<footer class="lg-foot">
+  <div class="wrap">
+    <a href="index.html">Glint</a>
+    <a href="privacy.html">Privacy policy</a>
+    <a href="terms.html">Terms of use</a>
+    <a href="credits.html">Credits</a>
+  </div>
+</footer>
+</body>
+</html>

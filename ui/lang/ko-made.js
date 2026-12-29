@@ -1,0 +1,20 @@
+"use strict";
+glintAddLanguage("ko", "한국어", {
+  "Any clip": "모든 클립",
+  "Not edited": "편집 안 한 클립",
+  "Trimmed": "자른 클립",
+  "Blurred": "Blur 렌더 클립",
+  "Trimmed and blurred": "자르고 Blur 렌더한 클립",
+  "Edited in the editor": "편집기에서 편집한 클립",
+  "Show clips by how they were made": "만든 방법으로 클립 보기",
+  "Duplicates": "중복 클립",
+  "Exact copies": "완전히 같은 파일",
+  "Same moment": "같은 순간",
+  "Show duplicate clips": "중복 클립 보기",
+  "{n} extra copies": "남는 복사본 {n}개",
+  "1 extra copy": "남는 복사본 1개",
+  "Select extra copies": "남는 복사본 선택",
+  "Selects every copy except one per group. Favorites are kept first.": "그룹마다 하나만 남기고 나머지를 선택합니다. 즐겨찾기를 먼저 남깁니다.",
+  "Looking for exact copies…": "같은 파일을 찾는 중…",
+  "No duplicates found": "중복 클립이 없습니다",
+});

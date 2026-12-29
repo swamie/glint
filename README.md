@@ -82,6 +82,26 @@ Glint updates itself.
 
 More in the [guide](docs/guide.md). Writing a plugin? See [plugins/README.md](plugins/README.md).
 
+## Source code
+
+Glint is free software, and its source code is in this repository. Each version from 2.7.7 on (Glint shows it as 2.1.6) has a tag with its number, and the tag holds its source. The older tags hold none. Glint shows the address for your version under Settings, Credits.
+
+| What you have, from 2.7.7 on | Its source |
+| --- | --- |
+| Glint from the installer or the ZIP, and `GlintSetup.exe` itself | the tag of that release, named on the [release page](https://github.com/swamie/glint/releases) |
+| Glint from the Microsoft Store | the tag that `SOURCE.txt` in the app's folder links to. FFmpeg comes with this version, and its source is described in `ffmpeg-SOURCE.txt` |
+| FFmpeg and Blur that the installer downloaded | their makers: [FFmpeg's build](https://github.com/GyanD/codexffmpeg/releases) and [Blur](https://github.com/f0e/blur) |
+
+Music Jam is a separate plugin that needs a code. It is not in this repository, and its source is not published ([NOTICE](NOTICE)).
+
+To build Glint yourself, see [docs/dev.md](docs/dev.md). To help, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence
+
+Copyright (C) 2026 the Glint developers. Glint is under the [GNU General Public License, version 3](LICENSE), and comes without any warranty. Its own files may also be used under any later version. [NOTICE](NOTICE) lists the few files with other terms, such as fonts and pictures of games.
+
+The licence does not cover the name Glint or the star logo. If you pass on a changed version, give it another name and logo, and please run your own server for it ([server/](server), which holds everything but Music Jam's part).
+
 ## Credits
 
 Glint is built on other people's work: FFmpeg, Blur by f0e (tekno), Tauri, RNNoise, sherpa-onnx and more. The full list with licences is at [glintclip.com/credits](https://glintclip.com/credits.html), in the app under Settings, and in `THIRD_PARTY_LICENSES.txt` beside Glint.exe.
