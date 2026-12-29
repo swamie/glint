@@ -1175,8 +1175,6 @@ mod tests {
     fn icon() {
         let dir = std::env::temp_dir().join(format!("glint-icon-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // GitHub's machines give the temp folder as RUNNER~1, and Windows gives a shortcut's target back in full.
-        let dir = std::fs::canonicalize(&dir).map(|d| std::path::PathBuf::from(d.to_string_lossy().trim_start_matches(r"\\?\"))).unwrap_or(dir);
         for (name, ok, detail) in super::icon_checks(&dir.join("report.txt")) {
             assert!(ok, "{name} ({detail})");
         }

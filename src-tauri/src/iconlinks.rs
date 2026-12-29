@@ -268,10 +268,14 @@ pub fn checks(root: &Path, ico: &dyn Fn(u8) -> Vec<u8>) -> Vec<(String, bool, St
     let mut out: Vec<(String, bool, String)> = Vec::new();
     let mut check = |name: &str, ok: bool, detail: String| out.push((format!("shortcuts: {name}"), ok, detail));
     let _ = std::fs::remove_dir_all(root);
+    let made = std::fs::create_dir_all(root).is_ok();
+    // The temp folder can come as RUNNER~1, and Windows gives a shortcut's target back in full.
+    let full = std::fs::canonicalize(root).map(|d| PathBuf::from(d.to_string_lossy().trim_start_matches(r"\\?\"))).unwrap_or(root.to_path_buf());
+    let root = &full;
     let (pinned, desktop) = (root.join("TaskBar"), root.join("Desktop"));
     let exe = root.join("Glint.exe");
     let place = Place { exe: exe.clone(), icons: root.join("icon"), folders: vec![pinned.clone(), desktop.clone()], drawing: "test 1".into() };
-    let made = std::fs::create_dir_all(root).is_ok() && std::fs::write(&exe, b"MZ").is_ok() && std::fs::write(root.join("other.exe"), b"MZ").is_ok();
+    let made = made && std::fs::write(&exe, b"MZ").is_ok() && std::fs::write(root.join("other.exe"), b"MZ").is_ok();
     let links = [pinned.join("Glint.lnk"), desktop.join("Glint.lnk")];
     let unseen = root.join("elsewhere").join("Glint.lnk");
     let foreign = desktop.join("Other.lnk");
@@ -287,7 +291,7 @@ pub fn checks(root: &Path, ico: &dyn Fn(u8) -> Vec<u8>) -> Vec<(String, bool, St
 
     let mut told = Vec::new();
     let first = place.sync(Some(&color(1)), false, &mut |t| told.push(t));
-    check("a new color reaches both, Windows hears of each and of all once", first == Done { links: 2, changed: 2, failed: 0 } && told.iter().filter(|t| **t == Tell::AllIcons).count() == 1 && links.iter().all(|l| told.contains(&Tell::Changed(l.clone())) && is_whole(&names(l)) && names(l) != exe), format!("{first:?} {told:?}"));
+    check("a new color reaches both, Windows hears of each and of all once", first == Done { links: 2, changed: 2, failed: 0 } && told.iter().filter(|t| **t == Tell::AllIcons).count() == 1 && links.iter().all(|l| told.contains(&Tell::Changed(l.clone())) && is_whole(&names(l)) && names(l) != exe), format!("{first:?} {told:?}, {:?} for {}", links.iter().map(|l| Link::open(l).map(|l| l.target())).collect::<Vec<_>>(), exe.display()));
     told.clear();
     let quiet = place.sync(Some(&color(1)), false, &mut |t| told.push(t));
     check("nothing to change: nothing is saved and nothing is announced", quiet.changed == 0 && told.is_empty(), format!("{quiet:?} {told:?}"));
