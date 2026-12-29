@@ -237,8 +237,9 @@ function compare(prev, rend, w, h) {
   const perf = await page.evaluate(async () => {
     const ov = S.player.ov, v = document.querySelector("video"), paint = ov.paint.bind(ov), times = [], gaps = [];
     ov.paint = (tm) => { const a = performance.now(); paint(tm); times.push(performance.now() - a); };
-    v.currentTime = 1.2;
-    await new Promise((r) => v.addEventListener("seeked", r, { once: true }));
+    const there = new Promise((r) => v.addEventListener("seeked", r, { once: true }));
+    S.player.seek(1.2, false, true);
+    await there;
     await v.play();
     let last = performance.now();
     await new Promise((r) => { const end = last + 3000; const f = () => { const n = performance.now(); gaps.push(n - last); last = n; if (n < end) requestAnimationFrame(f); else r(); }; requestAnimationFrame(f); });
@@ -253,8 +254,9 @@ function compare(prev, rend, w, h) {
     const v = document.querySelector("video"), gaps = [];
     S.player.model.overlays = [];
     S.player.ov.select(null);
-    v.currentTime = 1.2;
-    await new Promise((r) => v.addEventListener("seeked", r, { once: true }));
+    const there = new Promise((r) => v.addEventListener("seeked", r, { once: true }));
+    S.player.seek(1.2, false, true);
+    await there;
     await v.play();
     let last = performance.now();
     await new Promise((r) => { const end = last + 3000; const f = () => { const n = performance.now(); gaps.push(n - last); last = n; if (n < end) requestAnimationFrame(f); else r(); }; requestAnimationFrame(f); });
