@@ -147,6 +147,11 @@ pub fn note(lang: &str, card: &str, text: &str, fetch: Fetch, using: &str) -> St
     crate::lang::tr(lang, NOTE).replace("{card}", card).replace("{using}", using).replace("{why}", &why)
 }
 
+/// The card's sessions are all taken, for now.
+pub fn too_many(text: &str) -> bool {
+    matches!(meaning(text, Fetch::Never), Some((TOO_MANY, _)))
+}
+
 pub fn unusable(text: &str) -> bool {
     known(text) && !text.to_lowercase().contains("openencodesessionex")
 }
@@ -170,11 +175,17 @@ fn names_capture(line: &str) -> bool {
     line.contains("gfxcapture") || line.contains("ddagrab")
 }
 
+/// Desktop Duplication will not work from this process: Windows runs it on the other of two graphics cards. A locked
+/// screen or a permission prompt ("access denied") passes by itself.
+pub fn duplication_refused(lines: &[String]) -> bool {
+    lines.iter().map(|l| l.to_lowercase()).any(|l| l.contains("ddagrab") && (l.contains("selected output not supported") || l.contains("failed to enumerate dxgi output")))
+}
+
 /// An encoder opens at the first picture, so an error that names it means that the capture works.
 /// AMF and Quick Sync also fail earlier, in ffmpeg's device and mapping parts.
 fn names_encoder(encoder: &str, line: &str) -> bool {
     let words: &[&str] = match encoder {
-        "nvenc" => &["h264_nvenc"],
+        "nvenc" => &["_nvenc"],
         "amf" => &["amf"],
         "qsv" => &["qsv", "mfx", "hwmap"],
         _ => &[],
@@ -433,6 +444,14 @@ mod tests {
                 assert_eq!(failed(encoder, &[], memory, Some(false), false).1, Step::SameEncoder, "asleep: {encoder}");
             }
         }
+    }
+
+    #[test]
+    fn a_card_that_refuses_the_duplication_is_told_from_a_locked_screen() {
+        let refused = |l: &str| duplication_refused(&[l.to_string(), "[fc#0 @ 1] Error configuring filter graph: Function not implemented".into()]);
+        assert!(refused("[Parsed_ddagrab_0 @ 000001cc97c1ad80] Selected output not supported") && refused("[Parsed_ddagrab_0 @ 1] Failed to enumerate DXGI output 1"));
+        assert!(!refused("[Parsed_ddagrab_0 @ 1] Desktop duplication access denied") && !refused("[Parsed_ddagrab_0 @ 1] AcquireNextFrame failed: 887a0026"));
+        assert!(!refused("[Parsed_ddagrab_0 @ 1] Too many open duplication sessions") && !refused("[h264_amf @ 1] Selected output not supported") && !duplication_refused(&[]));
     }
 
     #[test]

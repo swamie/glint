@@ -11,7 +11,7 @@ const again = async (p) => { await p.page.reload(); await p.page.waitForFunction
 const edits = (p) => p.E(() => { const { draft, edit } = __mockEdits(); return { draft: Object.keys(draft), edit: Object.keys(edit) }; });
 
 (async () => {
-  const { open, end, browser, errors } = await start();
+  const { open, end, browser, errors, pictures } = await start();
 
   {
     const p = await open({ draw: scene }), { page, E } = p;
@@ -152,8 +152,8 @@ const edits = (p) => p.E(() => { const { draft, edit } = __mockEdits(); return {
     await p.still();
     check("Back while an edit still loads does not throw it away", (await edits(p)).draft.join() === id);
     await hold("shot_original", "fail");
-    await E(async () => { await seOpen({ ...shot, path: "/pictures/none.png" }); });
-    await page.click('[data-sx="close"]');
+    await E(() => { seOpen(shot); });
+    await page.click('#confirm [data-c="no"]');
     await page.waitForFunction(() => !SE);
     await E(() => letGo());
     const said = errors.findIndex((e) => e.includes("The disk is full"));
@@ -237,6 +237,170 @@ const edits = (p) => p.E(() => { const { draft, edit } = __mockEdits(); return {
     await page.waitForFunction((n) => S.clips.length === n + 2, had, { timeout: 5000 }).catch(() => {});
     check("batch: an unsaved edit of one of them stays with it", await E(() => { const v = __mockEdits(); return !!v.draft[two[0].id] && !Object.keys(v.edit).length; }));
     check("batch: the originals stay, two copies are new", (await E(() => S.clips.length)) === had + 2);
+    await p.close();
+  }
+  {
+    // Kept layers that cannot be opened now: neither lost, nor mixed with what comes next.
+    const p = await open({ draw: scene }), { page, E } = p, id = await E(() => shot.id);
+    const once = (cmd, why) => E(([c, w]) => { const core = window.__TAURI__.core, real = core.invoke; core.invoke = async (name, ...rest) => { if (name !== c) return real(name, ...rest); core.invoke = real; throw w; }; }, [cmd, why]);
+    const heard = (why) => { const i = errors.findIndex((e) => e.includes(why)); if (i >= 0) errors.splice(i, 1); return i >= 0; };
+    const put = (l) => E((x) => SE.set({ ...SE.doc, layers: [...SE.doc.layers, x] }), l);
+    await put({ id: "h", type: "hide", mode: "solid", color: "#ff0000", x: 0, y: 0, w: 600, h: 300 });
+    await E(async () => { await closeEditOk(); });
+    await once("shot_original", "The disk is asleep");
+    await E(() => { seOpen(shot); });
+    await page.waitForFunction(() => !document.querySelector("#confirm").hidden || SE?.env.src);
+    check("layers that cannot be opened are named, not left out without a word", await E(() => !SE.env.src && document.querySelector("#confirm").textContent.includes("could not be opened")));
+    await page.click('#confirm [data-c="yes"]', { timeout: 2000 }).catch(() => {});
+    await page.waitForFunction(() => SE?.env.src);
+    await page.click('[data-sx="close"]');
+    await page.waitForFunction(() => !SE);
+    await page.waitForTimeout(200);
+    check("closing the plain picture leaves the unsaved edit alone", (await edits(p)).draft.join() === id);
+
+    await once("shot_original", "The disk is asleep");
+    await E(() => { seOpen(shot); });
+    await page.click('#confirm [data-c="yes"]', { timeout: 2000 }).catch(() => {});
+    await page.waitForFunction(() => SE?.env.src);
+    await put({ id: "r", type: "rect", x: 20, y: 20, w: 90, h: 60, stroke: "#00ff00", sw: 3 });
+    await page.waitForTimeout(1000);
+    check("nor does a new edit write over it", await E((i) => { const d = __mockEdits().draft[i]; return d.doc.includes('"r"') && !!d.older?.doc.includes('"h"'); }, id));
+    await page.click('[data-sx="close"]');
+    await page.click('#confirm [data-c="yes"]');
+    await page.waitForFunction(() => !SE);
+    await page.waitForTimeout(200);
+    await p.edit();
+    check("and it opens again when it can", (await p.layers()).map((l) => l.id).join() === "h" && (await E(() => SE.dirty)));
+
+    // The saved picture has the box in it, its original does not.
+    await page.click('[data-sx="save"]');
+    await page.waitForFunction(() => !SE);
+    const saved = await E(() => { window.__mockPath = S.clips.find((c) => c.id === S.open).path; return S.open; });
+    await once("shot_original", "The disk is asleep");
+    await page.click('[data-v="shot-edit"]');
+    await page.click('#confirm [data-c="yes"]', { timeout: 2000 }).catch(() => {});
+    await page.waitForFunction(() => SE?.env.src);
+    await put({ id: "a", type: "rect", x: 800, y: 400, w: 90, h: 60, stroke: "#00ff00", sw: 3 });
+    await page.waitForTimeout(1000);
+    await E(async () => { await closeEditOk(); seOpen(S.clips.find((c) => c.id === Object.keys(__mockEdits().draft)[0])); });
+    await page.waitForFunction(() => SE?.env.src);
+    check("what was hidden stays hidden when an edit goes on from the finished picture", (await p.layers()).map((l) => l.id).join() === "a" && (await p.pixels((out) => { const i = (100 * out.w + 100) * 4; return out.d[i] > 250 && out.d[i + 1] < 5; })), saved);
+    check("the console says what went wrong", heard("The disk is asleep") && heard("The disk is asleep") && heard("The disk is asleep"));
+    await p.close();
+  }
+  {
+    // A full disk: the player hears of it, and no older draft is taken for the picture that is saved.
+    const p = await open({ draw: scene }), { page, E } = p, id = await E(() => shot.id);
+    const put = (l) => E((x) => SE.set({ ...SE.doc, layers: [...SE.doc.layers, x] }), l), said = () => page.locator("#flash").textContent();
+    const heard = (why) => { for (let i; (i = errors.findIndex((e) => e.includes(why))) >= 0;) errors.splice(i, 1); };
+    await put({ id: "r", type: "rect", x: 20, y: 20, w: 90, h: 60, stroke: "#00ff00", sw: 3 });
+    await page.waitForTimeout(1000);
+    await E(() => { const core = window.__TAURI__.core, real = core.invoke; window.letGo = () => { core.invoke = real; }; core.invoke = async (name, ...rest) => { if (name === "shot_draft_put") throw "The disk is full"; return real(name, ...rest); }; });
+    await put({ id: "h", type: "hide", mode: "solid", color: "#ff0000", x: 0, y: 0, w: 600, h: 300 });
+    await page.waitForTimeout(1000);
+    check("a change that cannot be kept is said", (await said()).includes("cannot be kept") && (await said()).includes("The disk is full"), await said());
+    await E(() => { document.querySelector("#flash").textContent = ""; });
+    await put({ id: "h2", type: "hide", mode: "solid", color: "#ff0000", x: 700, y: 0, w: 100, h: 100 });
+    await page.waitForTimeout(1000);
+    check("but only once", (await said()) === "");
+    const had = await E(() => S.clips.length);
+    await page.click('[data-sx="save"]');
+    await page.waitForFunction((n) => S.clips.length > n && !(SE?.busy), had);
+    await p.still();
+    check("Save copy saves the picture and says that the layers are not kept", (await said()).includes("Its layers could not be kept"), await said());
+    check("the older draft is not tied to it", (await edits(p)).edit.length === 0 && (await edits(p)).draft.join() === id);
+    check("and the edit stays open with every layer", await E(() => !!SE && SE.dirty && SE.doc.layers.length === 3));
+    await E(() => { letGo(); });
+    await page.click('[data-sx="save"]');
+    await page.waitForFunction(() => !SE);
+    check("saved again with room on the disk, the copy has them all", await E(() => ["r", "h", "h2"].every((i) => __mockEdits().edit[S.open].doc.includes(`"${i}"`))) && (await edits(p)).draft.length === 0);
+    heard("The disk is full");
+    await p.close();
+  }
+  {
+    // A photo that is made smaller is also kept small.
+    const p = await open({ draw: scene }), { E } = p;
+    const kept = await E(async () => {
+      const c = Object.assign(document.createElement("canvas"), { width: 6000, height: 4000 }), x = c.getContext("2d"), img = x.createImageData(6000, 500);
+      let seed = 7;
+      for (let i = 0; i < img.data.length; i++) { seed = (seed * 16807) % 2147483647; img.data[i] = i % 4 === 3 ? 255 : 90 + (seed % 60); }
+      for (let y = 0; y < 4000; y += 500) x.putImageData(img, 0, y);
+      const photo = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.95));
+      await SE.pictures.add(photo);
+      const [a] = SE.pictures.all.values(), read = (src) => { const o = Object.assign(document.createElement("canvas"), { width: 64, height: 64 }), g = o.getContext("2d"); g.drawImage(src, 1000, 1000, 64, 64, 0, 0, 64, 64); return g.getImageData(0, 0, 64, 64).data.join(); };
+      return { from: photo.size, to: a.blob.size, type: a.blob.type, w: a.src.width, same: read(a.src) === read(await createImageBitmap(a.blob)) };
+    });
+    check("a photo of 24 megapixels is kept at the size it is shown", kept.w === 4096 && kept.to < kept.from * 0.7 && kept.type === "image/jpeg", JSON.stringify(kept));
+    check("with the same pixels as on the screen", kept.same);
+    await p.close();
+  }
+  {
+    // While a picture is being saved nothing is drawn that would be on the screen but not in the file.
+    const p = await open({ draw: scene }), { page, E } = p;
+    await E(() => { const core = window.__TAURI__.core, real = core.invoke; core.invoke = async (name, ...rest) => { if (name === "screenshot_out" && window.wait !== false) await new Promise((r) => { window.go = r; }); return real(name, ...rest); }; });
+    await p.drag([100, 100], [400, 300], { key: "r" });
+    await page.click('[data-sx="save"]');
+    await page.waitForFunction(() => window.go);
+    await p.drag([500, 100], [800, 300], { key: "r" });
+    check("nothing is drawn while a copy is saved", (await p.layers()).length === 1);
+    await page.keyboard.press("Control+z");
+    check("nor undone", (await p.layers()).length === 1 && (await E(() => SE.hist.past.length === 1)));
+    await E(() => { window.adding = (async () => { const c = Object.assign(document.createElement("canvas"), { width: 60, height: 40 }); await SE.pictures.add(await new Promise((r) => c.toBlob(r)), [900, 200]); })(); });
+    await E(() => Promise.race([adding, new Promise((r) => setTimeout(r, 1500))]));
+    check("and a photo that is still loading waits", (await p.layers()).length === 1);
+    await E(() => { window.go(); window.go = null; });
+    await page.waitForFunction(() => !SE);
+    check("and the kept layers are those of the picture", await E(() => JSON.parse(__mockEdits().edit[S.open].doc).doc.layers.length === 1));
+    await E(() => adding);
+    await page.click('[data-v="shot-edit"]');
+    await page.waitForFunction(() => SE?.env.src);
+    await page.click('[data-sx="copy"]');
+    await page.waitForFunction(() => window.go);
+    await p.drag([500, 100], [800, 300], { key: "r" });
+    check("the clipboard gets its picture while the edit goes on", (await p.layers()).length === 2);
+    await E(() => { window.wait = false; window.go(); });
+    await page.waitForFunction(() => !SE.busy);
+    await p.drag([500, 400], [800, 600], { key: "r" });
+    check("and drawing goes on after it", (await p.layers()).length === 3);
+    await p.close();
+  }
+  {
+    // Replaced a second time: the new file has the path of the old one, whose picture the page still has.
+    const p = await open({ name: "Replaced", start: false, draw: (x, w, h) => { x.fillStyle = "#00aa00"; x.fillRect(0, 0, w, h); } }), { page, E } = p;
+    const shown = () => E(async () => { const img = document.querySelector(".shot-stage img"); await img.decode(); const c = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }), x = c.getContext("2d"); x.drawImage(img, 0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data].slice(0, 3).join(); });
+    await E(() => shotView(shot));
+    const before = await shown();
+    await E(async () => {
+      const { newDoc } = await import("./shot/doc.js"), c = Object.assign(document.createElement("canvas"), { width: 1280, height: 720 }), v = __mockEdits();
+      c.getContext("2d").fillRect(0, 0, 1280, 720);
+      v.edit[shot.id] = { name: `edit-${shot.id}-1`, doc: JSON.stringify({ doc: newDoc(1280, 720), pictures: {} }), original: c.toDataURL() };
+      __mockEdits(v);
+    });
+    await page.click('[data-v="shot-edit"]');
+    await page.waitForFunction(() => SE?.env.src);
+    const red = await E(() => { const c = Object.assign(document.createElement("canvas"), { width: 1280, height: 720 }), x = c.getContext("2d"); x.fillStyle = "#ff0000"; x.fillRect(0, 0, 1280, 720); return c.toDataURL().split(",")[1]; });
+    pictures.set("/pictures/Replaced.png", Buffer.from(red, "base64"));
+    await E(() => { SE.hist.saved = SE.hist.doc; seSaved(SE, { ...SE.clip, id: "new1" }, true); });
+    check("the viewer shows the picture that replaced the original", before === "0,170,0" && (await shown()) === "255,0,0", await shown());
+    await p.close();
+  }
+  {
+    const p = await open({ draw: scene }), { page, E } = p;
+    await E(() => SE.set({ ...SE.doc, layers: [{ id: "r", type: "rect", x: 20, y: 20, w: 90, h: 60, stroke: "#00ff00", sw: 3 }] }));
+    await page.click('[data-sx="save"]');
+    await page.waitForFunction(() => !SE);
+    await E(() => { const v = __mockEdits(); v.edit[S.open].changed = true; __mockEdits(v); });
+    for (const [pick, layers] of [["no", 1], ["yes", 0]]) {
+      await page.click('[data-v="shot-edit"]');
+      await page.waitForSelector(`#confirm [data-c="${pick}"]`);
+      const asked = await page.locator("#confirm").textContent();
+      await page.click(`#confirm [data-c="${pick}"]`);
+      await page.waitForFunction(() => SE?.env.src);
+      check(`a picture that another program changed: ${pick === "yes" ? "it opens as it is now" : "the earlier edit opens"}`, asked.includes("Another program") && (await p.layers()).length === layers && !(await E(() => SE.dirty)));
+      await page.click('[data-sx="close"]');
+      await page.waitForFunction(() => !SE);
+    }
+    check("and the earlier edit is kept either way", (await edits(p)).edit.length === 1 && (await edits(p)).draft.length === 0);
     await p.close();
   }
   for (const act of ["edit", "copy", "delete", "close", ""]) {

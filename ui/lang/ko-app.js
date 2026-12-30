@@ -173,6 +173,8 @@ glintAddLanguage("ko", "한국어", {
   "Desktop audio": "데스크톱 오디오",
   "Microphone": "마이크",
   "Microphone noise suppression": "마이크 잡음 제거",
+  "Mono microphone": "모노 마이크",
+  "Your voice on both sides, for a microphone that is only heard on one": "한쪽에서만 들리는 마이크의 목소리를 양쪽에서 들리게 해요",
   "Start clipping when Glint starts": "Glint 시작 시 클리핑 시작",
   "Otherwise the buffer stays off until you resume": "켜지 않으면 직접 재개할 때까지 버퍼가 꺼져 있어요",
 

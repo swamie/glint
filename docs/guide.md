@@ -52,7 +52,7 @@ Run `dist\Glint.exe`. Keep `WebView2Loader.dll` beside it; the exe will not star
 | --- | --- |
 | `F8` | Save the last 30 s |
 
-Add, remove and rebind under **Settings → Keybinds**. A keybind can save a clip, pause clipping, show or hide Glint, open the library, the editor or Settings, edit or favorite the last clip, open the clips folder, or switch the capture monitor. One key can carry several bindings; the one with the most matching modifiers wins, and an extra modifier (such as `Ctrl` held to crouch) falls back to the plain key. The game still gets every key press. The buffer length follows the longest clip keybind.
+Add, remove and rebind under **Settings → Keybinds**. A keybind can save a clip, pause clipping, show or hide Glint, open the library, the editor or Settings, edit or favorite the last clip, open the clips folder, or switch the capture monitor. One key can carry several bindings; the one with the most matching modifiers wins, and an extra modifier (such as `Ctrl` held to crouch) falls back to the plain key. The game still gets every key press. The middle and side buttons of a mouse can be keybinds too. The buffer length follows the longest clip keybind.
 
 **Two monitors.** Each clip keybind can save the capture monitor (the default) or a particular one. Glint keeps a replay buffer for every monitor a keybind uses, so each extra monitor uses the graphics card, memory and disk again. Measured with a second monitor: about 120 MB more memory, CPU under 1 %.
 
@@ -118,6 +118,8 @@ Clips open in Glint's own player. `Space` play/pause, `←` `→` 5 s (`Shift` 1
 
 **Audio mixer.** Settings → Audio has a strip for Desktop audio, Microphone and Game audio, each with a fader (-40 to +12 dB, double-click for 0 dB) and an on / off button. A fader changes new clips only.
 
+**How sharp a screenshot is.** In a game, and whenever the clips have the full size of the screen, a screenshot is the last picture of the replay buffer: the moment of the key press, with the resolution of your clips. When the clips are smaller than the screen (Settings, Resolution) and no game or full-screen program is open, Glint takes the picture from the screen itself. That is sharper and comes a little later. With clipping paused it always comes from the screen.
+
 **Editing a screenshot.** Open a screenshot and choose Edit, right-click it in the library, or paste a picture into the library with Ctrl+V. After a screenshot key, a small preview in the corner has Edit, Copy and Delete; it never shows while a game runs, and Settings, Interface turns it off. Every arrow, box, text and pixelated area is a layer: click it to move, change or delete it, also after other changes, and use the Layers list to rename, hide, lock and reorder. The mouse wheel zooms, holding Space moves the picture, Compare shows the original. Copy puts the result on the clipboard, Save copy keeps the original, and the menu beside it has Export, Save as and Replace original (the original goes to the Recycle Bin). Export makes a PNG, JPG or WebP, smaller if you like, shows the file size and can keep it under a limit such as Discord's 20 MB. What was under Hide is not in the saved file.
 
 With nothing selected, the right side has the settings of the picture itself. Size gives it a shape or an exact size (YouTube thumbnail 1280 × 720, Discord banner 960 × 540, X post 1600 × 900). Adjust has exposure, contrast, color and more, and Auto sets them for you. Filters has twelve looks with a strength, and Save as filter keeps your own. Background puts the screenshot on a color, a gradient, a blurred copy of itself or your own picture, with rounded corners and a shadow. Templates keeps size, filter, background and watermarks under one name, to use again with one click. Select several screenshots in the library and choose Edit screenshots to give all of them a template, a format or a size.
@@ -133,6 +135,8 @@ Tools and their keys: Select (V), Crop (C), Pen (B), Highlighter (H), Eraser, Ar
 **One key, two actions.** Settings, Keybinds, "When held" gives a keybind a second action: tap F9 to save a clip, hold it to start or stop a recording. The normal action then fires when you let the key go. "Hold time" sets how long is a hold. Starting and stopping a recording by key plays a sound (Settings, Sounds, "Recording sound").
 
 **Microphone noise suppression.** RNNoise, applied to the microphone when a clip is saved. The microphone becomes mono. Measured on synthetic speech with added noise: noise-only passages fell from -39 dB to -81 dB, and 10 minutes of audio took 1.3 s.
+
+**Mono microphone.** An audio interface often puts the microphone on one side only. With this on, clips and recordings have the voice on both, as loud as the louder side. Every added input of the Studio's mixer has a switch of its own, in its filters.
 
 **Audio devices.** Settings → Audio. "Desktop audio device" is the output whose sound is recorded (the headphones or speakers the game plays on), "Microphone device" the microphone; "Default" follows the Windows default device. If a chosen device is unplugged, Glint records the default one and says so, and uses the chosen one again when it is back. A change applies at once without restarting the video capture. The desktop audio, microphone, noise suppression and game audio track switches are in the same section.
 

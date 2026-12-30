@@ -1,7 +1,7 @@
 //! Keeps a picture coming. The ffmpeg that captures and encodes it can end, hang or have to change, and the
 //! platforms must not notice: the next one starts first and takes over with its first keyframe.
 use super::hub::Hub;
-use super::rate::{Load, Rate};
+use super::rate::{Rates, Share, Taker};
 use std::io::Read;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -35,18 +35,46 @@ pub struct Plan {
     pub can_be_silent: bool,
 }
 
+/// `{fade:30:one}` in the arguments: 30 pictures that fade in, and the scene they show.
+const FADE: &str = "{fade:";
+
+fn scene_of(args: &[String]) -> Option<&str> {
+    let mark = args.iter().find_map(|a| a.split_once(FADE))?.1;
+    Some(mark.split_once('}')?.0.split_once(':')?.1)
+}
+
+/// The scene fades in when the one before it was another. The picture starts anew for many other reasons.
+pub fn with_fade(args: &[String], before: Option<&str>) -> Vec<String> {
+    let on = before.is_some() && scene_of(args) != before;
+    args.iter()
+        .map(|a| {
+            let mut parts = a.split(FADE);
+            let mut out = parts.next().unwrap_or_default().to_string();
+            for part in parts {
+                let (mark, rest) = part.split_once('}').unwrap_or((part, ""));
+                if on {
+                    out += &format!("fade=t=in:s=0:n={},", mark.split(':').next().unwrap_or("1"));
+                }
+                out += rest;
+            }
+            out
+        })
+        .collect()
+}
+
 /// What the player's settings and the PC say.
 pub trait Director: Sync {
     fn going(&self) -> bool;
     /// Platforms take the picture: it must never end by itself.
     fn streaming(&self) -> bool;
-    /// `percent` of the bitrate; `stand_in`: the picture that needs neither a capture nor a graphics card.
-    fn plan(&self, percent: u32, stand_in: bool) -> Plan;
+    /// `share`: how much of its bitrate each picture may have; `stand_in`: the picture that needs neither a capture nor a graphics card.
+    fn plan(&self, share: Share, stand_in: bool) -> Plan;
     fn spawn(&self, args: &[String]) -> std::io::Result<Child>;
-    fn loads(&self) -> Option<(Vec<Load>, f64)>;
+    fn loads(&self) -> Option<Vec<Taker>>;
     /// This one's picture goes out now.
-    fn shown(&self, plan: &Plan, pid: u32, percent: u32, stand_in: bool);
-    fn failed(&self, plan: &Plan, fails: usize, ran: Duration, streaming: bool);
+    fn shown(&self, plan: &Plan, pid: u32, share: Share, stand_in: bool);
+    /// True: the next plan goes another way, so what failed says nothing about it.
+    fn failed(&self, plan: &Plan, pid: u32, fails: usize, ran: Duration, streaming: bool) -> bool;
     /// The last words of the ffmpeg that ended.
     fn why(&self) -> String;
 }
@@ -54,7 +82,7 @@ pub trait Director: Sync {
 struct Running {
     child: Child,
     plan: Plan,
-    percent: u32,
+    share: Share,
     stand_in: bool,
     id: u64,
     began: Instant,
@@ -65,23 +93,25 @@ struct Running {
 }
 
 impl Running {
-    fn start(d: &dyn Director, hub: &Arc<Hub>, id: u64, plan: Plan, percent: u32, stand_in: bool) -> std::io::Result<Running> {
-        let mut child = d.spawn(&plan.args)?;
+    fn start(d: &dyn Director, hub: &Arc<Hub>, id: u64, plan: Plan, before: Option<&str>, share: Share, stand_in: bool) -> std::io::Result<Running> {
+        let mut child = d.spawn(&with_fade(&plan.args, before))?;
         let (bytes, ended) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
         let mut out = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
         let (hub, bytes2, ended2) = (hub.clone(), bytes.clone(), ended.clone());
         std::thread::Builder::new().name("live-picture".into()).spawn(move || {
-            let mut feed = hub.begin(id);
-            let mut buf = vec![0u8; 64 << 10];
-            while let Ok(n @ 1..) = out.read(&mut buf) {
-                bytes2.fetch_add(n as u64, Ordering::Relaxed);
-                if !hub.video(&mut feed, buf[..n].to_vec()) {
-                    break;
+            let _ = crate::recend::guarded(|| {
+                let mut feed = hub.begin(id);
+                let mut buf = vec![0u8; 64 << 10];
+                while let Ok(n @ 1..) = out.read(&mut buf) {
+                    bytes2.fetch_add(n as u64, Ordering::Relaxed);
+                    if !hub.video(&mut feed, buf[..n].to_vec()) {
+                        break;
+                    }
                 }
-            }
+            });
             ended2.store(true, Ordering::SeqCst);
         })?;
-        Ok(Running { child, plan, percent, stand_in, id, began: Instant::now(), bytes, ended, seen: 0, seen_at: Instant::now() })
+        Ok(Running { child, plan, share, stand_in, id, began: Instant::now(), bytes, ended, seen: 0, seen_at: Instant::now() })
     }
 
     fn quiet(&self, now: Instant) -> bool {
@@ -115,21 +145,23 @@ pub enum End {
 }
 
 pub fn run(d: &dyn Director, hub: &Arc<Hub>) -> End {
-    let mut rate = Rate::default();
+    let mut rates = Rates::default();
     let mut id = 0u64;
     let (mut now_on, mut next): (Option<Running>, Option<Running>) = (None, None);
     let (mut fails, mut bad_since, mut not_before) = (0usize, None::<Instant>, Instant::now());
     let (mut stand_in, mut real_again) = (false, Instant::now());
     let (mut differs, mut tick) = (0u32, 0u32);
+    let mut scene: Option<String> = None;
     while d.going() {
         let now = Instant::now();
         tick = tick.wrapping_add(1);
         if next.as_ref().is_some_and(|n| hub.feed() >= n.id) {
             let n = next.take().unwrap();
             drop(now_on.take());
-            d.shown(&n.plan, n.child.id(), n.percent, n.stand_in);
-            if stand_in && !n.stand_in {
+            d.shown(&n.plan, n.child.id(), n.share, n.stand_in);
+            if !n.stand_in {
                 stand_in = false;
+                scene = scene_of(&n.plan.args).map(String::from);
             }
             differs = 0;
             now_on = Some(n);
@@ -144,8 +176,10 @@ pub fn run(d: &dyn Director, hub: &Arc<Hub>) -> End {
             let n = next.take().unwrap();
             if stand_in && !n.stand_in && now_on.is_some() {
                 // The real picture still does not come: the stand-in stays.
-                real_again = now + REAL_AGAIN;
+                let (plan, pid, ran) = (n.plan.clone(), n.child.id(), n.began.elapsed());
                 drop(n);
+                fails += 1;
+                real_again = if d.failed(&plan, pid, fails, ran, d.streaming()) { now } else { now + REAL_AGAIN };
             } else {
                 // It may be the one that runs which keeps it from starting: a camera, or the graphics card's limit.
                 now_on = None;
@@ -153,7 +187,7 @@ pub fn run(d: &dyn Director, hub: &Arc<Hub>) -> End {
             }
         }
         if let Some(r) = lost {
-            let (plan, ran) = (r.plan.clone(), r.began.elapsed());
+            let (plan, pid, ran) = (r.plan.clone(), r.child.id(), r.began.elapsed());
             drop(r);
             fails += 1;
             let since = *bad_since.get_or_insert(now);
@@ -161,32 +195,37 @@ pub fn run(d: &dyn Director, hub: &Arc<Hub>) -> End {
             if !streaming && now - since > RECORD_ONLY {
                 return End::CannotCapture(d.why());
             }
-            d.failed(&plan, fails, ran, streaming);
-            if streaming && fails >= 2 {
+            if d.failed(&plan, pid, fails, ran, streaming) {
+                (fails, stand_in) = (0, false);
+            } else if streaming && fails >= 2 {
                 stand_in = !stand_in || fails % 2 == 0;
                 real_again = now + REAL_AGAIN;
             }
-            not_before = now + Duration::from_millis(WAITS[(fails - 1).min(WAITS.len() - 1)]);
+            not_before = now + Duration::from_millis(WAITS[fails.saturating_sub(1).min(WAITS.len() - 1)]);
         }
         if tick % 10 == 0 {
-            if let Some((sites, kbps)) = d.loads() {
-                rate.look(now, &sites, kbps);
-            } else if rate.percent() != 100 {
-                rate = Rate::default();
+            match d.loads() {
+                Some(all) => rates.look(now, &all),
+                None => rates = Rates::default(),
             }
         }
         if now >= not_before && next.is_none() {
             let guarded = now_on.as_ref().is_some_and(|r| r.plan.guarded);
             let quiet = now_on.as_ref().is_some_and(|r| r.quiet(now));
-            let look = now_on.is_none() || quiet || tick % if guarded { 4 } else { 10 } == 0 || hub.raw_waits() || now_on.as_ref().is_some_and(|r| r.percent != rate.percent());
+            let look = now_on.is_none() || quiet || tick % if guarded { 4 } else { 10 } == 0 || hub.raw_waits() || now_on.as_ref().is_some_and(|r| r.share != rates.share());
             if look {
                 let real = stand_in && now_on.is_some() && now >= real_again;
                 let as_stand_in = stand_in && !real;
-                let plan = d.plan(rate.percent(), as_stand_in);
+                let plan = d.plan(rates.share(), as_stand_in);
                 let (mut switch, mut at_once) = (now_on.is_none() || quiet || hub.raw_waits() || real, false);
-                if let Some(r) = &now_on {
-                    if r.percent != rate.percent() && r.plan != plan {
+                if let Some(r) = &mut now_on {
+                    let changed = r.share != rates.share();
+                    if changed && r.plan != plan {
                         switch = true;
+                    } else if changed {
+                        // Nobody takes the picture any more that had less.
+                        r.share = rates.share();
+                        d.shown(&r.plan, r.child.id(), r.share, r.stand_in);
                     } else if r.plan != plan && !real {
                         differs += 1;
                         at_once = r.plan.guarded;
@@ -201,7 +240,7 @@ pub fn run(d: &dyn Director, hub: &Arc<Hub>) -> End {
                         now_on = None;
                     }
                     id += 1;
-                    match Running::start(d, hub, id, plan, rate.percent(), as_stand_in) {
+                    match Running::start(d, hub, id, plan, scene.as_deref(), rates.share(), as_stand_in) {
                         Ok(r) => next = Some(r),
                         Err(_) => {
                             fails += 1;

@@ -309,6 +309,7 @@ pub fn make_room_for(args: &[String]) {
     if !args.iter().any(|a| a.contains("ddagrab=")) {
         return;
     }
+    crate::stage::run::give_way();
     *ROOM_ASKED.lock().unwrap() = Some(Instant::now());
     let t0 = Instant::now();
     while SECOND.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_millis(500) {

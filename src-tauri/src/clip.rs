@@ -178,7 +178,7 @@ fn write_as(s: &Settings, mut cap: Capture, game: &str, thumb: bool) -> Result<C
     if !status.success() || !out.is_file() {
         let _ = fs::remove_file(&out);
         let _ = fs::remove_file(&reserved);
-        let err = format!("ffmpeg could not write the clip: {}", util::last_lines(&stderr, 2));
+        let err = crate::recend::reason(format!("ffmpeg could not write the clip: {}", util::last_lines(&stderr, 2)), &String::from_utf8_lossy(&stderr));
         return Err(if staged { err } else { crate::cfa::explain(err, &reserved) });
     }
     let (out, folder) = match crate::cfa::land(&out, &reserved) {

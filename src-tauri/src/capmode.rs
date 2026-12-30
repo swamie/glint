@@ -1078,13 +1078,15 @@ fn test_args(r: &mut Report) {
     r.check("args: a capped window is scaled to the capped size", sf.contains(":width=1280:height=720:resize_mode=scale_aspect"), &sf);
     let ms = filter(&CaptureCfg { scaled: true, width: 1920, height: 1080, ..base.clone() }, "wgc");
     r.check("args: a scaled monitor is as before", ms.contains("gfxcapture=monitor_idx=1:") && ms.contains(":width=1920:height=1080:resize_mode=scale:scale_mode=bicubic"), &ms);
-    r.check("args: the frame thinning stays (drop-only select)", wf.contains(",select='if(gte(t,ld(0))"), "");
+    r.check("args: the frame thinning stays (drop-only select)", wf.contains(",select='if(gte(t+"), &wf);
     let same_rest = |a: &[String], b: &[String]| a.len() == b.len() && a.iter().zip(b).filter(|(x, y)| x != y).count() == 1;
     r.check("args: only the source differs between window and monitor", same_rest(&capture_args(&base, "nvenc", "wgc", false, true), &capture_args(&CaptureCfg { window: 7, ..base.clone() }, "nvenc", "wgc", false, true)), "");
     let fb = filter(&CaptureCfg { window: 0, ..win.clone() }, "wgc");
     r.check("args: the fallback (window 0) is the monitor capture", fb.starts_with("gfxcapture=monitor_idx=1:"), &fb);
     let dda = filter(&base, "dda");
-    r.check("args: Desktop Duplication is unchanged", dda.starts_with("ddagrab=output_idx=1:framerate=60"), &dda);
+    r.check("args: Desktop Duplication never sleeps, and gives the rate", dda.starts_with("ddagrab=output_idx=1:framerate=660:") && dda.contains(",fps=60,"), &dda);
+    let lighter = filter(&CaptureCfg { light: true, ..base.clone() }, "dda");
+    r.check("args: the lighter capture leaves it as it was", lighter == "ddagrab=output_idx=1:framerate=60:draw_mouse=1", &lighter);
 }
 
 fn test_recorder(r: &mut Report) {
@@ -1201,6 +1203,11 @@ fn test_refused_clips(r: &mut Report) {
         let _held = core.settings.lock().unwrap();
         panic!("on purpose, for the test");
     });
+    let went = core.watch_guarded(|| {
+        let _held = (core.settings.lock().unwrap(), core.lib.lock().unwrap());
+        panic!("on purpose, for the test");
+    });
+    r.check("watch: a turn that fails leaves nothing locked", !went && core.settings.lock().is_ok() && core.lib.lock().is_ok(), "");
     let id = core.settings().keybinds.first().map(|k| k.id.clone()).unwrap_or_default();
     let before = crate::sound::failed_plays();
     core.apply_settings(Settings { sound: true, sound_volume: 0, ..Settings::default() });

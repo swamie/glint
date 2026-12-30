@@ -192,7 +192,8 @@ function drawLayer(ctx, l, how) {
   let x0 = Math.floor(Math.min(...at.map((p) => p.x)) - room), y0 = Math.floor(Math.min(...at.map((p) => p.y)) - room);
   let x1 = Math.ceil(Math.max(...at.map((p) => p.x)) + room), y1 = Math.ceil(Math.max(...at.map((p) => p.y)) + room);
   // A line that is cut at the edge of the screen gets slightly other pixels, so up to full size it is drawn whole.
-  if (k > 1 || (x1 - x0) * (y1 - y0) > WHOLE) {
+  // The color picker looks at a single pixel.
+  if (k > 1 || (x1 - x0) * (y1 - y0) > WHOLE || (ctx.canvas.width === 1 && ctx.canvas.height === 1)) {
     const out = shadow ? (shadow.blur * 2 + Math.abs(shadow.dy || 0)) * k + 2 : 0;
     [x0, y0, x1, y1] = [Math.floor(Math.max(-out, x0)), Math.floor(Math.max(-out, y0)), Math.ceil(Math.min(ctx.canvas.width + out, x1)), Math.ceil(Math.min(ctx.canvas.height + out, y1))];
   }
@@ -211,6 +212,7 @@ function drawLayer(ctx, l, how) {
   }
   ctx.drawImage(aside, x0, y0);
   ctx.restore();
+  aside.width = 0;
 }
 
 function drawBody(ctx, l, how) {

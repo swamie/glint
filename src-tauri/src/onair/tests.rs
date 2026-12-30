@@ -187,6 +187,21 @@ fn a_server_that_is_down_is_left_for_another_one() {
 }
 
 #[test]
+fn a_server_that_hangs_up_is_left_for_another_one() {
+    let (show, sick, well) = (Show::new(6000), Platform::start(), Platform::start());
+    sick.mood.store(2, Ordering::SeqCst);
+    let run = Run::with(&show, sick.addr().port(), Some(well.addr().port()), 300);
+    assert!(run.wait("live", 10), "{:?}", run.now());
+    run.end(END);
+    // With the key at fault both say so.
+    well.mood.store(2, Ordering::SeqCst);
+    let run = Run::with(&show, sick.addr().port(), Some(well.addr().port()), 300);
+    assert!(run.wait("failed", 15) && run.now().code == "hung-up", "{:?}", run.now());
+    assert_eq!(well.count(|s| matches!(s, Seen::Publish(_))), 2);
+    run.end(END);
+}
+
+#[test]
 fn a_refused_key_ends_soon_and_is_not_shown() {
     for (mood, code) in [(1, "refused"), (2, "hung-up"), (4, "refused")] {
         let (show, p) = (Show::new(6000), Platform::start());
@@ -249,6 +264,7 @@ fn a_recording_alone_tells_when_its_picture_began() {
     let mut feed = hub.begin(1);
     assert!(!made.stdout.is_empty() && hub.video(&mut feed, made.stdout));
     assert!(hub.feed() == 1 && (hub.feed_from() - 5000.0).abs() < 1.0, "{}", hub.feed_from());
+    assert_eq!(hub.pictures(), 30, "Stats shows the frame rate of a recording too");
 }
 
 #[test]
@@ -357,4 +373,232 @@ fn a_length_that_comes_late_does_not_end_the_sound() {
     assert!(ok && got.last().unwrap().1 >= 9.0, "ended at {:?}", got.last());
     let first = got.iter().position(|p| p.1 > 1.0).unwrap();
     assert!(got[first..].windows(2).all(|w| (w[1].0 - w[0].1).abs() < 1e-3), "{got:?}");
+}
+
+#[test]
+fn a_panic_under_the_hubs_lock_does_not_end_the_stream() {
+    let bad = Arc::new(AtomicBool::new(false));
+    let now = bad.clone();
+    let hub = Arc::new(Hub::new(move || if now.swap(false, Ordering::SeqCst) { panic!("on purpose, for the test") } else { 0.0 }, || 0.0));
+    let show = |t: f64| hub.show(Picture { pid: WIDE, pts: t, dts: t, key: true, data: vec![9; 10], config: None });
+    let platform = super::hub::Queue::new(WIDE);
+    hub.join(&platform);
+    show(0.0);
+    bad.store(true, Ordering::SeqCst);
+    let other = hub.clone();
+    assert!(std::thread::spawn(move || other.sound(0.0, &[5; 10])).join().is_err());
+    show(33.0);
+    hub.sound(40.0, &[5; 10]);
+    show(66.0);
+    hub.sound(80.0, &[5; 10]);
+    let came: Vec<i64> = (0..3).filter_map(|_| platform.pop(Duration::from_millis(200))).map(|f| f.time).collect();
+    assert_eq!(came, [0, 33, 40], "what came before and after it reaches the platform");
+}
+
+/// Pictures of ffmpeg's own, with arguments that change while they come.
+struct Scenes {
+    feed: Mutex<Vec<String>>,
+    asked: Mutex<Vec<String>>,
+    shown: std::sync::atomic::AtomicUsize,
+    over: AtomicBool,
+}
+impl super::feeder::Director for Scenes {
+    fn going(&self) -> bool {
+        !self.over.load(Ordering::SeqCst)
+    }
+    fn streaming(&self) -> bool {
+        true
+    }
+    fn plan(&self, _: super::rate::Share, stand_in: bool) -> super::feeder::Plan {
+        let args = if stand_in { vec!["null".into()] } else { self.feed.lock().unwrap().clone() };
+        super::feeder::Plan { args, shows: "monitor".into(), guarded: false, owns: vec![], can_be_silent: true }
+    }
+    fn spawn(&self, args: &[String]) -> std::io::Result<std::process::Child> {
+        use std::process::{Command, Stdio};
+        self.asked.lock().unwrap().push(args[0].clone());
+        let graph = format!("color=white:s=64x64:r=30,realtime,{},format=yuv420p", args[0]);
+        Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", &graph, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "15", "-streamid", "0:256", "-f", "mpegts", "-flush_packets", "1", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+    }
+    fn loads(&self) -> Option<Vec<super::rate::Taker>> {
+        None
+    }
+    fn shown(&self, _: &super::feeder::Plan, _: u32, _: super::rate::Share, _: bool) {
+        self.shown.fetch_add(1, Ordering::SeqCst);
+    }
+    fn failed(&self, _: &super::feeder::Plan, _: u32, _: usize, _: Duration, _: bool) -> bool {
+        false
+    }
+    fn why(&self) -> String {
+        String::new()
+    }
+}
+
+#[test]
+fn a_picture_fades_in_only_when_the_scene_is_another() {
+    if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+        return eprintln!("no ffmpeg here");
+    }
+    let feed = |text: &str| vec![text.to_string()];
+    let t0 = Instant::now();
+    let hub = Arc::new(Hub::new(move || t0.elapsed().as_secs_f64() * 1000.0, || 0.0));
+    let desk = Scenes { feed: Mutex::new(feed("{fade:15:a}null")), asked: Mutex::default(), shown: Default::default(), over: AtomicBool::new(false) };
+    std::thread::scope(|s| {
+        s.spawn(|| super::feeder::run(&desk, &hub));
+        for (n, next) in ["{fade:15:a}hflip", "{fade:15:b}hflip", "{fade:20:b}vflip", "vflip", "{fade:15:a}vflip", "nosuchfilter,{fade:15:c}null", "{fade:15:c}null"].into_iter().enumerate() {
+            let now = if n == 6 { until(10, || desk.asked.lock().unwrap().iter().any(|a| a.contains("nosuchfilter"))) } else { until(20, || desk.shown.load(Ordering::SeqCst) > n) };
+            assert!(now, "{n}: {:?}", desk.asked.lock().unwrap());
+            *desk.feed.lock().unwrap() = feed(next);
+        }
+        until(20, || desk.asked.lock().unwrap().last().is_some_and(|a| a == "fade=t=in:s=0:n=15,null"));
+        desk.over.store(true, Ordering::SeqCst);
+    });
+    let asked = desk.asked.lock().unwrap().clone();
+    assert_eq!(asked[..6], ["null", "hflip", "fade=t=in:s=0:n=15,hflip", "vflip", "vflip", "vflip"], "a start, a change, another scene, a change of it, Cut, Fade again: {asked:?}");
+    assert_eq!(asked.last().unwrap(), "fade=t=in:s=0:n=15,null", "the scene that failed first still fades in: {asked:?}");
+}
+
+#[test]
+fn a_see_through_webm_stays_see_through() {
+    use super::media::{with_see_through, PROBE_ALPHA};
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir();
+    let run = |exe: &str, args: &[&str]| Command::new(exe).args(args).stdin(Stdio::null()).output().map(|o| o.stdout);
+    let feed = |file: &str| ["-re", "-i", file, "-frames:v", "1", "-vf", "alphaextract", "-f", "rawvideo", "-pix_fmt", "gray", "-"].map(String::from).to_vec();
+    for (codec, decoder) in [("libvpx-vp9", "libvpx-vp9"), ("libvpx", "libvpx")] {
+        let file = dir.join(format!("glint-alpha-{}-{codec}.webm", std::process::id())).to_string_lossy().into_owned();
+        if run("ffmpeg", &["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=64x64:r=10:d=0.3,format=yuva420p,geq=lum=80:cb=90:cr=240:a=255*lt(X\\,32)", "-c:v", codec, "-auto-alt-ref", "0", "-pix_fmt", "yuva420p", &file]).is_err() {
+            return eprintln!("no ffmpeg here");
+        }
+        let said = |f: &str| run("ffprobe", &[&PROBE_ALPHA[..], &[f]].concat()).map(|o| String::from_utf8_lossy(&o).into_owned()).unwrap_or_default();
+        let args = with_see_through(feed(&file), said);
+        assert_eq!(args[..5], ["-re", "-c:v", decoder, "-i", file.as_str()]);
+        let alpha = run("ffmpeg", &args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+        assert!(alpha.len() == 64 * 64 && alpha[8] > 240 && alpha[56] < 15, "{codec}: {} {:?}", alpha.len(), alpha.get(..64));
+        let _ = std::fs::remove_file(&file);
+    }
+    for (file, said) in [("a.webm", "vp9\n"), ("a.webm", "av1\n1\n"), ("a.mp4", "vp9\n1\n")] {
+        assert_eq!(with_see_through(feed(file), |_| said.into()), feed(file));
+    }
+}
+
+/// An encoder that takes pictures neither from the card nor through the memory, as one for H.264 does above 4096 pixels.
+struct Card {
+    ways: Mutex<super::ways::Ways>,
+    swaps: Vec<super::ways::OnCpu>,
+    asked: Mutex<Vec<String>>,
+    stood_in: AtomicBool,
+    over: AtomicBool,
+}
+impl super::feeder::Director for Card {
+    fn going(&self) -> bool {
+        !self.over.load(Ordering::SeqCst)
+    }
+    fn streaming(&self) -> bool {
+        true
+    }
+    fn plan(&self, _: super::rate::Share, stand_in: bool) -> super::feeder::Plan {
+        let ways = self.ways.lock().unwrap();
+        let feed = ["-c:v", "h264_nvenc", if ways.through_memory("nvenc") { "hwdownload" } else { "card" }].map(String::from).to_vec();
+        let args = if stand_in { vec!["stand-in".into()] } else { super::ways::swap(feed, &self.swaps, |e| ways.on_cpu(e)) };
+        super::feeder::Plan { args, shows: "monitor".into(), guarded: false, owns: vec![], can_be_silent: true }
+    }
+    fn spawn(&self, args: &[String]) -> std::io::Result<std::process::Child> {
+        use std::process::{Command, Stdio};
+        self.asked.lock().unwrap().push(args.join(" "));
+        let mut c = Command::new("ffmpeg");
+        if args.iter().any(|a| a.contains("nvenc")) {
+            c.arg("-nonsense");
+        } else {
+            c.args(["-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:r=30,realtime,format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "15", "-streamid", "0:256", "-f", "mpegts", "-flush_packets", "1", "pipe:1"]);
+        }
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+    }
+    fn loads(&self) -> Option<Vec<super::rate::Taker>> {
+        None
+    }
+    fn shown(&self, _: &super::feeder::Plan, _: u32, _: super::rate::Share, stand_in: bool) {
+        self.stood_in.store(stand_in, Ordering::SeqCst);
+        self.over.store(true, Ordering::SeqCst);
+    }
+    fn failed(&self, plan: &super::feeder::Plan, _: u32, fails: usize, _: Duration, _: bool) -> bool {
+        let lines = ["[h264_nvenc @ 01] Provided device doesn't support required NVENC features".to_string()];
+        let in_memory = plan.args.iter().any(|a| a.contains("hwdownload"));
+        self.ways.lock().unwrap().failed(&super::ways::Failed { args: &plan.args, lines: &lines, in_memory, fails, capture_alone: None, locked: false }, &self.swaps).is_some()
+    }
+    fn why(&self) -> String {
+        String::new()
+    }
+}
+
+#[test]
+fn a_stream_whose_encoder_fails_shows_the_real_picture_with_another_one() {
+    if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+        return eprintln!("no ffmpeg here");
+    }
+    let t0 = Instant::now();
+    let hub = Arc::new(Hub::new(move || t0.elapsed().as_secs_f64() * 1000.0, || 0.0));
+    let sv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let swaps = vec![super::ways::OnCpu { encoder: "nvenc".into(), from: sv(&["-c:v", "h264_nvenc"]), to: sv(&["-c:v", "libx264"]), width: 5120, height: 1440, fps: 60 }];
+    let card = Card { ways: Default::default(), swaps, asked: Mutex::default(), stood_in: AtomicBool::new(true), over: AtomicBool::new(false) };
+    super::feeder::run(&card, &hub);
+    assert_eq!(*card.asked.lock().unwrap(), ["-c:v h264_nvenc card", "-c:v h264_nvenc hwdownload", "-c:v libx264 hwdownload"]);
+    assert!(!card.stood_in.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+}
+
+/// Twitch and TikTok over one internet connection that gets too slow. A new bitrate takes over a second and a half later,
+/// as with a new ffmpeg.
+#[test]
+fn a_line_that_gets_slow_lowers_the_picture_that_does_not_fit_and_viewers_see_no_still_one() {
+    use super::hub::TALL;
+    use super::rate::{Rates, Share, Taker};
+    let t0 = Instant::now();
+    let hub = Arc::new(Hub::new(move || t0.elapsed().as_secs_f64() * 1000.0, || 0.0));
+    let (first, second) = (Platform::start(), Platform::start());
+    let line = Line::to(first.addr());
+    let beside = line.also_to(second.addr());
+    line.speed.store(1_000_000, Ordering::SeqCst);
+    let sites: Vec<_> = [(line.port, WIDE, 3000), (beside.port, TALL, 1000)].into_iter().map(|(port, pid, kbps)| {
+        let site = Arc::new(Site::new(hub.clone(), Target::new(&format!("rtmp://127.0.0.1:{port}/app"), "k").unwrap(), None, pid));
+        let s = site.clone();
+        std::thread::spawn(move || s.run(&|| About { kbps, ..About::default() }, &|| None, &|_| {}));
+        (site, kbps)
+    }).collect();
+    let (mut rates, mut shown, mut next) = (Rates::default(), Share::default(), None::<(Instant, Share)>);
+    let (mut v, mut a, mut since_key) = (0u64, 0u64, 0u64);
+    let mut looked = Instant::now();
+    while t0.elapsed() < Duration::from_secs(24) {
+        std::thread::sleep(Duration::from_millis(5));
+        let (now, ms) = (Instant::now(), t0.elapsed().as_secs_f64() * 1000.0);
+        if ms > 4000.0 {
+            line.speed.store(400_000, Ordering::SeqCst);
+        }
+        if let Some((_, share)) = next.take_if(|n| now >= n.0) {
+            (shown, since_key) = (share, 0);
+        }
+        while v as f64 * 1000.0 / 30.0 < ms {
+            let t = v as f64 * 1000.0 / 30.0;
+            for (site, kbps) in &sites {
+                let (key, bytes) = (since_key % 60 == 0, (kbps * shown.of(site.pid) / 100) as usize * 1000 / 8 / 32);
+                hub.show(Picture { pid: site.pid, pts: t, dts: t, key, data: vec![9; if key { bytes * 6 } else { bytes }], config: (v == 0).then(|| vec![1, 2, 3]) });
+            }
+            (v, since_key) = (v + 1, since_key + 1);
+        }
+        while a as f64 * 1024.0 / 48.0 < ms - 100.0 {
+            hub.sound(a as f64 * 1024.0 / 48.0, &[5; 427]);
+            a += 1;
+        }
+        if looked.elapsed() >= Duration::from_millis(500) {
+            looked = now;
+            rates.look(now, &sites.iter().map(|(s, kbps)| Taker { pid: s.pid, kbps: *kbps, load: *s.load.lock().unwrap() }).collect::<Vec<_>>());
+            if next.is_none() && rates.share() != shown {
+                next = Some((now + Duration::from_millis(1500), rates.share()));
+            }
+        }
+    }
+    assert!((28..=55).contains(&shown.wide) && shown.tall == 100, "{shown:?}");
+    for p in [&first, &second] {
+        let video: Vec<u32> = tags(p, 0).iter().filter(|x| x.1 == 9 && !x.4).map(|x| x.2).collect();
+        assert!(video.len() > 500 && video.windows(2).all(|w| w[1] - w[0] < 100), "{} pictures", video.len());
+    }
+    sites.iter().for_each(|(s, _)| s.order.store(TEAR, Ordering::SeqCst));
 }

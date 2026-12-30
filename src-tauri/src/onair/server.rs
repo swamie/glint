@@ -197,6 +197,9 @@ pub struct Line {
     pub port: u16,
     /// Bytes a second; 0: nothing passes and nobody says so.
     pub speed: Arc<AtomicU64>,
+    /// When everything it has taken so far is through. It runs on by itself: a sleep that lasts a little too long each
+    /// time would make the line slower than its `speed`.
+    through: Arc<Mutex<Option<Instant>>>,
     cut: Arc<AtomicU64>,
     /// No new connections either, as without internet.
     pub down: Arc<AtomicU8>,
@@ -204,11 +207,16 @@ pub struct Line {
 
 impl Line {
     pub fn to(addr: SocketAddr) -> Line {
+        Line { speed: Arc::new(AtomicU64::new(u64::MAX)), ..Line::default() }.also_to(addr)
+    }
+    /// Another way over the same connection: those who are busy share its speed evenly, as with TCP.
+    pub fn also_to(&self, addr: SocketAddr) -> Line {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        // A large buffer here would take seconds of video after the line is dead.
-        super::rtmp::option(&l, if cfg!(windows) { 0x1002 } else { 8 }, &[64i32 << 10]);
-        let line = Line { port: l.local_addr().unwrap().port(), speed: Arc::new(AtomicU64::new(u64::MAX)), ..Line::default() };
-        let (speed, cut, down) = (line.speed.clone(), line.cut.clone(), line.down.clone());
+        // A large buffer here would take seconds of video after the line is dead, and a slow
+        // line would move in lumps of its size.
+        super::rtmp::option(&l, if cfg!(windows) { 0x1002 } else { 8 }, &[16i32 << 10]);
+        let line = Line { port: l.local_addr().unwrap().port(), speed: self.speed.clone(), through: self.through.clone(), ..Line::default() };
+        let (speed, through, cut, down) = (line.speed.clone(), line.through.clone(), line.cut.clone(), line.down.clone());
         std::thread::spawn(move || {
             for a in l.incoming().flatten() {
                 if down.load(Ordering::SeqCst) != 0 {
@@ -217,7 +225,7 @@ impl Line {
                 let b = TcpStream::connect(addr).unwrap();
                 let born = cut.load(Ordering::SeqCst);
                 for (mut from, mut to) in [(a.try_clone().unwrap(), b.try_clone().unwrap()), (b, a)] {
-                    let (speed, cut) = (speed.clone(), cut.clone());
+                    let (speed, through, cut) = (speed.clone(), through.clone(), cut.clone());
                     from.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
                     std::thread::spawn(move || {
                         let mut buf = [0u8; 4096];
@@ -234,7 +242,12 @@ impl Line {
                                         break;
                                     }
                                     if v != u64::MAX {
-                                        std::thread::sleep(Duration::from_secs_f64(n as f64 / v as f64));
+                                        let now = Instant::now();
+                                        let mut through = through.lock().unwrap();
+                                        let end = through.map_or(now, |t| t.max(now - Duration::from_millis(50))) + Duration::from_secs_f64(n as f64 / v as f64);
+                                        *through = Some(end);
+                                        drop(through);
+                                        std::thread::sleep(end.saturating_duration_since(now));
                                     }
                                 }
                                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}

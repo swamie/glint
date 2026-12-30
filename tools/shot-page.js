@@ -93,6 +93,6 @@ async function start() {
     console.log(failed ? `${failed} FAILED` : "all passed");
     process.exit(failed ? 1 : 0);
   };
-  return { open, end, asked, errors, browser };
+  return { open, end, asked, errors, browser, pictures };
 }
 module.exports = { start, check };

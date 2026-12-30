@@ -1,5 +1,7 @@
 use crate::core::Core;
 use crate::recorder::{Fresh, Gop};
+use crate::recend::{self, Room, Stall, Taken};
+use crate::samples::{whole, RATE};
 use crate::settings::Settings;
 use crate::tracks::{self, Heard, Kind, Source, Track, MIX};
 use crate::util;
@@ -10,14 +12,15 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-const RATE: u32 = 48_000;
 /// The recording's clock starts here in the stream (seconds), so that no timestamp is ever negative
 /// (a decode time a little before the first picture's); `-output_ts_offset` brings the file to 0.
 const BASE: f64 = 10.0;
 const AUDIO_DELAY: f64 = 0.3;
+/// Once a piece of sound came later than that, the recording reads later too, up to this.
+const MOST_DELAY: f64 = 1.0;
 /// Each track begins with this much silence (frames), sent as soon as ffmpeg connects: ffmpeg 8 reads from
 /// one input before it connects to the next, and there is no sound to send before all are connected.
 const LEAD: usize = 4096;
@@ -29,63 +32,101 @@ const WRAP: u64 = 1 << 33;
 const LOOK_EVERY: f64 = 5.0;
 const LOOK_BACK: f64 = 15.0;
 
+/// One that the player stops this soon has no picture yet, and that is no failure.
+const AT_ONCE: Duration = Duration::from_secs(3);
+
 struct Run {
     stop: AtomicBool,
+    /// The player stopped it.
+    asked: AtomicBool,
     base: Mutex<Option<f64>>,
     end: Mutex<Option<f64>>,
     markers: Mutex<Vec<f64>>,
     state: Mutex<Value>,
-    spans: Mutex<Vec<(f64, Option<f64>)>>,
-    paused: AtomicBool,
-    /// Pauses and resumes the picture has not reached yet, oldest first. ffmpeg can be several behind.
-    changes: Mutex<Vec<(f64, bool)>>,
+    presses: Arc<Presses>,
     split_at: Mutex<Option<f64>>,
-    /// Where the piece of picture being written ends. The sound has to reach it even past a pause or a split:
+    /// Where the piece of picture being written ends. The sound has to reach it even past a split:
     /// ffmpeg stops reading the picture when the sound falls behind.
     picture_to: Mutex<f64>,
+    /// Where the newest piece of picture begins.
+    picture_at: Mutex<f64>,
     next: Mutex<Option<Arc<Run>>>,
     resume: Mutex<Option<(u32, f64)>>,
     waiting: AtomicBool,
+    /// The one that a split takes over from. It goes on until its picture gets there.
+    before: Option<Weak<Run>>,
+}
+
+/// A picture that moves begins a new piece within this time (seconds), and one that is known of later is too late.
+const MOVES_WITHIN: f64 = 1.5;
+const KNOWN_WITHIN: f64 = 2.0;
+
+/// When Pause and Resume were pressed, in turn. A recording and the one that a split began share them:
+/// until the picture gets to the split, a press is for both.
+#[derive(Default)]
+struct Presses(Mutex<Vec<f64>>);
+
+impl Presses {
+    /// Whether it is paused now.
+    fn press(&self) -> bool {
+        let mut all = self.0.lock().unwrap();
+        all.push(util::now_secs());
+        all.len() % 2 == 1
+    }
+    fn paused(&self) -> bool {
+        self.0.lock().unwrap().len() % 2 == 1
+    }
+    /// The picture has a piece that begins at `at`, and the one before began at `before`. A recording goes on after
+    /// Resume with the first piece, so that no picture stands still under the sound, but at the press on a still screen.
+    fn picture(&self, before: f64, at: f64) {
+        let now = util::now_secs();
+        for resumed in self.0.lock().unwrap().iter_mut().skip(1).step_by(2) {
+            if before < *resumed && *resumed < at && at < *resumed + MOVES_WITHIN && now < *resumed + KNOWN_WITHIN {
+                *resumed = at;
+            }
+        }
+    }
+    /// Where the sound has to wait until it is known with what the recording goes on.
+    fn open_until(&self, picture: f64) -> f64 {
+        let all = self.0.lock().unwrap();
+        all.last().copied().filter(|t| all.len() % 2 == 0 && picture < *t && util::now_secs() < *t + KNOWN_WITHIN).unwrap_or(f64::INFINITY)
+    }
+    /// What is recorded from `base` on, without the pauses.
+    fn spans(&self, base: f64) -> Vec<(f64, f64)> {
+        let mut edges = vec![f64::NEG_INFINITY];
+        edges.extend(self.0.lock().unwrap().iter());
+        edges.push(f64::INFINITY);
+        edges.chunks_exact(2).map(|e| (e[0].max(base), e[1])).filter(|(a, b)| a < b).collect()
+    }
 }
 
 impl Run {
-    fn new(waiting: bool) -> Run {
+    fn new(before: Option<&Arc<Run>>) -> Run {
         Run {
             stop: AtomicBool::new(false),
+            asked: AtomicBool::new(false),
             base: Mutex::new(None),
             end: Mutex::new(None),
             markers: Mutex::new(Vec::new()),
             state: Mutex::new(json!({ "state": "starting", "started": util::unix_ms() })),
-            spans: Mutex::new(Vec::new()),
-            paused: AtomicBool::new(false),
-            changes: Mutex::new(Vec::new()),
+            presses: before.map(|b| b.presses.clone()).unwrap_or_default(),
             split_at: Mutex::new(None),
             picture_to: Mutex::new(f64::NEG_INFINITY),
+            picture_at: Mutex::new(f64::NEG_INFINITY),
             next: Mutex::new(None),
             resume: Mutex::new(None),
-            waiting: AtomicBool::new(waiting),
+            waiting: AtomicBool::new(before.is_some()),
+            before: before.map(Arc::downgrade),
         }
     }
     fn rec_time(&self, t: f64) -> f64 {
-        rec_time(&self.spans.lock().unwrap(), t)
-    }
-    /// Whether it is paused from `at` on, when that changed since the last call.
-    fn paused_by(&self, at: f64) -> Option<bool> {
-        let mut changes = self.changes.lock().unwrap();
-        let reached = changes.iter().take_while(|(t, _)| *t <= at).count();
-        changes.drain(..reached).last().map(|(_, paused)| paused)
+        let base = *self.base.lock().unwrap();
+        base.map_or(0.0, |base| rec_time(&self.presses.spans(base), t))
     }
 }
 
-fn rec_time(spans: &[(f64, Option<f64>)], t: f64) -> f64 {
-    let mut sum = 0.0;
-    for (a, b) in spans {
-        if t <= *a {
-            break;
-        }
-        sum += t.min(b.unwrap_or(f64::INFINITY)) - a;
-    }
-    sum
+fn rec_time(spans: &[(f64, f64)], t: f64) -> f64 {
+    spans.iter().take_while(|(a, _)| *a < t).map(|(a, b)| t.min(*b) - a).sum()
 }
 
 static WRITING: AtomicUsize = AtomicUsize::new(0);
@@ -114,14 +155,15 @@ fn last() -> &'static Mutex<Value> {
 }
 
 pub fn status() -> Value {
-    match current().lock().unwrap().clone() {
+    let run = current().lock().unwrap().clone();
+    match run {
         Some(r) => {
             let mut v = r.state.lock().unwrap().clone();
             if r.base.lock().unwrap().is_some() {
                 v["secs"] = json!(r.rec_time(r.end.lock().unwrap().unwrap_or_else(util::now_secs)).max(0.0));
             }
             v["markers"] = json!(r.markers.lock().unwrap().len());
-            v["paused"] = json!(r.paused.load(Ordering::SeqCst));
+            v["paused"] = json!(r.presses.paused());
             v
         }
         None => last().lock().unwrap().clone(),
@@ -153,13 +195,25 @@ pub fn toggle(core: &Arc<Core>) -> Result<Value, String> {
 pub fn stop(core: &Arc<Core>) {
     let r = current().lock().unwrap().clone();
     if let Some(r) = r {
-        if !r.stop.swap(true, Ordering::SeqCst) {
-            *r.end.lock().unwrap() = Some(util::now_secs());
-            let mut v = r.state.lock().unwrap().clone();
-            v["state"] = json!("stopping");
-            set(core, &r, v);
+        r.asked.store(true, Ordering::SeqCst);
+        end_run(core, &r);
+        if let Some(before) = r.before.as_ref().and_then(Weak::upgrade) {
+            before.asked.store(true, Ordering::SeqCst);
+            before.end.lock().unwrap().get_or_insert_with(util::now_secs);
+            before.stop.store(true, Ordering::SeqCst);
         }
     }
+}
+
+fn end_run(core: &Core, r: &Run) -> bool {
+    if r.stop.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    *r.end.lock().unwrap() = Some(util::now_secs());
+    let mut v = r.state.lock().unwrap().clone();
+    v["state"] = json!("stopping");
+    set(core, r, v);
+    true
 }
 
 /// Glint is closing and the copy that adds the markers takes too long: the next start adds them.
@@ -260,13 +314,8 @@ pub fn marker(core: &Arc<Core>) -> Result<usize, String> {
 
 pub fn pause(core: &Arc<Core>) -> Result<Value, String> {
     let r = current().lock().unwrap().clone().ok_or("Nothing is being recorded")?;
-    let was = {
-        let mut changes = r.changes.lock().unwrap();
-        let was = r.paused.fetch_xor(true, Ordering::SeqCst);
-        changes.push((util::now_secs(), !was));
-        was
-    };
-    util::log(&format!("recording: {}", if was { "resumed" } else { "paused" }));
+    let paused = r.presses.press();
+    util::log(&format!("recording: {}", if paused { "paused" } else { "resumed" }));
     core.emit("record-changed", status());
     Ok(status())
 }
@@ -280,9 +329,12 @@ pub fn split(core: &Arc<Core>) -> Result<Value, String> {
     if old.base.lock().unwrap().is_none() {
         return Err("The recording is starting".into());
     }
+    if old.presses.paused() {
+        return Err("The recording is paused".into());
+    }
     let s = core.settings();
     let ffmpeg = util::find_exe(&s.ffmpeg_path, "ffmpeg").ok_or("ffmpeg.exe was not found")?;
-    let run = Arc::new(Run::new(true));
+    let run = Arc::new(Run::new(Some(&old)));
     *old.next.lock().unwrap() = Some(run.clone());
     *old.split_at.lock().unwrap() = Some(util::now_secs());
     *cur = Some(run.clone());
@@ -345,7 +397,7 @@ pub fn start(core: &Arc<Core>) -> Result<Value, String> {
     }
     let s = core.settings();
     let ffmpeg = util::find_exe(&s.ffmpeg_path, "ffmpeg").ok_or("ffmpeg.exe was not found")?;
-    let run = Arc::new(Run::new(false));
+    let run = Arc::new(Run::new(None));
     *cur = Some(run.clone());
     drop(cur);
     spawn(core, run, ffmpeg)?;
@@ -358,15 +410,21 @@ fn spawn(core: &Arc<Core>, run: Arc<Run>, ffmpeg: PathBuf) -> Result<(), String>
     let writing = writing();
     let made = std::thread::Builder::new().name("longrec".into()).spawn(move || {
         let _working = crate::update::working();
-        let result = record(&core2, &run, &ffmpeg);
-        let v = match result {
+        let began = Instant::now();
+        let v = match recend::guarded(|| record(&core2, &run, &ffmpeg)).unwrap_or_else(Err) {
             Ok(v) => v,
+            // Stopped before the picture got to the split: all of it is in the one before.
+            Err(_) if run.before.is_some() && run.asked.load(Ordering::SeqCst) && run.base.lock().unwrap().is_none() => json!({ "state": "" }),
+            Err(e) if run.asked.load(Ordering::SeqCst) && began.elapsed() < AT_ONCE => {
+                util::log(&format!("recording: stopped at once: {e}"));
+                json!({ "state": "" })
+            }
             Err(e) => {
                 util::log(&format!("recording: {e}"));
                 json!({ "state": "failed", "note": e, "ended": util::unix_ms() })
             }
         };
-        if let Some(n) = run.next.lock().unwrap().clone() {
+        if let Some(n) = run.next.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             n.waiting.store(false, Ordering::SeqCst);
         }
         {
@@ -376,6 +434,9 @@ fn spawn(core: &Arc<Core>, run: Arc<Run>, ffmpeg: PathBuf) -> Result<(), String>
             }
         }
         *last().lock().unwrap() = v.clone();
+        if v["state"] == "failed" && !closing() {
+            recend::by_itself(&core2.settings());
+        }
         drop(writing);
         core2.emit("record-saved", v);
         core2.emit("record-changed", status());
@@ -389,11 +450,15 @@ fn spawn(core: &Arc<Core>, run: Arc<Run>, ffmpeg: PathBuf) -> Result<(), String>
     Ok(())
 }
 
-fn moved(raw: u64, near: f64, by: f64) -> u64 {
+/// A time in the stream, which counts in 33 bits, on the endless clock that `near` (seconds) is on.
+fn counted_on(raw: u64, near: f64) -> i64 {
     let near_t = (near * 90_000.0).round() as i64;
     let k = ((near_t - raw as i64) as f64 / WRAP as f64).round() as i64;
-    let full = raw as i64 + k * WRAP as i64;
-    let out = full + (by * 90_000.0).round() as i64;
+    raw as i64 + k * WRAP as i64
+}
+
+fn moved(raw: u64, near: f64, by: f64) -> u64 {
+    let out = counted_on(raw, near) + (by * 90_000.0).round() as i64;
     out.rem_euclid(WRAP as i64) as u64
 }
 fn read_ts33(p: &[u8]) -> u64 {
@@ -406,6 +471,18 @@ fn write_ts33(p: &mut [u8], v: u64) {
     p[2] = (((v >> 15) & 0x7f) as u8) << 1 | 1;
     p[3] = (v >> 7) as u8;
     p[4] = ((v & 0x7f) as u8) << 1 | 1;
+}
+
+/// Takes the pictures from `end` on out of a group of them. Its first one stays.
+fn cut_ts(data: &mut Vec<u8>, near: f64, end: f64) {
+    let later = |pkt: &[u8]| {
+        let video = pkt[0] == 0x47 && ((pkt[1] as u16 & 0x1f) << 8) | pkt[2] as u16 == VIDEO_PID && pkt[1] & 0x40 != 0;
+        let off = if pkt[3] & 0x20 != 0 { 5 + pkt[4] as usize } else { 4 };
+        video && off + 14 <= TS && pkt[off..off + 3] == [0, 0, 1] && pkt[off + 7] & 0x80 != 0 && counted_on(read_ts33(&pkt[off + 9..off + 14]), near) as f64 / 90_000.0 >= end
+    };
+    if let Some(i) = data.chunks_exact(TS).position(later) {
+        data.truncate(i * TS);
+    }
 }
 
 pub(crate) fn shift_ts(data: &mut [u8], near: f64, by: f64) {
@@ -449,35 +526,8 @@ pub(crate) fn shift_ts(data: &mut [u8], near: f64, by: f64) {
     }
 }
 
-fn add_resampled(acc: &mut [f32], pcm: &crate::audio::Pcm) {
-    let frames = acc.len() / 2;
-    let n = pcm.data.len() / 2;
-    if n == 0 || frames == 0 {
-        return;
-    }
-    if n == frames {
-        for (o, s) in acc.iter_mut().zip(pcm.data.iter()) {
-            *o += *s as f32;
-        }
-        return;
-    }
-    let step = n as f32 / frames as f32;
-    for i in 0..frames {
-        let x = i as f32 * step;
-        let i0 = (x as usize).min(n - 1);
-        let i1 = (i0 + 1).min(n - 1);
-        let f = x - i0 as f32;
-        for ch in 0..2 {
-            let (s0, s1) = (pcm.data[i0 * 2 + ch] as f32, pcm.data[i1 * 2 + ch] as f32);
-            acc[i * 2 + ch] += s0 + (s1 - s0) * f;
-        }
-    }
-}
-
-fn resampled(pcm: &crate::audio::Pcm, frames: usize) -> Vec<f32> {
-    let mut out = vec![0f32; frames * 2];
-    add_resampled(&mut out, pcm);
-    out
+fn as_mixed(pcm: &crate::audio::Pcm) -> Vec<f32> {
+    pcm.data.iter().map(|v| *v as f32).collect()
 }
 
 /// The microphone without its noise, as clips have it. The filter answers late, so it is given the sound that early.
@@ -485,41 +535,41 @@ fn resampled(pcm: &crate::audio::Pcm, frames: usize) -> Vec<f32> {
 struct CleanMic(Option<(crate::denoise::Stream, f64)>);
 
 impl CleanMic {
-    fn read(&mut self, core: &Core, a: f64, b: f64, frames: usize) -> Option<Vec<f32>> {
+    fn read(&mut self, core: &Core, a: f64, b: f64) -> Option<Vec<f32>> {
         const LAG: f64 = crate::denoise::Stream::LAG;
         const LEARN: f64 = 1.0;
-        let sound = |a: f64, b: f64, frames: usize| core.rec.audio_parts(a, b).1.map(|p| resampled(&p, frames));
+        let sound = |a: f64, b: f64| core.rec.audio_parts(a, b).1.map(|p| as_mixed(&p));
         if !self.0.as_ref().is_some_and(|(_, to)| (to - a).abs() < 0.001) {
             let mut fresh = crate::denoise::Stream::new();
             let frames = ((LEARN + LAG) * RATE as f64).round() as usize;
-            fresh.run(&mut sound(a - LEARN, a + LAG, frames).unwrap_or_else(|| vec![0.0; frames * 2]));
+            fresh.run(&mut sound(a - LEARN, a + LAG).unwrap_or_else(|| vec![0.0; frames * 2]));
             self.0 = Some((fresh, a));
         }
         let (filter, to) = self.0.as_mut()?;
         *to = b;
-        let mut out = sound(a + LAG, b + LAG, frames)?;
+        let mut out = sound(a + LAG, b + LAG)?;
         filter.run(&mut out);
         Some(out)
     }
 }
 
 /// The sound of each source that has some between `a` and `b`.
-fn sound_of(core: &Core, sources: &[Source], clean: Option<&mut CleanMic>, a: f64, b: f64, frames: usize) -> Vec<(usize, Vec<f32>)> {
+fn sound_of(core: &Core, sources: &[Source], clean: Option<&mut CleanMic>, a: f64, b: f64) -> Vec<(usize, Vec<f32>)> {
     let at = |kind: Kind| sources.iter().position(|x| x.kind == kind);
     let (desk_at, mic_at) = (at(Kind::Desktop), at(Kind::Mic));
     let (desk, mic) = if desk_at.is_some() || (mic_at.is_some() && clean.is_none()) { core.rec.audio_parts(a, b) } else { (None, None) };
     let mic = match clean {
-        Some(clean) if mic_at.is_some() => clean.read(core, a, b, frames),
-        _ => mic.map(|p| resampled(&p, frames)),
+        Some(clean) if mic_at.is_some() => clean.read(core, a, b),
+        _ => mic.map(|p| as_mixed(&p)),
     };
     let mut out: Vec<(usize, Vec<f32>)> = Vec::new();
-    out.extend(desk_at.zip(desk.map(|p| resampled(&p, frames))));
+    out.extend(desk_at.zip(desk.map(|p| as_mixed(&p))));
     out.extend(mic_at.zip(mic));
     if let Some(i) = at(Kind::Game) {
-        out.extend(crate::procaudio::global().plan(&[(a, b)]).map(|p| (i, resampled(&p.read(), frames))));
+        out.extend(crate::procaudio::global().plan(&[(a, b)]).map(|p| (i, as_mixed(&p.read()))));
     }
     if sources.iter().any(|x| matches!(x.kind, Kind::App(_))) {
-        out.extend(crate::appaudio::plans(&[(a, b)]).into_iter().filter_map(|p| Some((at(Kind::App(p.id))?, resampled(&p.pcm, frames)))));
+        out.extend(crate::appaudio::plans(&[(a, b)]).into_iter().filter_map(|p| Some((at(Kind::App(p.id))?, as_mixed(&p.pcm)))));
     }
     out
 }
@@ -579,7 +629,7 @@ impl Sound {
 
     /// The bytes of each track for `frames` frames from `a` to `b`.
     fn next(&mut self, core: &Core, a: f64, b: f64, frames: usize) -> Vec<Vec<u8>> {
-        let got = sound_of(core, &self.sources, self.clean.as_mut(), a, b, frames);
+        let got = sound_of(core, &self.sources, self.clean.as_mut(), a, b);
         let mut first = false;
         for (i, sound) in &got {
             first |= self.frames[*i].0 == 0;
@@ -632,41 +682,51 @@ fn loudest(sound: &[f32]) -> f64 {
     sound.iter().fold(0f32, |m, v| m.max(v.abs())) as f64 / 32768.0
 }
 
-fn feed_audio(core: &Core, run: &Run, sound: &mut Sound, socks: Vec<TcpStream>) {
+/// What is recorded between `from` and `to`: from when to when, and in how many samples.
+fn pieces(spans: &[(f64, f64)], from: f64, to: f64) -> Vec<(f64, f64, usize)> {
+    let spans: Vec<(f64, f64)> = spans.iter().map(|(s, e)| (whole(*s), whole(*e))).collect();
+    let frame = |t: f64| (rec_time(&spans, t) * RATE as f64).round() as i64;
+    let piece = |(s, e): &(f64, f64)| {
+        let (a, b) = (from.max(*s), to.min(*e));
+        (a, b, (frame(b) - frame(a)).max(0) as usize)
+    };
+    spans.iter().map(piece).filter(|(a, b, frames)| b > a && *frames > 0).collect()
+}
+
+/// `gave_up`: asked all the time, and true when nobody takes the sound any more.
+fn feed_audio(core: &Core, run: &Run, sound: &mut Sound, socks: Vec<TcpStream>, gave_up: &mut dyn FnMut() -> bool) {
     let waiting = Arc::new(AtomicUsize::new(0));
     let writers: Vec<mpsc::Sender<Vec<u8>>> = socks.into_iter().map(|s| track_writer(s, waiting.clone())).collect();
     let base = loop {
         if let Some(b) = *run.base.lock().unwrap() {
             break b;
         }
-        if run.stop.load(Ordering::SeqCst) {
+        if run.stop.load(Ordering::SeqCst) || gave_up() {
             return;
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let mut from = base + LEAD as f64 / RATE as f64;
+    let mut from = whole(base) + LEAD as f64 / RATE as f64;
     let mut looked = f64::NEG_INFINITY;
     loop {
         std::thread::sleep(Duration::from_millis(40));
+        if gave_up() {
+            return;
+        }
         let end = *run.end.lock().unwrap();
         let limit = end.unwrap_or_else(|| {
-            let change = run.changes.lock().unwrap().first().map_or(f64::INFINITY, |c| c.0).min(run.split_at.lock().unwrap().unwrap_or(f64::INFINITY));
-            change.max(*run.picture_to.lock().unwrap())
+            let split = run.split_at.lock().unwrap().unwrap_or(f64::INFINITY);
+            split.max(*run.picture_to.lock().unwrap())
         });
-        let to = (util::now_secs() - AUDIO_DELAY).min(limit).min(from + 10.0);
+        let limit = limit.min(run.presses.open_until(*run.picture_at.lock().unwrap()));
+        let delay = (core.rec.latest_sound() + 0.05).clamp(AUDIO_DELAY, MOST_DELAY);
+        let to = whole((util::now_secs() - delay).min(limit).min(from + 10.0));
         if to > from && waiting.load(Ordering::SeqCst) < WAITING_MOST {
             if to >= looked + LOOK_EVERY || end.is_some() {
                 looked = to;
                 look(&mut sound.sources, &mut sound.heard, (to - LOOK_BACK).max(base), to);
             }
-            let spans = run.spans.lock().unwrap().clone();
-            let frame = |t: f64| (rec_time(&spans, t) * RATE as f64).round() as i64;
-            for (s, e) in &spans {
-                let (a, b) = (from.max(*s), to.min(e.unwrap_or(f64::INFINITY)));
-                let frames = (frame(b) - frame(a)).max(0) as usize;
-                if b <= a || frames == 0 {
-                    continue;
-                }
+            for (a, b, frames) in pieces(&run.presses.spans(base), from, to) {
                 for (bytes, writer) in sound.next(core, a, b, frames).into_iter().zip(&writers) {
                     waiting.fetch_add(bytes.len(), Ordering::SeqCst);
                     let _ = writer.send(bytes);
@@ -682,12 +742,14 @@ fn feed_audio(core: &Core, run: &Run, sound: &mut Sound, socks: Vec<TcpStream>) 
     }
 }
 
-fn feed_video(core: &Core, run: &Run, mut stdin: ChildStdin, wrote_any: &AtomicBool) -> Result<(), String> {
+fn feed_video(core: &Core, run: &Run, mut stdin: ChildStdin, taken: &Taken, wrote_any: &AtomicBool) -> Result<(), String> {
     let started = util::now_secs();
     let mut cursor: Option<(u32, f64)> = None;
     if run.waiting.load(Ordering::SeqCst) {
-        let until = Instant::now() + Duration::from_secs(20);
-        while run.waiting.load(Ordering::SeqCst) && Instant::now() < until && !run.stop.load(Ordering::SeqCst) {
+        while run.waiting.load(Ordering::SeqCst) {
+            if run.stop.load(Ordering::SeqCst) {
+                return Ok(());
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
         cursor = *run.resume.lock().unwrap();
@@ -695,17 +757,10 @@ fn feed_video(core: &Core, run: &Run, mut stdin: ChildStdin, wrote_any: &AtomicB
     let mut pipe_id = 0u64;
     let mut offsets: BTreeMap<(u64, u32), f64> = BTreeMap::new();
     let mut last_out = f64::NEG_INFINITY;
-    let mut paused = false;
     let mut from = started;
-    let waited = Instant::now();
+    let mut waited = Instant::now();
     let done = |run: &Run| {
-        let end = *run.end.lock().unwrap().get_or_insert_with(util::now_secs);
-        run.changes.lock().unwrap().clear();
-        if let Some(sp) = run.spans.lock().unwrap().last_mut() {
-            if sp.1.is_none() {
-                sp.1 = Some(end.max(sp.0));
-            }
-        }
+        run.end.lock().unwrap().get_or_insert_with(util::now_secs);
     };
     loop {
         let stopping = run.stop.load(Ordering::SeqCst);
@@ -720,9 +775,17 @@ fn feed_video(core: &Core, run: &Run, mut stdin: ChildStdin, wrote_any: &AtomicB
                     continue;
                 }
                 pipe_id = id;
-                if stdin.write_all(&header).is_err() {
+                if !taken.give(&mut stdin, &header) {
                     done(run);
                     return Err("ffmpeg stopped taking the picture".into());
+                }
+            }
+            for (epoch, pts, off) in gops.iter().map(|(g, off)| (g.epoch, g.pts, *off)).chain(next) {
+                let at = pts + offsets.get(&(id, epoch)).copied().unwrap_or(off);
+                let mut newest = run.picture_at.lock().unwrap();
+                if at > *newest {
+                    run.presses.picture(*newest, at);
+                    *newest = at;
                 }
             }
             for ((g, off), after) in gops.into_iter().zip(starts) {
@@ -744,47 +807,33 @@ fn feed_video(core: &Core, run: &Run, mut stdin: ChildStdin, wrote_any: &AtomicB
                     done(run);
                     return Ok(());
                 }
-                {
-                    let mut spans = run.spans.lock().unwrap();
-                    let open = spans.last().is_some_and(|s| s.1.is_none());
-                    paused = run.paused_by(at).unwrap_or(paused);
-                    if paused {
-                        if let Some(sp) = spans.last_mut().filter(|_| open) {
-                            sp.1 = Some(at);
-                        }
-                        last_out = at;
-                        from = at;
-                        continue;
-                    }
-                    if !open {
-                        spans.push((at, None));
-                    }
-                }
+                last_out = at;
+                from = at;
+                let spans = run.presses.spans(run.base.lock().unwrap().unwrap_or(at));
+                // One that begins in a pause shows what was not to be recorded, and what comes after Resume needs it.
+                let Some(&(start, end)) = spans.iter().find(|(a, b)| *a <= at && at < *b) else { continue };
                 run.base.lock().unwrap().get_or_insert(at);
                 let mut data: Vec<u8> = Vec::with_capacity(g.len());
                 if Gop::write_to(&g, &mut data).is_err() {
                     continue;
                 }
-                let (start, prior) = {
-                    let spans = run.spans.lock().unwrap();
-                    let start = spans.last().map(|s| s.0).unwrap_or(at);
-                    (start, rec_time(&spans, start))
-                };
-                shift_ts(&mut data, g.pts, off - start + prior + BASE);
+                cut_ts(&mut data, g.pts, end - off);
+                shift_ts(&mut data, g.pts, off - start + rec_time(&spans, start) + BASE);
                 if let Some((epoch, pts, off)) = after {
                     *run.picture_to.lock().unwrap() = pts + offsets.get(&(id, epoch)).copied().unwrap_or(off);
                 }
-                if stdin.write_all(&data).is_err() {
+                if !taken.give(&mut stdin, &data) {
                     done(run);
                     return Err("ffmpeg stopped taking the picture".into());
                 }
                 wrote_any.store(true, Ordering::SeqCst);
-                last_out = at;
-                from = at;
             }
         }
         if stopping {
             break;
+        }
+        if run.presses.paused() {
+            waited = Instant::now();
         }
         if run.base.lock().unwrap().is_none() && waited.elapsed() > Duration::from_secs(15) {
             done(run);
@@ -800,12 +849,24 @@ fn feed_video(core: &Core, run: &Run, mut stdin: ChildStdin, wrote_any: &AtomicB
     Ok(())
 }
 
+fn folder_name(s: &crate::settings::Settings) -> String {
+    util::sanitize_filename(if s.record_folder.trim().is_empty() { "Recordings" } else { s.record_folder.trim() })
+}
+
+/// The free bytes of the disk that recordings go to.
+pub fn space(core: &Core) -> Option<u64> {
+    let s = core.settings();
+    crate::spill::free_space(&Path::new(&s.clips_dir).join(folder_name(&s)))
+}
+
 fn record(core: &Arc<Core>, run: &Arc<Run>, ffmpeg: &Path) -> Result<Value, String> {
     let s = core.settings();
     let ext = if s.record_format == "mkv" { "mkv" } else { "mp4" };
-    let folder = util::sanitize_filename(if s.record_folder.trim().is_empty() { "Recordings" } else { s.record_folder.trim() });
+    let folder = folder_name(&s);
     let dir = PathBuf::from(&s.clips_dir).join(&folder);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the folder {}: {e}", dir.display()))?;
+    recend::room_in(&dir)?;
+    let _awake = crate::ffrun::StayAwake::with_the_screen();
     let game = core.game_now();
     let game = if game.eq_ignore_ascii_case("Desktop") { String::new() } else { game };
     let name = format!("{}Recording {}", if game.is_empty() { String::new() } else { format!("{game} ") }, chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
@@ -854,15 +915,22 @@ fn record(core: &Arc<Core>, run: &Arc<Run>, ffmpeg: &Path) -> Result<Value, Stri
         keep_markers(file_s.clone(), game.clone(), move || (!r.stop.load(Ordering::SeqCst)).then(|| r.markers.lock().unwrap().clone()));
     }
     // The picture first: ffmpeg reads its start before it opens the sound's sockets.
-    let wrote_any = Arc::new(AtomicBool::new(false));
+    let (wrote_any, taken) = (Arc::new(AtomicBool::new(false)), Arc::new(Taken::default()));
     let video = {
-        let (core, run, wrote) = (core.clone(), run.clone(), wrote_any.clone());
+        let (core, run, wrote, taken) = (core.clone(), run.clone(), wrote_any.clone(), taken.clone());
         let stdin = child.stdin.take().ok_or("ffmpeg has no input")?;
-        std::thread::spawn(move || feed_video(&core, &run, stdin, &wrote))
+        std::thread::spawn(move || {
+            recend::guarded(|| feed_video(&core, &run, stdin, &taken, &wrote)).unwrap_or_else(|e| {
+                // The sound goes on until there is an end.
+                run.end.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(util::now_secs);
+                Err(e)
+            })
+        })
     };
+    let mut stall = Stall::of(taken);
     // ffmpeg connects to each socket in turn.
     let mut socks = Vec::new();
-    let waited = Instant::now();
+    let mut waited = Instant::now();
     let mut why = String::new();
     for (l, title) in listeners.iter().zip(&titles) {
         let _ = l.set_nonblocking(true);
@@ -882,7 +950,13 @@ fn record(core: &Arc<Core>, run: &Arc<Run>, ffmpeg: &Path) -> Result<Value, Stri
                     why = "ffmpeg did not ask for the sound".into();
                     break;
                 }
-                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => {
+                    // It asks once it has a picture, and there is none in a pause and before the split.
+                    if run.presses.paused() || run.waiting.load(Ordering::SeqCst) {
+                        waited = Instant::now();
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
             }
         }
         if !why.is_empty() {
@@ -893,29 +967,34 @@ fn record(core: &Arc<Core>, run: &Arc<Run>, ffmpeg: &Path) -> Result<Value, Stri
         let mut v = run.state.lock().unwrap().clone();
         v["state"] = json!("on");
         set(core, run, v);
-        feed_audio(core, run, &mut sound, socks);
+        let room = Room::watch(&dir);
+        feed_audio(core, run, &mut sound, socks, &mut || {
+            if room.low() && end_run(core, run) {
+                why = recend::LOW.into();
+            }
+            stall.over(run.end.lock().unwrap().is_some())
+        });
     } else {
         run.stop.store(true, Ordering::SeqCst);
         drop(socks);
     }
-    let video_end = video.join().unwrap_or_else(|_| Err("the picture's thread failed".into()));
-    let until = Instant::now() + Duration::from_secs(60);
-    while child.try_wait().ok().flatten().is_none() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
+    if stall.kills(&mut child, &video, || run.end.lock().unwrap_or_else(|e| e.into_inner()).is_some()) && why.is_empty() {
+        why = recend::STALLED.into();
     }
-    if child.try_wait().ok().flatten().is_none() {
-        let _ = child.kill();
-    }
+    let video_end = video.join().unwrap_or_else(|_| Err(recend::BROKE.into()));
     let _ = child.wait();
     let stderr = said.and_then(|h| h.join().ok()).unwrap_or_default();
     if let Err(e) = &video_end {
         if why.is_empty() {
-            why = e.clone();
+            why = recend::reason(e.clone(), &String::from_utf8_lossy(&stderr));
         }
     }
     let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
     if size == 0 || !wrote_any.load(Ordering::SeqCst) {
         let _ = std::fs::remove_file(&file);
+        if crate::ffrun::disk_full(&String::from_utf8_lossy(&stderr)) {
+            return Err(crate::ffrun::DISK_FULL.into());
+        }
         let said = util::last_lines(&stderr, 2);
         return Err(if why.is_empty() { format!("ffmpeg could not write the recording: {said}") } else if said.is_empty() { why } else { format!("{why}: {said}") });
     }
@@ -924,7 +1003,7 @@ fn record(core: &Arc<Core>, run: &Arc<Run>, ffmpeg: &Path) -> Result<Value, Stri
     let markers = run.markers.lock().unwrap().clone();
     let secs = run.rec_time(run.end.lock().unwrap().unwrap_or_else(util::now_secs));
     list(core, ffmpeg, &file, &folder, &game, secs, &markers);
-    util::log(&format!("recording: ended, {:.0} s, {} MB, {} marker(s){}", secs, size / 1_000_000, markers.len(), if why.is_empty() { String::new() } else { format!(" ({why})") }));
+    util::log(&format!("recording: ended, {:.0} s, {} MB, {} marker(s){}", secs, size / 1_000_000, markers.len(), if why.is_empty() { String::new() } else { format!(" ({why}; ffmpeg said: {})", util::last_lines(&stderr, 1)) }));
     let state = if why.is_empty() { "done" } else { "failed" };
     Ok(json!({ "state": state, "file": file_s, "started": started, "ended": util::unix_ms(), "secs": secs, "markers": markers.len(), "note": why, "folder": folder }))
 }
@@ -987,7 +1066,7 @@ pub(crate) fn list(core: &Arc<Core>, ffmpeg: &Path, file: &Path, folder: &str, g
             if !told.in_desktop.is_empty() {
                 core.lib.lock().unwrap().update(&id, |c| c.in_desktop = told.in_desktop.clone());
             }
-            if !known && markers.is_empty() && told.left_out.is_empty() {
+            if !known && markers.is_empty() && told.left_out.is_empty() && is_mkv(file) {
                 return nothing_owed();
             }
             id
@@ -1159,6 +1238,10 @@ fn finish_whole(core: &Core, ffmpeg: &Path, owed: &Owed) -> bool {
     }
 }
 
+fn is_mkv(file: &Path) -> bool {
+    file.extension().is_some_and(|e| e.eq_ignore_ascii_case("mkv"))
+}
+
 const COPY_MARGIN: u64 = 256 << 20;
 
 enum Left {
@@ -1184,10 +1267,29 @@ fn finish_one(core: &Core, ffmpeg: &Path, owed: &Owed) -> Left {
     if !file.is_file() {
         return Left::Later;
     }
+    let mut left_out = Vec::new();
+    let in_place = !is_mkv(&file) && {
+        let copy = Copying::of(&clip.id);
+        let stop = || copy.1.load(Ordering::SeqCst) || closing();
+        // Another program can hold the file for a moment.
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            match crate::mp4end::finish(&file, &owed.markers, &owed.left_out, &stop) {
+                Ok(done) => break done.map(|names| left_out = names).is_some(),
+                Err(_) if stop() => return Left::Again,
+                Err(e) if Instant::now() > until || e.kind() == std::io::ErrorKind::StorageFull => {
+                    util::log(&format!("recording: {} is finished later: {e}", file.display()));
+                    return Left::Later;
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+            }
+        }
+    };
     let stamp = || std::fs::metadata(&file).ok().map(|m| (m.len(), m.modified().ok()));
-    let titles = if owed.left_out.is_empty() { Vec::new() } else { track_names(ffmpeg, &file) };
-    let left_out = titles.iter().any(|t| owed.left_out.contains(t));
-    if !owed.markers.is_empty() || left_out {
+    if !in_place && !owed.left_out.is_empty() {
+        left_out = track_names(ffmpeg, &file).into_iter().filter(|t| owed.left_out.contains(t)).collect();
+    }
+    if !in_place && (!owed.markers.is_empty() || !left_out.is_empty()) {
         let before = stamp();
         let copy = Copying::of(&clip.id);
         let stop = copy.1.clone();
@@ -1210,7 +1312,7 @@ fn finish_one(core: &Core, ffmpeg: &Path, owed: &Owed) -> Left {
                 if stamp() != before {
                     break Left::Later;
                 }
-                if left_out {
+                if !left_out.is_empty() {
                     // The editor keeps the tracks it read, by their number, until the file is newer.
                     let _ = std::fs::File::options().write(true).open(&part).and_then(|f| f.set_modified(std::time::SystemTime::now()));
                 }
@@ -1238,8 +1340,8 @@ fn finish_one(core: &Core, ffmpeg: &Path, owed: &Owed) -> Left {
             c.in_desktop = owed.in_desktop.clone();
         }
     });
-    if left_out {
-        util::log(&format!("recording: left out of the file, never captured: {}", titles.iter().filter(|t| owed.left_out.contains(t)).cloned().collect::<Vec<_>>().join(", ")));
+    if !left_out.is_empty() {
+        util::log(&format!("recording: left out of the file, never captured: {}", left_out.join(", ")));
     }
     Left::Nothing
 }
@@ -1284,11 +1386,10 @@ fn finished_copy(ffmpeg: &Path, file: &Path, markers: &[f64], left_out: &[String
     }
     let dur = crate::library::probe(ffmpeg, file, false).map(|p| p.duration).filter(|d| *d > 0.0).unwrap_or(markers.last().copied().unwrap_or(0.0) + 1.0);
     let mut meta = String::from(";FFMETADATA1\n");
-    let mut at: Vec<f64> = markers.to_vec();
-    at.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    for (i, t) in at.iter().enumerate() {
-        let end = at.get(i + 1).copied().unwrap_or(dur).max(*t + 0.001);
-        meta.push_str(&format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle=Marker {}\n", (t * 1000.0) as i64, (end * 1000.0) as i64, i + 1));
+    let at = crate::mp4end::chapters(markers, !is_mkv(file));
+    for (i, (t, name)) in at.iter().enumerate() {
+        let end = at.get(i + 1).map_or((dur * 1000.0) as u32, |next| next.0).max(t + 1);
+        meta.push_str(&format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={t}\nEND={end}\ntitle={name}\n"));
     }
     let meta_file = util::tmp_dir().join(format!("{}_chapters.txt", util::new_id()));
     std::fs::write(&meta_file, meta).map_err(|e| e.to_string())?;
@@ -1307,10 +1408,7 @@ fn finished_copy(ffmpeg: &Path, file: &Path, markers: &[f64], left_out: &[String
     }
     args.extend(streams.iter().map(String::as_str));
     args.extend(["-map_metadata", "0", "-c", "copy", "-progress", "pipe:1"]);
-    // Fragmented, as the recording was written: +faststart makes ffmpeg write the whole file a second time.
-    if ext == "mp4" {
-        args.extend(["-movflags", "+frag_keyframe+empty_moov+default_base_moof"]);
-    }
+    // An ordinary MP4 with its index at the end: +faststart makes ffmpeg write the whole file a second time.
     args.extend(["-f", format]);
     let mut args: Vec<String> = args.into_iter().map(String::from).collect();
     args.push(text(&tmp));
@@ -1350,10 +1448,18 @@ pub fn self_test(report_path: &str) {
     check("ts: a time is written and read back, marker bits kept", read_ts33(&p) == 123_456_789 && p[0] & 0xf1 == 0x21 && p[2] & 1 == 1 && p[4] & 1 == 1, format!("{p:?}"));
     check("ts: moved across the 33-bit wrap and back", moved(WRAP - 90_000, (WRAP - 90_000) as f64 / 90_000.0, 2.0) == 90_000 && moved(90_000, (WRAP + 90_000) as f64 / 90_000.0, -2.0) == WRAP - 90_000, String::new());
 
-    let behind = Run::new(false);
-    behind.changes.lock().unwrap().extend([(1.0, true), (3.0, false), (5.0, true)]);
-    let states: Vec<Option<bool>> = [0.5, 1.5, 2.5, 3.5, 4.5].iter().map(|at| behind.paused_by(*at)).collect();
-    check("pause: a pause that ended before the picture reached it still counts", states == [None, Some(true), None, Some(false), None] && behind.changes.lock().unwrap().len() == 1, format!("{states:?}"));
+    let presses = Presses(Mutex::new(vec![1.0, 3.0, 5.0]));
+    let spans = [0.5, 2.0, 5.5].map(|base| presses.spans(base));
+    check("pause: what is recorded is what lies between the presses", spans == [vec![(0.5, 1.0), (3.0, 5.0)], vec![(3.0, 5.0)], vec![]], format!("{spans:?}"));
+    let now = util::now_secs();
+    let resumed = |at: f64| {
+        let presses = Presses(Mutex::new(vec![now - 5.0, now - 0.5]));
+        let waits = presses.open_until(now - 3.0);
+        presses.picture(now - 3.0, at);
+        (waits < now, presses.spans(now - 9.0)[1].0)
+    };
+    check("pause: a moving picture goes on with its next piece, a still one at the press", resumed(now) == (true, now) && resumed(now + 1.4) == (true, now - 0.5), format!("{:?}", (now, resumed(now), resumed(now + 1.4))));
+    check("pause: the time in a recording leaves the pauses out", [0.75, 2.0, 4.0, 9.0].map(|t| rec_time(&spans[0], t)) == [0.25, 0.5, 1.5, 2.5], String::new());
 
     let core = Core::new();
     let clips = util::data_dir().join("longrec-test-clips");
@@ -1367,6 +1473,7 @@ pub fn self_test(report_path: &str) {
         s.game_audio = false;
         s.record_tracks = true;
         s.record_format = "mp4".into();
+        s.sound_volume = 0;
     }
     let Some(ffmpeg) = util::find_exe(&core.settings().ffmpeg_path, "ffmpeg") else {
         check("ffmpeg is there", false, String::new());
@@ -1382,6 +1489,16 @@ pub fn self_test(report_path: &str) {
         .unwrap_or(false);
     let ts = std::fs::read(&src).unwrap_or_default();
     check("a test capture is made", made && ts.len() > TS * 100, String::new());
+    let begins = |data: &[u8]| -> Vec<f64> {
+        let first = |p: &&[u8]| ((p[1] as u16 & 0x1f) << 8) | p[2] as u16 == VIDEO_PID && p[1] & 0x40 != 0;
+        data.chunks_exact(TS).filter(first).map(|p| read_ts33(&p[4 + if p[3] & 0x20 != 0 { 1 + p[4] as usize } else { 0 } + 9..]) as f64 / 90_000.0).collect()
+    };
+    let (all, mut cut) = (begins(&ts), ts.clone());
+    cut_ts(&mut cut, all[0], all[50] - 0.001);
+    let mut whole = ts.clone();
+    cut_ts(&mut whole, all[0], f64::INFINITY);
+    check("pause: the pictures after the press are taken out of their group", begins(&cut) == all[..50] && whole.len() == ts.len(), format!("{} of {}", begins(&cut).len(), all.len()));
+    crate::mp4end::test(&ffmpeg, &util::data_dir().join("longrec-test-mp4"), &mut check);
     let dir = util::data_dir().join("longrec-test-buf");
     let _ = std::fs::create_dir_all(&dir);
     let cfg = crate::recorder::CaptureCfg { ffmpeg: None, monitor: 0, width: 320, height: 180, scaled: false, fps: 30, hz: 60, quality: "high".into(), bitrate: 0, encoder: "x264".into(), method: "wgc".into(), cursor: true, desktop_audio: false, mic: false, max_secs: 35.0, buffer: "ram".into(), buffer_ram_secs: 30.0, buffer_dir: dir.clone(), window: 0, game: false, light: false };
@@ -1460,7 +1577,7 @@ pub fn self_test(report_path: &str) {
     let rising = times.windows(2).filter(|w| w[1] <= w[0]).count();
     check("record: one timeline (the second run does not go back to 0)", !times.is_empty() && rising == 0 && times.last().is_some_and(|t| *t > 3.5), format!("{} back steps, last {:?}", rising, times.last()));
     let chapters = probe("chapter=start_time");
-    check("record: the marker is a chapter", chapters.lines().count() == 1, chapters.replace('\n', " | "));
+    check("record: the marker is a chapter", chapters.lines().filter_map(|l| l.trim_end_matches(',').parse::<f64>().ok()).collect::<Vec<_>>().as_slice().split_first().is_some_and(|(start, marks)| *start == 0.0 && marks.len() == 1 && marks[0] > 2.0), chapters.replace('\n', " | "));
     let tracks = util::hidden_cmd(&ffprobe).args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index:stream_tags", "-of", "csv=p=0"]).arg(&file).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     check("record: the microphone alone is one track, named", tracks.lines().count() == 1 && tracks.contains("Microphone"), tracks.replace('\n', " | "));
     let loud = util::hidden_cmd(&ffmpeg).args(["-hide_banner", "-nostats", "-i"]).arg(&file).args(["-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"]).output().map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_default();
@@ -1536,8 +1653,28 @@ pub fn self_test(report_path: &str) {
         check("pause: sound as long as the picture", (v1 - a1).abs() < 0.5, format!("{v1:.2} / {a1:.2}"));
         check("split: the second file starts at its own 0 and runs on", v2 > 1.5 && gap2 < 0.2 && back2 == 0 && (v2 - a2).abs() < 0.5 + late, format!("{v2:.2} / {a2:.2} s, step {gap2:.3}, fed {late:.2} s late"));
     }
-    test_tracks(&core, &ffmpeg, &ts, cfg2, &mut check);
+    test_pause(&core, &ffmpeg, &ts, cfg2.clone(), &mut check);
+    test_tracks(&core, &ffmpeg, &ts, cfg2.clone(), &mut check);
     core.rec.stop();
+    core.rec.test_no_devices();
+    core.rec.start(vec![cfg2]);
+    let before = crate::sound::failed_plays();
+    let mut begun = Ok(json!({}));
+    for (i, chunk) in ts.chunks_exact(TS).collect::<Vec<_>>().chunks((ts.len() / TS / 80).max(1)).enumerate().take(50) {
+        core.rec.test_push(&chunk.concat(), util::now_secs(), i == 0, &tone(440.0, i * 4800, 4800));
+        std::thread::sleep(Duration::from_millis(100));
+        if i == 6 {
+            begun = start(&core);
+        }
+    }
+    let on = status()["state"] == "on";
+    core.rec.stop();
+    let until = Instant::now() + Duration::from_secs(20);
+    while recording() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let heard = crate::sound::failed_plays() - before;
+    check("record: one that ends by itself is heard once", on && !recording() && status()["state"] == "failed" && heard == 1, format!("{begun:?}, heard {heard}, {}", status()));
     check("record: with clipping paused it says why", start(&core).is_err_and(|e| e.contains("paused")), String::new());
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_file(&src);
@@ -1550,6 +1687,90 @@ fn tone(hz: f64, from: usize, frames: usize) -> Vec<i16> {
     (from..from + frames).flat_map(|k| [((k as f64 / RATE as f64 * hz * std::f64::consts::TAU).sin() * 6000.0) as i16; 2]).collect()
 }
 
+/// The level in dB of one tone in one track, for each piece of that many frames at 16 kHz.
+fn levels_of(ffmpeg: &Path, file: &str, track: usize, hz: u32, piece: usize) -> Vec<f64> {
+    let args = ["-v", "error", "-nostdin", "-i", file, "-map", &format!("0:a:{track}"), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"].map(String::from);
+    let pcm: Vec<f64> = util::hidden_cmd(ffmpeg).args(args).output().map(|o| o.stdout).unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f64 / 32768.0).collect();
+    let at = |part: &[f64], f: fn(f64) -> f64| part.iter().enumerate().map(|(i, x)| x * f(i as f64 / 16_000.0 * hz as f64 * std::f64::consts::TAU)).sum::<f64>() / part.len() as f64 * 2.0;
+    pcm.chunks_exact(piece).map(|part| tracks::db(at(part, f64::sin).hypot(at(part, f64::cos)))).collect()
+}
+
+/// The microphone hears 440 Hz while it records, 1500 Hz from the press of Pause on, and 700 Hz from Resume on.
+fn test_pause(core: &Arc<Core>, ffmpeg: &Path, ts: &[u8], cfg: crate::recorder::CaptureCfg, check: &mut dyn FnMut(&str, bool, String)) {
+    let pieces: Vec<Vec<u8>> = ts.chunks_exact(TS).collect::<Vec<_>>().chunks((ts.len() / TS / 80).max(1)).map(|c| c.concat()).collect();
+    let split_first = std::cell::Cell::new(false);
+    // The picture moves for `moves` tenths of a second, the pause is pressed after 2.4 s and lasts 3 s.
+    let recorded = |moves: usize, resume: bool, denoise: bool| -> (String, f64) {
+        core.settings.lock().unwrap().mic_denoise = denoise;
+        core.rec.stop();
+        core.rec.test_no_devices();
+        core.rec.start(vec![cfg.clone()]);
+        let (mut hz, mut begun, mut kept) = (440.0, Instant::now(), 0.0);
+        let began = Instant::now();
+        for i in 0..if resume { 78 } else { 54 } {
+            match i {
+                4 => {
+                    let _ = start(core);
+                    begun = Instant::now();
+                }
+                23 if split_first.get() => drop(split(core)),
+                24 => {
+                    let _ = pause(core);
+                    kept += begun.elapsed().as_secs_f64();
+                    hz = 1500.0;
+                }
+                54 => {
+                    let _ = pause(core);
+                    begun = Instant::now();
+                    hz = 700.0;
+                }
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(100 * (i as u64 + 1)).saturating_sub(began.elapsed()));
+            let picture: &[u8] = if i < moves { &pieces[i % pieces.len()] } else { &[] };
+            core.rec.test_push(picture, util::now_secs(), i == 0, &tone(hz, i * 4800, 4800));
+        }
+        stop(core);
+        if resume {
+            kept += begun.elapsed().as_secs_f64();
+        }
+        let until = Instant::now() + Duration::from_secs(60);
+        while (recording() || at_work()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        core.settings.lock().unwrap().mic_denoise = false;
+        (status()["file"].as_str().unwrap_or("").to_string(), kept)
+    };
+    let top = |v: &[f64]| v.iter().copied().fold(-120.0, f64::max);
+    // What is pressed right after a split is for the recording that still waits for its end too.
+    let _ = std::fs::remove_dir_all(PathBuf::from(&core.settings().clips_dir).join("Split"));
+    core.settings.lock().unwrap().record_folder = "Split".into();
+    split_first.set(true);
+    recorded(20, false, false);
+    split_first.set(false);
+    core.settings.lock().unwrap().record_folder = "Recordings".into();
+    let parts: Vec<String> = std::fs::read_dir(PathBuf::from(&core.settings().clips_dir).join("Split")).into_iter().flatten().flatten().map(|e| e.path().to_string_lossy().into_owned()).collect();
+    let loud: Vec<(f64, f64)> = parts.iter().map(|f| (top(&levels_of(ffmpeg, f, 0, 440, 1600)), top(&levels_of(ffmpeg, f, 0, 1500, 1600)))).collect();
+    check("split of a still picture, then stop: one file with all of it, and no failure", parts.len() == 1 && status()["state"] != "failed", format!("{parts:?}, {}", status()));
+    check("pause, right after a split: nothing said in the pause is in either file", loud.iter().any(|l| l.0 > -20.0) && loud.iter().all(|l| l.1 < -40.0), format!("440 and 1500 Hz {loud:.0?} dB, {}", status()));
+    for (name, moves, resume, denoise) in [("a still picture, then stop", 20, false, false), ("a still picture, then resume", 20, true, false), ("a still picture and noise suppression", 20, true, true), ("a moving picture", 78, true, false)] {
+        let (file, kept) = recorded(moves, resume, denoise);
+        let heard = |hz: u32| levels_of(ffmpeg, &file, 0, hz, 1600);
+        let (before, during, after) = (heard(440), heard(1500), heard(700));
+        check(&format!("pause, {name}: nothing said in the pause is in the file"), !during.is_empty() && top(&during) < -40.0, format!("1500 Hz {during:.0?} dB"));
+        check(&format!("pause, {name}: what was said before it is there"), denoise || top(&before) > -20.0, format!("440 Hz {before:.0?} dB"));
+        if resume {
+            // 0.1 s at each end can be cut in the middle.
+            let there = after.iter().filter(|l| **l > -25.0).count();
+            check(&format!("pause, {name}: all that is said from Resume on is there"), denoise || there >= if moves < 78 { 21 } else { 12 }, format!("700 Hz {after:.0?} dB"));
+        }
+        let long = before.len() as f64 / 10.0;
+        check(&format!("pause, {name}: as long as what was recorded"), long > kept - 1.3 && long < kept + 1.2, format!("{long:.1} s of {kept:.1} s"));
+        let pictures: usize = util::hidden_cmd(ffmpeg).args(["-v", "error", "-i", &file, "-map", "0:v", "-c", "copy", "-f", "framecrc", "-"]).output().map_or(0, |o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.starts_with("0,")).count());
+        check(&format!("pause, {name}: it has its pictures"), pictures > 40, format!("{pictures}"));
+    }
+}
+
 /// The microphone is on in all of these and hears 440 Hz, the game plays 900 Hz, and Discord never runs.
 fn test_tracks(core: &Arc<Core>, ffmpeg: &Path, ts: &[u8], cfg: crate::recorder::CaptureCfg, check: &mut dyn FnMut(&str, bool, String)) {
     let wait = |what: &dyn Fn() -> bool, secs: u64| {
@@ -1559,13 +1780,7 @@ fn test_tracks(core: &Arc<Core>, ffmpeg: &Path, ts: &[u8], cfg: crate::recorder:
         }
         what()
     };
-    // Each second's level in dB of one tone in one track.
-    let levels = |file: &str, track: usize, hz: u32| -> Vec<f64> {
-        let args = ["-v", "error", "-nostdin", "-i", file, "-map", &format!("0:a:{track}"), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"].map(String::from);
-        let pcm: Vec<f64> = util::hidden_cmd(ffmpeg).args(args).output().map(|o| o.stdout).unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f64 / 32768.0).collect();
-        let at = |part: &[f64], f: fn(f64) -> f64| part.iter().enumerate().map(|(i, x)| x * f(i as f64 / 16_000.0 * hz as f64 * std::f64::consts::TAU)).sum::<f64>() / part.len() as f64 * 2.0;
-        pcm.chunks_exact(16_000).map(|part| tracks::db(at(part, f64::sin).hypot(at(part, f64::cos)))).collect()
-    };
+    let levels = |file: &str, track: usize, hz: u32| levels_of(ffmpeg, file, track, hz, 16_000);
     let top = |v: &[f64]| v.iter().copied().fold(-120.0, f64::max);
     let lengths = |file: &str| -> Vec<f64> { (0..track_names(ffmpeg, Path::new(file)).len()).map(|i| {
         let args = ["-v", "error", "-nostdin", "-i", file, "-map", &format!("0:a:{i}"), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"].map(String::from);
@@ -1642,7 +1857,7 @@ fn test_tracks(core: &Arc<Core>, ffmpeg: &Path, ts: &[u8], cfg: crate::recorder:
         let long = lengths(late);
         check(&format!("tracks, {format}: all of one length"), !long.is_empty() && long.iter().all(|l| (l - long[0]).abs() < 0.03 && *l > 4.0), format!("{long:.2?} s"));
         let chapters = chapters_of(ffmpeg, late);
-        check(&format!("tracks, {format}: the marker is still there"), chapters == 1, format!("{chapters}"));
+        check(&format!("tracks, {format}: the marker is still there"), chapters == if format == &"mp4" { 2 } else { 1 }, format!("{chapters}"));
         check(&format!("tracks, {format}: a game that never was heard leaves the microphone alone, and no copy of it"), names(never) == ["Microphone"] && top(&levels(never, 0, 440)) > -20.0, format!("{:?}", names(never)));
     }
     check("tracks: separate tracks off gives one mix", names(&single) == [MIX] && top(&levels(&single, 0, 440)) > -20.0, format!("{:?}", names(&single)));
@@ -1745,5 +1960,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(waiting.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn each_piece_has_as_many_samples_as_are_kept_for_its_time() {
+        let mut ring = crate::audio::AudioRing::new();
+        ring.configure(RATE, 60.0);
+        (1..=4_000).for_each(|k| ring.push(&[7; 960], 100.004_321_7 + k as f64 / 100.0));
+        // Three pauses, at the times of pictures.
+        let spans = [(101.012_345_6, 107.000_010_3), (109.3, 109.300_01), (110.033_333_3, 118.516_674_9), (120.500_005_2, f64::INFINITY)];
+        let (mut from, mut all) = (101.012_345_6, 0);
+        for block in [0.040_1, 0.041_333_3, 0.052_7].iter().cycle() {
+            let to = whole(from + block);
+            for (a, b, frames) in pieces(&spans, from, to) {
+                assert_eq!(ring.slices(&[(a, b)]).unwrap().data.len(), frames * 2, "{a} to {b}");
+                all += frames;
+            }
+            from = to;
+            if from > 139.0 {
+                break;
+            }
+        }
+        let off = all as f64 - rec_time(&spans, from) * RATE as f64;
+        assert!(off.abs() < 3.0, "{off} samples off after three pauses");
     }
 }

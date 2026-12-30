@@ -210,6 +210,10 @@ fn system_text(core: &Core) -> String {
     if !preview.is_empty() {
         lines.push(preview);
     }
+    let stage = crate::stage::run::last();
+    if !stage.is_empty() {
+        lines.push(stage);
+    }
     let encoder_note = crate::recorder::encoder_note("en");
     if !encoder_note.is_empty() {
         lines.push(format!("Encoder: {encoder_note}"));

@@ -43,10 +43,13 @@ const hot = rs("hotkeys.rs");
 const fn = hot.slice(hot.indexOf("pub fn vk_from_code"), hot.indexOf("pub fn set_binds"));
 const named = [...fn.matchAll(/^\s*"([A-Za-z]+)" => 0x/gm)].map((m) => m[1]);
 const typing = [...rs("keymap.rs").matchAll(/^\s*\("([A-Za-z0-9]+)", 0x[0-9A-F]+, 0x[0-9A-F]+\),/gm)].map((m) => m[1]);
-const backend = [...named, ...typing, ...Array.from({ length: 24 }, (_, i) => `F${i + 1}`), ...Array.from({ length: 10 }, (_, i) => `Numpad${i}`)];
+const mouse = [...(/^const MOUSE.*$/m.exec(hot) || [""])[0].matchAll(/"(\w+)"/g)].map((m) => m[1]);
+eq("the backend's mouse buttons: the middle and both side ones", mouse.join(), "Mouse3,Mouse4,Mouse5");
+eq("a side button's label", keyLabelFrom("Mouse4", SV), "Mouse 4");
+const backend = [...named, ...mouse, ...typing, ...Array.from({ length: 24 }, (_, i) => `F${i + 1}`), ...Array.from({ length: 10 }, (_, i) => `Numpad${i}`)];
 check("backend lists were read", named.length > 15 && typing.length === 48, `${named.length} named, ${typing.length} typing`);
 check("every backend key is accepted by the page", backend.every(kbKeyOk), backend.filter((c) => !kbKeyOk(c)).join(" "));
-const more = ["F0", "F25", "KeyÅ", "Numpad10", "NumpadEnter", "Escape", "ContextMenu", "IntlRo", "NumLock", "MediaPlayPause", "Dead", "å", ""];
+const more = ["F0", "F25", "KeyÅ", "Numpad10", "NumpadEnter", "Escape", "ContextMenu", "IntlRo", "NumLock", "MediaPlayPause", "Dead", "å", "Mouse1", "Mouse2", "Mouse6", ""];
 check("keys the backend cannot hear are not accepted", more.every((c) => !kbKeyOk(c)), more.filter(kbKeyOk).join(" "));
 check("F keys in the backend stop at F24", /\(1\.\.=24\)/.test(fn));
 
@@ -197,6 +200,19 @@ const SHOTS = process.env.SHOTS;
   await page.evaluate(() => { window.__layout = "SV"; });
   await page.waitForFunction(() => document.querySelector(".kb-row .kb-keys")?.textContent.trim() === "´", null, { timeout: 5000 }).catch(() => {});
   eq("back on Swedish: ´ again", await rowText(0), "´");
+
+  const button = (n, mods = {}) => page.evaluate(({ n, mods }) => { const e = new MouseEvent("mousedown", { button: n, bubbles: true, cancelable: true, ...mods }); document.body.dispatchEvent(e); return e.defaultPrevented; }, { n, mods });
+  const unbound = await page.evaluate(() => S.settings.keybinds[0].key);
+  check("a side button outside of choosing a key does nothing", !(await button(3)) && (await page.evaluate(() => S.settings.keybinds[0].key)) === unbound);
+  await page.evaluate(() => document.querySelector('.kb-row [data-act="capture"]').click());
+  await page.waitForFunction(() => S.capturing !== null);
+  await button(0);
+  check("the left button is no key", (await page.evaluate(() => S.capturing)) === 0);
+  await button(3, { ctrlKey: true });
+  await sleep(150);
+  eq("a side button becomes the key", await page.evaluate(() => { const k = S.settings.keybinds[0]; return `${k.ctrl} ${k.key} ${S.capturing}`; }), "true Mouse4 null");
+  eq("the row shows it", await rowText(0), "CtrlMouse 4");
+  eq("without a warning", await rowWarn(0), "");
 
   // AltGr is Ctrl + Alt on Windows.
   await bind(0, "Digit2", "@", { ctrlKey: true, altKey: true });

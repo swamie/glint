@@ -36,15 +36,16 @@ function lines(args, files) {
     const option = /^-[a-z]/i.test(a) && !["-ss", "-t", "-i", "-reinit_filter", "-threads", "-loop", "-framerate", "-f", "-pattern_type", "-stream_loop", "-ignore_loop"].includes(a);
     text += `${option || (args[i - 2] === "-i" && !option) ? "\n" : " "}${a}`;
   });
-  for (const [token, file] of Object.entries(files)) text = text.split(file).join(token);
+  for (const [token, file] of Object.entries(files)) text = text.split(file).join(token).split(file.replaceAll("\\", "/")).join(token);
+  text = text.replace(/<tmp>\\[^ \n]*/g, (p) => p.replaceAll("\\", "/"));
   return text.replace(/\d+-\d+(?=-cut\.png|\.pgm)/g, (x) => `<id${nth(ids, x)}>`).replace(/\bgw([abhso])(\d+)\b/g, (_, k, n) => `gw${k}${nth(glow, n)}`).trim();
 }
 
 function made(tool, work) {
   const png = once(path.join(work, "box.png"), (f) => ffmpeg("-f", "lavfi", "-i", "color=black@0:s=1280x720,format=rgba,drawbox=x=200:y=100:w=300:h=80:color=white:t=fill:replace=1", "-frames:v", "1", f));
   const files = { "{png}": png, "{clip}": stillClip(work) };
-  const text = Object.entries(files).reduce((t, [token, file]) => t.split(token).join(file), fs.readFileSync(EDITS, "utf8"));
-  const all = tool.args(files["{clip}"], JSON.parse(text));
+  const text = Object.entries(files).reduce((t, [token, file]) => t.split(token).join(file.replaceAll("\\", "/")), fs.readFileSync(EDITS, "utf8"));
+  const all = tool.args(files["{clip}"].replaceAll("\\", "/"), JSON.parse(text));
   return new Map(Object.entries(all).map(([name, args]) => [name, lines(args, files)]));
 }
 

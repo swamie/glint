@@ -3,9 +3,12 @@ use crate::pulse as cpal;
 use crate::audio::AudioRing;
 use crate::core::Core;
 use crate::ffrun::live_args;
-use crate::onair::{feeder, hub, rate, retry, rtmp, site, sound};
+use crate::heard::{Gate, Heard};
+use crate::onair::{feeder, hub, rate, retry, rtmp, site, sound, ways};
 use crate::plugins::Proc;
 use crate::procaudio::Role;
+use crate::recend;
+use crate::samples::{longer, paced, whole, Limiter, Mono, Resampler, RATE};
 use crate::util;
 use crate::win::{self, WinInfo};
 use serde::{Deserialize, Serialize};
@@ -41,6 +44,12 @@ pub struct Source {
     pub encoder: String,
     /// The frames go into a filter graph of the plugin's own (a scene): plain BGRA in memory, any size.
     pub raw: bool,
+    /// Glint's own: as few pictures as will do (the setting "Lighter capture").
+    #[serde(skip)]
+    pub light: bool,
+    /// Glint's own: the encoder cannot take the pictures from the card they were captured on.
+    #[serde(skip)]
+    pub memory: bool,
 }
 
 /// One part of the sound. `gain`: 1 = as it is, 0 = silent, up to 2.
@@ -49,6 +58,10 @@ pub struct Source {
 pub struct Tap {
     pub on: bool,
     pub gain: f32,
+    /// Silent, but still captured: a device that is opened again misses the first word.
+    pub muted: bool,
+    /// The microphone, with push to talk on and its key up.
+    pub closed: bool,
     /// A device's name; "" = the Windows default. Desktop and microphone only.
     pub device: String,
     /// A program's file name ("Discord.exe"). `apps` only.
@@ -61,13 +74,17 @@ pub struct Tap {
     pub own: bool,
 }
 
-/// The filters on one sound source (Glint 2.3), in this order: noise suppression, noise gate,
+/// The filters on one sound source (Glint 2.3), in this order: noise suppression, gain, noise gate,
 /// compressor, limiter, then the source's volume. `delay_ms` holds it back to meet the picture
-/// (a camera's lag, a Bluetooth microphone).
+/// (a camera's lag), or brings it forward (a Bluetooth microphone is late).
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Fx {
+    /// Both sides as one, before everything else.
+    pub mono: bool,
     pub denoise: bool,
+    /// Louder or quieter by this, -30 to 30 dB (Glint 2.7.8).
+    pub gain_db: f32,
     /// Silent below this level (dBFS); open again above it.
     pub gate: bool,
     pub gate_db: f32,
@@ -83,10 +100,21 @@ pub struct Fx {
 
 impl Fx {
     fn active(&self) -> bool {
-        self.denoise || self.gate || self.comp || self.limit || self.delay_ms > 0.5
+        self.mono || self.denoise || self.gain_db != 0.0 || self.gate || self.comp || self.limit || self.delay_ms.abs() > 0.5
+    }
+    fn delay(&self) -> f64 {
+        whole(self.delay_ms.clamp(-SOONEST_MS, 2000.0) as f64 / 1000.0)
     }
     fn shift(&self) -> f64 {
-        (if self.denoise { DN_LAG } else { 0.0 }) - (self.delay_ms.clamp(0.0, 2000.0) as f64 / 1000.0)
+        (if self.denoise { DN_LAG } else { 0.0 }) - self.delay()
+    }
+}
+
+impl Tap {
+    fn gate(&self) -> Gate {
+        // The Audio settings' faders go up to 12 dB, the mixer's to 2.
+        let gain = if self.on && !self.muted && self.gain.is_finite() { self.gain.clamp(0.0, if self.own { 4.0 } else { 2.0 }) } else { 0.0 };
+        Gate { gain, closed: self.closed }
     }
 }
 
@@ -131,6 +159,7 @@ pub struct Media {
     pub file: String,
     pub on: bool,
     pub gain: f32,
+    pub muted: bool,
     /// Over and over, as its picture.
     #[serde(rename = "loop")]
     pub looped: bool,
@@ -141,13 +170,19 @@ pub struct Media {
 pub struct Spec {
     /// One place to send to, as in `outs`: from before there were several. One that ends in "null -" sends nowhere.
     pub send: Vec<String>,
-    /// The arguments of the ffmpeg that makes the picture. "{kbps:6000}" is a bitrate Glint may lower when the internet
-    /// is slow. "{source}" is the capture, as a filter chain that ends in frames the encoder
-    /// named in `source.encoder` takes; "{t0}" the stream's start in microseconds (for `setpts`).
+    /// The arguments of the ffmpeg that makes the picture. "{kbps@256:6000}" is a bitrate Glint may lower when the
+    /// internet is slow, of the picture with that stream id. "{source}" is the capture, as a filter chain that ends in
+    /// frames the encoder named in `source.encoder` takes; "{t0}" the stream's start in microseconds (for `setpts`).
     pub feed: Vec<String>,
     /// Like `feed`, for as long as that one fails while platforms take the picture: without a camera, a capture or the
     /// graphics card.
     pub stand_in: Vec<String>,
+    /// What takes the place of the graphics card's encoders in `feed` and `spare_feed` where they do not work.
+    pub on_cpu: Vec<ways::OnCpu>,
+    /// The same picture in a way that works on every PC, for when `feed` with `source` fails twice. Empty: there is no
+    /// other way.
+    pub spare_feed: Vec<String>,
+    pub spare_source: Source,
     /// How long a platform is tried again after its connection broke. 0: until the player ends the stream.
     pub retry_secs: Option<u64>,
     /// No lower bitrate when the internet is slow.
@@ -264,6 +299,12 @@ fn places(s: &Spec) -> Vec<Out> {
     let main = (!nowhere).then(|| Out { id: MAIN.into(), args: s.send.clone(), ..Out::default() });
     main.into_iter().chain(s.outs.iter().cloned()).collect()
 }
+fn streams_out(s: &Spec) -> bool {
+    !s.idle && !places(s).is_empty()
+}
+fn needs_awake(s: &Spec) -> bool {
+    streams_out(s) || !s.record.is_empty()
+}
 /// The one place of a run that names it as `send`.
 const MAIN: &str = "main send";
 fn text_name(n: &str) -> bool {
@@ -280,7 +321,7 @@ fn strings(v: &Value) -> Vec<String> {
 pub struct Ctl {
     stop: AtomicBool,
     spec: Mutex<Spec>,
-    audio: Mutex<Audio>,
+    audio: Mutex<Heard<Audio>>,
     /// ("starting" | "live" | "recovering" | "reconnecting", why).
     state: Mutex<(String, String)>,
     restarts: AtomicU32,
@@ -297,9 +338,10 @@ pub struct Ctl {
     missing: Mutex<Vec<String>>,
     /// Programs (meter name, process) whose sound could not be captured on its own.
     unsplit: Mutex<Vec<(String, u32)>>,
-    percent: AtomicU32,
+    share: Mutex<rate::Share>,
     fps: AtomicU32,
     stands_in: AtomicBool,
+    ways: Mutex<ways::Ways>,
     /// The recording as the plugin sees it: { state: "" | "starting" | "on" | "done" | "failed", file, started, note }.
     rec: Mutex<Value>,
     rec_marks: Mutex<(Option<f64>, Vec<f64>)>,
@@ -311,6 +353,8 @@ pub struct Ctl {
     /// Each of `outs` as the plugin sees it: id -> `site::Status`.
     outs: Mutex<Vec<(String, Value)>>,
     fatal: Mutex<Option<String>>,
+    /// Why the picture ended for good, while a recording still wanted it.
+    no_picture: Mutex<String>,
     text_dir: PathBuf,
     texts_written: Mutex<std::collections::BTreeMap<String, String>>,
     images_written: Mutex<std::collections::BTreeMap<String, String>>,
@@ -327,11 +371,12 @@ impl Ctl {
             sounded: Mutex::new(None),
             missing: Mutex::new(Vec::new()),
             unsplit: Mutex::new(Vec::new()),
-            percent: AtomicU32::new(100),
+            share: Mutex::default(),
             fps: AtomicU32::new(0),
             stands_in: AtomicBool::new(false),
+            ways: Mutex::new(ways::Ways::new(&spec.on_cpu)),
             stop: AtomicBool::new(false),
-            audio: Mutex::new(spec.audio.clone()),
+            audio: Mutex::new(Heard::new(spec.audio.clone())),
             spec: Mutex::new(spec),
             state: Mutex::new(("starting".into(), String::new())),
             restarts: AtomicU32::new(0),
@@ -346,6 +391,7 @@ impl Ctl {
             next_sink: AtomicU64::new(1),
             outs: Mutex::new(Vec::new()),
             fatal: Mutex::new(None),
+            no_picture: Mutex::new(String::new()),
             text_dir: std::env::temp_dir().join(format!("glint-live-{}-{}", std::process::id(), util::unix_ms())),
             texts_written: Mutex::new(std::collections::BTreeMap::new()),
             images_written: Mutex::new(std::collections::BTreeMap::new()),
@@ -472,6 +518,21 @@ impl Ctl {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
+    /// One of its threads panicked. A stream goes on without its recording, but nothing goes on without the others.
+    fn broke(&self, core: &Core, thread: &str) {
+        if thread == RECORDER {
+            *self.rec.lock().unwrap_or_else(|e| e.into_inner()) = json!({ "state": "failed", "file": "", "ended": util::unix_ms(), "note": recend::BROKE });
+            recend::by_itself(&core.settings());
+            if self.streamed() {
+                return;
+            }
+        }
+        *self.fatal.lock().unwrap_or_else(|e| e.into_inner()) = Some(recend::BROKE.into());
+        self.stop();
+    }
+    fn streamed(&self) -> bool {
+        !self.spec.lock().unwrap_or_else(|e| e.into_inner()).idle
+    }
     pub fn streams(&self) -> bool {
         !self.stopped() && !self.spec.lock().unwrap().idle
     }
@@ -499,14 +560,17 @@ impl Ctl {
         let (state, note) = self.state.lock().unwrap().clone();
         let levels = self.levels_json();
         let idle = self.spec.lock().unwrap().idle;
+        let on_cpu = Some(self.ways.lock().unwrap().fell()).filter(|e| !e.is_empty()).map_or("", crate::recorder::enc_label);
         let outs: serde_json::Map<String, Value> = self.outs.lock().unwrap().iter().filter(|(k, _)| k != MAIN).cloned().collect();
-        json!({ "state": state, "note": note, "restarts": self.restarts.load(Ordering::Relaxed), "reconnects": self.reconnects.load(Ordering::Relaxed), "showing": *self.showing.lock().unwrap(), "levels": levels, "record": self.rec.lock().unwrap().clone(), "idle": idle, "outs": outs, "percent": self.percent.load(Ordering::Relaxed), "stand_in": self.stands_in.load(Ordering::Relaxed), "missing": *self.missing.lock().unwrap(), "unsplit": self.unsplit_titles(), "fps": self.fps.load(Ordering::Relaxed), "frames": self.hub.pictures() })
+        json!({ "state": state, "note": note, "restarts": self.restarts.load(Ordering::Relaxed), "reconnects": self.reconnects.load(Ordering::Relaxed), "showing": *self.showing.lock().unwrap(), "levels": levels, "record": self.rec.lock().unwrap().clone(), "idle": idle, "outs": outs, "percent": self.share.lock().unwrap().lowest(), "stand_in": self.stands_in.load(Ordering::Relaxed), "on_cpu": on_cpu, "missing": *self.missing.lock().unwrap(), "unsplit": self.unsplit_titles(), "fps": self.fps.load(Ordering::Relaxed), "frames": self.hub.pictures() })
     }
-    /// A plugin's change while live: `audio` takes effect at once, `source` and `feed` with a new feeder.
+    /// A plugin's change while live: `audio` takes effect at once, or from `at` on (the time of the key behind it, as
+    /// the action told it), `source` and `feed` with a new feeder.
     pub fn update(self: &Arc<Self>, v: &Value) {
         if let Ok(a) = serde_json::from_value::<Audio>(v["audio"].clone()) {
             if v["audio"].is_object() {
-                *self.audio.lock().unwrap() = a;
+                let now = util::now_secs();
+                self.audio.lock().unwrap().change(v["at"].as_f64().map_or(now, |at| at.min(now)), a);
             }
         }
         let mut spec = self.spec.lock().unwrap();
@@ -520,6 +584,9 @@ impl Ctl {
         }
         if let Some(feed) = v["feed"].as_array().filter(|a| !a.is_empty()) {
             spec.feed = feed.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+            spec.spare_feed = strings(&v["spare_feed"]);
+            spec.spare_source = serde_json::from_value(v["spare_source"].clone()).unwrap_or_default();
+            spec.on_cpu = serde_json::from_value(v["on_cpu"].clone()).unwrap_or_default();
         }
         if v["stand_in"].is_array() {
             spec.stand_in = strings(&v["stand_in"]);
@@ -606,11 +673,21 @@ fn unix_us() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as i64)
 }
 
+/// The mix is made this long after the sound was heard, and later once a piece arrived later (`Mixer::read_to`).
 const AUDIO_DELAY: f64 = 0.25;
-const RATE: u32 = 48_000;
+/// The hub sends pictures without their sound after 0.7 s.
+const MOST_DELAY: f64 = 0.6;
+/// With noise suppression, which reads 20 ms ahead, this much of `AUDIO_DELAY` can be taken back.
+const SOONEST_MS: f32 = 150.0;
+/// What the monitor plays on a recorded output is heard there this much before it is mixed, so that it is recorded at
+/// its own time: the mix's delay, the monitor's queue and the output's own.
+const MONITOR_AHEAD: f64 = AUDIO_DELAY + 0.05;
 const RING_SECS: f64 = 10.0;
 
 static LAST_ENCODING: Mutex<String> = Mutex::new(String::new());
+
+/// The thread that writes the recording.
+const RECORDER: &str = "live-rec";
 
 static RECORDING: AtomicBool = AtomicBool::new(false);
 static KEY_STOP: Mutex<Option<Instant>> = Mutex::new(None);
@@ -641,7 +718,7 @@ impl Drop for Recording {
 fn play_recording_end(s: &crate::settings::Settings, went_wrong: bool) {
     let by_key = KEY_STOP.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|at| at.elapsed() < Duration::from_secs(10));
     if went_wrong {
-        crate::sound::play_failed(s);
+        recend::by_itself(s);
     } else if by_key {
         crate::sound::play_for(s, crate::sound::Which::RecStop);
     }
@@ -686,12 +763,17 @@ pub fn start(core: &Arc<Core>, plugin: &str, name: &str, spec: Value, quiet: boo
             let _working = crate::update::working();
             let mixer = Mixer::start(&core2, &ctl);
             let done = Arc::new(AtomicBool::new(false));
-            let beside = |name: &str, f: fn(&Arc<Core>, &Arc<Proc>, &Arc<Ctl>, &Path, &Arc<Mixer>, &Arc<AtomicBool>)| {
+            let beside = |name: &'static str, f: fn(&Arc<Core>, &Arc<Proc>, &Arc<Ctl>, &Path, &Arc<Mixer>, &Arc<AtomicBool>)| {
                 let (core, p, ctl, ffmpeg, mixer, done) = (core2.clone(), p2.clone(), ctl.clone(), ffmpeg.clone(), mixer.clone(), done.clone());
-                std::thread::Builder::new().name(name.into()).spawn(move || f(&core, &p, &ctl, &ffmpeg, &mixer, &done)).ok()
+                std::thread::Builder::new().name(name.into()).spawn(move || {
+                    if recend::guarded(|| f(&core, &p, &ctl, &ffmpeg, &mixer, &done)).is_err() {
+                        ctl.broke(&core, name);
+                    }
+                }).ok()
             };
-            let threads = [beside("live-rec", recorder), beside("live-outs", outputs), beside("live-sound", sounds)];
-            let why = pictures(&core2, &p2, &ctl, &ffmpeg);
+            let threads = [beside(RECORDER, recorder), beside("live-outs", outputs), beside("live-sound", sounds)];
+            let why = recend::guarded(|| pictures(&core2, &p2, &ctl, &ffmpeg)).unwrap_or_else(Some);
+            *ctl.no_picture.lock().unwrap() = why.clone().unwrap_or_default();
             let why = why.or_else(|| ctl.fatal.lock().unwrap().take());
             if why.is_some() || ctl.said_goodbye.load(Ordering::SeqCst) {
                 crate::comeback::over();
@@ -706,6 +788,11 @@ pub fn start(core: &Arc<Core>, plugin: &str, name: &str, spec: Value, quiet: boo
             drop(noted);
             mixer.stop.store(true, Ordering::SeqCst);
             let _ = std::fs::remove_dir_all(&ctl.text_dir);
+            // A run that only records has told it already (`recorder`).
+            let told = !ctl.streamed() && ctl.rec.lock().unwrap_or_else(|e| e.into_inner())["state"] == "failed";
+            if why.is_some() && !quiet && !told && ctl.may_sound(false) {
+                recend::by_itself(&core2.settings());
+            }
             crate::plugins::proc_ended(&core2, &p2, quiet, why);
         });
     if let Err(e) = spawned {
@@ -719,7 +806,8 @@ pub fn start(core: &Arc<Core>, plugin: &str, name: &str, spec: Value, quiet: boo
 
 /// The picture's part of the run, on this thread until it ends.
 fn pictures(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path) -> Option<String> {
-    let desk = Desk { core, p, ctl, ffmpeg, refused: Mutex::new(Vec::new()), awake: AtomicU32::new(0), counted: Mutex::new((Instant::now(), 0)), taken: Arc::default() };
+    let desk = Desk { core, p, ctl, ffmpeg, refused: Arc::default(), awake: AtomicBool::new(false), counted: Mutex::new((Instant::now(), 0)), taken: Arc::default(), probed: Mutex::default(), captures: Mutex::default(), careful: AtomicBool::new(false), said: Arc::default() };
+    *CARDS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     desk.keep_in_mind();
     let end = feeder::run(&desk, &ctl.hub);
     crate::ffrun::keep_awake(false, false);
@@ -736,12 +824,19 @@ struct Desk<'a> {
     ctl: &'a Arc<Ctl>,
     ffmpeg: &'a Path,
     /// Game windows that could not be captured.
-    refused: Mutex<Vec<u64>>,
-    awake: AtomicU32,
+    refused: Arc<Mutex<Vec<u64>>>,
+    awake: AtomicBool,
     /// The pictures at the last count, for the frame rate.
     counted: Mutex<(Instant, u64)>,
     /// When each running ffmpeg's first picture was taken, in seconds of the run, by its process id.
     taken: Arc<Mutex<std::collections::HashMap<u32, f64>>>,
+    probed: Mutex<std::collections::HashMap<String, String>>,
+    /// The commands that capture the windows of scenes, by the names `steady::source` gave them.
+    captures: Mutex<std::collections::BTreeMap<String, (u64, crate::steady::Shape, Vec<String>)>>,
+    /// The way past the memory failed on this PC: not for the rest of the run.
+    careful: AtomicBool,
+    /// The last lines of each running ffmpeg by its process id, and whether it has said its last.
+    said: Arc<Mutex<std::collections::HashMap<u32, (Vec<String>, bool)>>>,
 }
 
 impl Desk<'_> {
@@ -759,12 +854,102 @@ impl Desk<'_> {
         }
     }
 
-    /// Neither the PC nor a captured screen may fall asleep under a stream.
+    /// ffprobe's words about a video of the scene, asked once.
+    fn probed(&self, file: &str) -> String {
+        let mut known = self.probed.lock().unwrap();
+        if let Some(said) = known.get(file) {
+            return said.clone();
+        }
+        let ask = |exe: PathBuf| util::hidden_cmd(&exe).args(crate::onair::media::PROBE_ALPHA).arg(file).stdin(Stdio::null()).stderr(Stdio::null()).output().ok();
+        let said = crate::library::ffprobe_for(self.ffmpeg).and_then(ask).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        known.insert(file.to_string(), said.clone());
+        said
+    }
+
+    /// The feeder's arguments, what they show and where from. `cpu`: with every encoder on the processor.
+    fn args(&self, share: rate::Share, stand_in: bool, cpu: bool) -> (Vec<String>, What, Source, Vec<String>) {
+        let careful = self.careful.load(Ordering::SeqCst);
+        let (feed, source, other, swaps) = {
+            let s = self.ctl.spec.lock().unwrap();
+            let spare = careful && !s.spare_feed.is_empty();
+            (if spare { &s.spare_feed } else { &s.feed }.clone(), if spare { &s.spare_source } else { &s.source }.clone(), s.stand_in.clone(), s.on_cpu.clone())
+        };
+        let mut source = Source { light: self.core.settings().capture_light, ..source };
+        let what = if stand_in { What::Card } else { resolve(self.core, &source, &self.refused.lock().unwrap(), self.ffmpeg) };
+        let what = match what {
+            // A game gives pictures all the time, so one without a scene stays on the graphics card.
+            What::Window(h) if (source.raw || source.kind != "game" || careful) && !crate::recorder::gfx_repeats(self.ffmpeg) => What::Steady(h),
+            other => other,
+        };
+        let feed = {
+            let ways = self.ctl.ways.lock().unwrap();
+            source.memory = ways.through_memory(&source.encoder) || on_other_card(&source.encoder, &what);
+            let on_cpu = |e: &str| cpu || ways.on_cpu(e);
+            if on_cpu(&source.encoder) {
+                source.encoder = "x264".into();
+            }
+            ways::swap(feed, &swaps, on_cpu)
+        };
+        let feed = if stand_in && !other.is_empty() { other } else { crate::onair::media::with_see_through(feed, |file| self.probed(file)) };
+        self.ctl.make_texts(&feed);
+        let args = feed_args(&feed, &what, &source, self.ctl.clock.1, self.ffmpeg);
+        if let (What::Steady(h), Some(name)) = (&what, crate::steady::named(&args)) {
+            self.captures.lock().unwrap().insert(name.into(), (*h, shape(&source), live_args(self.ffmpeg, crate::steady::capture(&steady_chain(*h, &source, self.ffmpeg)))));
+        }
+        let (dir, dir_arg) = (self.ctl.text_dir.to_string_lossy(), self.ctl.text_dir_arg());
+        let args = args.into_iter().map(|a| rate::fill(&a, share).replace("{textpath}", &dir).replace("{textdir}", &dir_arg)).collect();
+        (live_args(self.ffmpeg, args), what, source, cameras(&feed))
+    }
+
+    /// Whether the capture gives a picture when the graphics card's encoder has no part in it. A window that has a
+    /// program of its own is not asked.
+    fn picture_alone(&self) -> Option<bool> {
+        let (args, ..) = self.args(rate::Share::default(), false, true);
+        if crate::steady::named(&args).is_some() {
+            return None;
+        }
+        let args = one_picture(&args)?;
+        let out = crate::deps::run_out(self.ffmpeg, &args.iter().map(String::as_str).collect::<Vec<_>>(), 6);
+        Some(out.is_some_and(|out| out.lines().any(|l| !l.starts_with('#') && l.contains(','))))
+    }
+
+    /// Takes another way to encode when the encoder is why this ffmpeg ended.
+    fn blame(&self, plan: &feeder::Plan, pid: u32, fails: usize) -> bool {
+        let said = |pid: &u32| self.said.lock().unwrap().get(pid).cloned();
+        let until = Instant::now() + Duration::from_millis(300);
+        while said(&pid).is_some_and(|(_, over)| !over) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let lines = said(&pid).unwrap_or_default().0;
+        let locked = win::screen_taken();
+        let capture_alone = if fails >= 3 && !locked && ways::unclear(&plan.args, &lines) { self.picture_alone() } else { None };
+        let in_memory = crate::steady::named(&plan.args).is_some() || plan.args.iter().any(|a| a.contains("hwdownload"));
+        let swaps = self.ctl.spec.lock().unwrap().on_cpu.clone();
+        let step = self.ctl.ways.lock().unwrap().failed(&ways::Failed { args: &plan.args, lines: &lines, in_memory, fails, capture_alone, locked }, &swaps);
+        let Some((encoder, step)) = step else { return false };
+        let now = if step == crate::encerr::Step::Cpu { "x264 on the processor takes its place, and the card is tested again later" } else { "it gets its pictures through the memory now" };
+        util::log(&format!("plugins: {}'s stream: the {encoder} encoder failed ({}); {now}", self.p.plugin, crate::encerr::telling(&lines)));
+        true
+    }
+
+    /// The processor does the graphics card's work: tests now and then whether the card can again.
+    fn try_card(&self) {
+        let on_cpu = self.ctl.spec.lock().unwrap().on_cpu.clone();
+        let Some(encoder) = self.ctl.ways.lock().unwrap().due(Instant::now(), |e| on_cpu.iter().any(|s| s.encoder == e)) else { return };
+        let tests: Vec<Vec<String>> = on_cpu.iter().filter(|s| s.encoder == encoder).map(ways::test).collect();
+        let (ctl, ffmpeg) = (self.ctl.clone(), self.ffmpeg.to_path_buf());
+        std::thread::spawn(move || {
+            let failed = tests.iter().find_map(|t| crate::recorder::ffmpeg_try(&ffmpeg, &t.iter().map(String::as_str).collect::<Vec<_>>()).err());
+            util::log(&format!("live: the {encoder} encoder {}", failed.as_ref().map_or("works again and takes over".into(), |e| format!("still does not work: {e}"))));
+            ctl.ways.lock().unwrap().tested(&encoder, failed.is_none());
+        });
+    }
+
+    /// Neither the PC nor its screens may fall asleep under a stream or a recording.
     fn stay_awake(&self) {
-        let screen = *self.ctl.showing.lock().unwrap() == "monitor";
-        let want = if self.streaming() { 1 + screen as u32 } else { 0 };
+        let want = needs_awake(&self.ctl.spec.lock().unwrap());
         if self.awake.swap(want, Ordering::SeqCst) != want {
-            crate::ffrun::keep_awake(want > 0, want > 1);
+            crate::ffrun::keep_awake(want, want);
         }
     }
 }
@@ -776,36 +961,51 @@ impl Director for Desk<'_> {
     }
 
     fn streaming(&self) -> bool {
-        let s = self.ctl.spec.lock().unwrap();
-        !s.idle && !places(&s).is_empty()
+        streams_out(&self.ctl.spec.lock().unwrap())
     }
 
-    fn plan(&self, percent: u32, stand_in: bool) -> feeder::Plan {
-        let (feed, source, other) = {
-            let s = self.ctl.spec.lock().unwrap();
-            (s.feed.clone(), s.source.clone(), s.stand_in.clone())
-        };
-        let what = if stand_in { What::Card } else { resolve(self.core, &source, &self.refused.lock().unwrap(), self.ffmpeg) };
-        let feed = if stand_in && !other.is_empty() { other } else { feed };
-        self.ctl.make_texts(&feed);
-        let args = feed_args(&feed, &what, &source, self.ctl.clock.1, self.ffmpeg);
-        let (dir, dir_arg) = (self.ctl.text_dir.to_string_lossy(), self.ctl.text_dir_arg());
-        let args = args.into_iter().map(|a| rate::fill(&a, percent).replace("{textpath}", &dir).replace("{textdir}", &dir_arg)).collect();
+    fn plan(&self, share: rate::Share, stand_in: bool) -> feeder::Plan {
+        let (args, what, source, owns) = self.args(share, stand_in, false);
         feeder::Plan {
-            args: live_args(self.ffmpeg, args),
+            args,
             shows: what.name().into(),
             guarded: matches!(what, What::Screen { .. }) || (source.kind == "game" && matches!(what, What::Monitor(_))),
-            owns: cameras(&feed),
+            owns,
             can_be_silent: matches!(what, What::Window(_)) && !crate::recorder::gfx_repeats(self.ffmpeg),
         }
     }
 
     fn spawn(&self, args: &[String]) -> std::io::Result<Child> {
         crate::pvrun::make_room_for(args);
-        let mut c = util::hidden_cmd(self.ffmpeg).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let window = crate::steady::named(args).and_then(|name| self.captures.lock().unwrap().get(name).cloned());
+        let stdin = if window.is_some() { Stdio::piped() } else { Stdio::null() };
+        // As the clip recorder's. One that works on the processor would take the time from the game.
+        let cheap = !args.iter().any(|a| a.contains("hwdownload") || a.contains("libx26") || a.contains("scale=")) && window.is_none();
+        let mut c = if cheap { util::hidden_cmd_prio(self.ffmpeg) } else { util::hidden_cmd(self.ffmpeg) }.args(args).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         util::track_child(&c);
+        if let Some((hwnd, shape, window)) = window {
+            let (ffmpeg, p) = (self.ffmpeg.to_path_buf(), self.p.clone());
+            let capture = move || {
+                let mut w = crate::steady::piped(util::hidden_cmd(&ffmpeg).args(&window))?;
+                util::track_child(&w);
+                if let Some(err) = w.stderr.take() {
+                    let p = p.clone();
+                    std::thread::spawn(move || crate::plugins::read_lines(err, None, |line| crate::plugins::keep_line(&p.log, line, 40)));
+                }
+                Ok(w)
+            };
+            let (refused, game) = (self.refused.clone(), self.ctl.spec.lock().unwrap().source.kind == "game");
+            let nothing = move || {
+                util::log(&format!("live: window {hwnd:#x} gives no picture{}", if game { "; the game is shown another way" } else { "; it is black until it does" }));
+                if game {
+                    refused.lock().unwrap().push(hwnd);
+                }
+            };
+            crate::steady::feed(shape, capture, nothing, &mut c)?;
+        }
         if let Some(err) = c.stderr.take() {
-            let (p, taken, pid) = (self.p.clone(), self.taken.clone(), c.id());
+            let (p, taken, said, pid) = (self.p.clone(), self.taken.clone(), self.said.clone(), c.id());
+            said.lock().unwrap().insert(pid, Default::default());
             std::thread::spawn(move || {
                 crate::plugins::read_lines(err, None, |line| match crate::onair::media::first_taken(&line) {
                     Some(secs) => {
@@ -813,17 +1013,28 @@ impl Director for Desk<'_> {
                         let first = all.entry(pid).or_insert(secs);
                         *first = first.min(secs);
                     }
-                    None => crate::plugins::keep_line(&p.log, line, 40),
+                    None => {
+                        if let Some((lines, _)) = said.lock().unwrap().get_mut(&pid) {
+                            lines.push(line.clone());
+                            let over = lines.len().saturating_sub(30);
+                            lines.drain(..over);
+                        }
+                        crate::plugins::keep_line(&p.log, line, 40);
+                    }
                 });
+                if let Some((_, over)) = said.lock().unwrap().get_mut(&pid) {
+                    *over = true;
+                }
                 taken.lock().unwrap().remove(&pid);
             });
         }
         Ok(c)
     }
 
-    fn loads(&self) -> Option<(Vec<rate::Load>, f64)> {
+    fn loads(&self) -> Option<Vec<rate::Taker>> {
         self.stay_awake();
         self.keep_in_mind();
+        self.try_card();
         let mut counted = self.counted.lock().unwrap();
         let (past, n) = (counted.0.elapsed().as_secs_f64(), self.ctl.hub.pictures());
         if past >= 2.0 {
@@ -835,24 +1046,27 @@ impl Director for Desk<'_> {
         if s.fixed_rate || s.idle {
             return None;
         }
-        let kbps = s.feed.iter().find_map(|a| a.split_once("{kbps:")?.1.split_once('}')?.0.parse::<f64>().ok())?;
+        let asked = [hub::WIDE, hub::TALL].map(|pid| (pid, rate::asked(&s.feed, pid)));
         drop(s);
-        let loads = self.ctl.sites.lock().unwrap().iter().filter_map(|(_, s)| *s.load.lock().unwrap()).collect();
-        Some((loads, kbps + SOUND_KBPS as f64))
+        let sites = self.ctl.sites.lock().unwrap();
+        let taker = |s: &site::Site| Some(rate::Taker { pid: s.pid, kbps: asked.iter().find(|a| a.0 == s.pid)?.1?, load: *s.load.lock().unwrap() });
+        Some(sites.iter().filter_map(|(_, s)| taker(s)).collect())
     }
 
-    fn shown(&self, plan: &feeder::Plan, pid: u32, percent: u32, stand_in: bool) {
+    fn shown(&self, plan: &feeder::Plan, pid: u32, share: rate::Share, stand_in: bool) {
         let ctl = self.ctl;
         self.p.pid.store(pid, Ordering::SeqCst);
+        self.said.lock().unwrap().retain(|p, _| *p == pid);
+        ctl.ways.lock().unwrap().worked(&plan.args);
         let taken = self.taken.lock().unwrap().get(&pid).map(|secs| secs - ctl.hub.drifted() / 1000.0);
         *ctl.media_epoch.lock().unwrap() = ctl.clock.0 + taken.unwrap_or_else(|| ctl.hub.feed_from() / 1000.0);
         ctl.stands_in.store(stand_in, Ordering::Relaxed);
-        let was = ctl.percent.swap(percent, Ordering::Relaxed);
+        let was = std::mem::replace(&mut *ctl.share.lock().unwrap(), share);
         let before = std::mem::replace(&mut *ctl.showing.lock().unwrap(), plan.shows.clone());
         let encoding = crate::runlog::encoders(&plan.args);
-        if std::mem::replace(&mut *ctl.encoding.lock().unwrap(), encoding.clone()) != encoding || before != plan.shows || was != percent {
+        if std::mem::replace(&mut *ctl.encoding.lock().unwrap(), encoding.clone()) != encoding || before != plan.shows || was != share {
             let s = ctl.spec.lock().unwrap().source.clone();
-            let less = if percent < 100 { format!(", {percent} % of the bitrate") } else { String::new() };
+            let less: String = [(share.wide, ""), (share.tall, "vertical picture's ")].iter().filter(|p| p.0 < 100).map(|(p, whose)| format!(", {p} % of the {whose}bitrate")).collect();
             util::log(&format!("plugins: {}'s stream: {encoding}, {}x{} at {} fps, showing the {}{less}{}", self.p.plugin, s.width, s.height, s.fps, plan.shows, if stand_in { ", because the real picture fails" } else { "" }));
             *LAST_ENCODING.lock().unwrap_or_else(|e| e.into_inner()) = encoding;
         }
@@ -861,11 +1075,22 @@ impl Director for Desk<'_> {
         self.stay_awake();
     }
 
-    fn failed(&self, plan: &feeder::Plan, fails: usize, ran: Duration, streaming: bool) {
+    fn failed(&self, plan: &feeder::Plan, pid: u32, fails: usize, ran: Duration, streaming: bool) -> bool {
         let why = self.why();
+        *MONITOR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *CARDS.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.ctl.restarts.fetch_add(1, Ordering::Relaxed);
-        let source = self.ctl.spec.lock().unwrap().source.clone();
-        if fails >= 2 && source.kind == "game" {
+        let (source, spare) = {
+            let s = self.ctl.spec.lock().unwrap();
+            (s.source.clone(), !s.spare_feed.is_empty())
+        };
+        // A game that stands still from the start gives one picture, which the encoder keeps back.
+        let quick = !self.careful.load(Ordering::SeqCst) && if plan.can_be_silent { true } else { spare && fails >= 2 };
+        let other_way = self.blame(plan, pid, fails);
+        if !other_way && quick {
+            util::log(&format!("plugins: {}'s stream: the picture failed; from now on it goes the slower, sure way", self.p.plugin));
+            self.careful.store(true, Ordering::SeqCst);
+        } else if !other_way && fails >= 2 && source.kind == "game" {
             let mut refused = self.refused.lock().unwrap();
             if let What::Window(h) = resolve(self.core, &source, &refused, self.ffmpeg) {
                 refused.push(h);
@@ -875,6 +1100,7 @@ impl Director for Desk<'_> {
             util::log(&format!("plugins: {}'s stream: the picture of the {} ended after {:.1} s ({}, {}); starting it again (try {fails}){}", self.p.plugin, plan.shows, ran.as_secs_f64(), self.ctl.encoding.lock().unwrap(), if why.is_empty() { "no reason given" } else { &why }, if streaming { ", the stream stays up" } else { "" }));
         }
         set_state(self.core, self.p, self.ctl, "recovering", &why);
+        other_way
     }
 
     fn why(&self) -> String {
@@ -882,38 +1108,94 @@ impl Director for Desk<'_> {
     }
 }
 
+/// The feeder's arguments up to its encoder, for one picture that is only looked at.
+fn one_picture(args: &[String]) -> Option<Vec<String>> {
+    let mut args = feeder::with_fade(args, None);
+    // A see-through video has a `-c:v` too, before its file.
+    let graph = args.iter().position(|a| a == "-filter_complex")?;
+    let out = graph + args[graph..].iter().position(|a| a.starts_with("-c:v"))?;
+    args.truncate(out);
+    args.extend(["-frames:v", "1", "-f", "framecrc", "pipe:1"].map(String::from));
+    Some(args)
+}
+
 /// The cameras a feed opens: another program, a second feed too, may be refused while one has them.
 fn cameras(feed: &[String]) -> Vec<String> {
     feed.iter().filter(|a| a.starts_with("video=")).cloned().collect()
 }
 
-const SOUND_KBPS: u32 = 160;
+static IDLE_MIXER: Mutex<Option<(Arc<Ctl>, Instant)>> = Mutex::new(None);
+const IDLE_MIXER_FOR: Duration = Duration::from_millis(1500);
+
+/// The mixer's meters while nothing runs, with the devices, volumes and filters a run would have. The devices are
+/// opened by the first call and closed when no other comes. As on a stream, no other microphone stands in for one that
+/// is not there.
+pub fn idle_levels(core: &Arc<Core>, audio: Audio) -> Value {
+    let mut idle = IDLE_MIXER.lock().unwrap();
+    if let Some((ctl, asked)) = idle.as_mut() {
+        *asked = Instant::now();
+        *ctl.audio.lock().unwrap() = Heard::new(audio);
+        return ctl.levels_json();
+    }
+    let ctl = Arc::new(Ctl::new(Spec::default()));
+    *ctl.audio.lock().unwrap() = Heard::new(audio);
+    let (core2, ctl2) = (core.clone(), ctl.clone());
+    if std::thread::Builder::new().name("mixer-meters".into()).spawn(move || meter_idle(&core2, &ctl2)).is_ok() {
+        *idle = Some((ctl, Instant::now()));
+    }
+    json!({})
+}
+
+fn meter_idle(core: &Arc<Core>, ctl: &Arc<Ctl>) {
+    let mixer = Mixer::listen(core, ctl);
+    let mut st = FxStates::new();
+    let mut from = util::now_secs() - AUDIO_DELAY;
+    loop {
+        std::thread::sleep(Duration::from_millis(20));
+        let to = util::now_secs() - AUDIO_DELAY;
+        from = from.max(to - 1.0);
+        let frames = (sample(to) - sample(from)).max(0) as usize;
+        if frames > 0 {
+            let a = ctl.audio.lock().unwrap().clone();
+            ctl.set_levels(mixer.mix(&a, from, to, frames, &mut st).1);
+            from = to;
+        }
+        let mut idle = IDLE_MIXER.lock().unwrap();
+        if idle.as_ref().is_none_or(|(_, asked)| asked.elapsed() > IDLE_MIXER_FOR) {
+            *idle = None;
+            break;
+        }
+    }
+    mixer.stop.store(true, Ordering::SeqCst);
+}
 
 /// Mixes the sound all the time, for the meters, and encodes it once for all platforms.
 fn sounds(_: &Arc<Core>, _: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixer: &Arc<Mixer>, done: &Arc<AtomicBool>) {
-    let mut from = ctl.clock.0;
+    let mut from = whole(ctl.clock.0);
     let mut st = FxStates::new();
+    let mut limiter = Limiter::new(FULL);
     let mut encoder: Option<sound::Encoder> = None;
     let mut not_before = Instant::now();
     while !done.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(20));
-        let to = util::now_secs() - AUDIO_DELAY;
-        // The PC slept, or stood still: that time has no sound.
-        if to - from > 1.0 {
-            (from, encoder) = (to - 0.02, None);
+        let to = mixer.read_to(util::now_secs());
+        let goes_on = awake(from, to);
+        if goes_on != from {
+            (from, encoder) = (goes_on, None);
         }
         let frames = (sample(to) - sample(from)).max(0) as usize;
         if frames == 0 {
             continue;
         }
         let a = ctl.audio.lock().unwrap().clone();
-        let (mixed, peaks) = mixer.mix(&a, from, to, frames, &mut st);
+        let (mut mixed, peaks) = mixer.mix(&a, from, to, frames, &mut st);
+        limiter.run(&mut mixed);
         ctl.set_levels(peaks);
         if ctl.sites.lock().unwrap().is_empty() {
             encoder = None;
         } else if encoder.is_none() && Instant::now() >= not_before {
             not_before = Instant::now() + Duration::from_secs(1);
-            let child = util::hidden_cmd(ffmpeg).args(sound::args(SOUND_KBPS)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+            let child = util::hidden_cmd_prio(ffmpeg).args(sound::args(rate::SOUND_KBPS)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
             let since = (sample(from) - sample(ctl.clock.0)) as f64 * 1000.0 / RATE as f64;
             encoder = child.and_then(|c| {
                 util::track_child(&c);
@@ -927,9 +1209,16 @@ fn sounds(_: &Arc<Core>, _: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixer: &A
     }
 }
 
+/// Where the sound goes on from: the time that the PC slept, or stood still, has none.
+fn awake(from: f64, to: f64) -> f64 {
+    if to - from > 1.0 { whole(to - 0.02) } else { from }
+}
+
 fn sample(t: f64) -> i64 {
     (t * RATE as f64).round() as i64
 }
+/// Full scale of the mix, whose samples are as loud as 16-bit ones.
+const FULL: f32 = 32767.0;
 fn pcm(mixed: &[f32]) -> Vec<u8> {
     mixed.iter().flat_map(|s| (s.clamp(-32768.0, 32767.0) as i16).to_le_bytes()).collect()
 }
@@ -1038,6 +1327,7 @@ fn pass_on(kept: Kept, mut to: TcpStream) {
 fn recorder(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixer: &Arc<Mixer>, done: &Arc<AtomicBool>) {
     let _writing = crate::longrec::writing();
     let ended = || done.load(Ordering::SeqCst) || ctl.stopped();
+    let lost = || if done.load(Ordering::SeqCst) && !ctl.stopped() { ctl.no_picture.lock().unwrap().clone() } else { String::new() };
     let mut failed: Vec<String> = Vec::new();
     while !ended() {
         let (want, folder, ext, tracks) = {
@@ -1058,10 +1348,14 @@ fn recorder(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixe
             *ctl.rec.lock().unwrap() = v;
             core.emit("plugin-proc", p.json());
         };
+        let cannot_begin = |note: String| {
+            set(json!({ "state": "failed", "file": "", "ended": util::unix_ms(), "note": note }));
+            recend::by_itself(&core.settings());
+        };
         let folder = util::sanitize_filename(if folder.trim().is_empty() { "Stream recordings" } else { folder.trim() });
         let dir = PathBuf::from(&core.settings().clips_dir).join(&folder);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            set(json!({ "state": "failed", "file": "", "note": format!("Could not make the folder {}: {e}", dir.display()) }));
+        if let Err(e) = std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the folder {}: {e}", dir.display())).and_then(|_| recend::room_in(&dir)) {
+            cannot_begin(e);
             failed = want;
             continue;
         }
@@ -1071,7 +1365,7 @@ fn recorder(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixe
         let (listener, (next_id, mut reads)) = match opened {
             Ok(v) => v,
             Err(e) => {
-                set(json!({ "state": "failed", "file": "", "note": format!("Glint could not open a local port for the recording: {e}") }));
+                cannot_begin(format!("Glint could not open a local port for the recording: {e}"));
                 failed = want;
                 continue;
             }
@@ -1084,7 +1378,10 @@ fn recorder(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixe
         let going = || !ended() && ctl.spec.lock().unwrap().record == want;
         let Some((head, picture_at)) = first_picture(&mut reads, crate::tspeek::wanted_pid(&want), &going) else {
             ctl.hub.leave_raw(next_id);
-            if !going() {
+            let why = lost();
+            if !why.is_empty() {
+                cannot_begin(why);
+            } else if !going() {
                 set(json!({ "state": "done", "file": "", "started": 0, "ended": util::unix_ms(), "markers": 0 }));
             }
             continue;
@@ -1099,7 +1396,7 @@ fn recorder(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixe
             Ok(c) => c,
             Err(e) => {
                 ctl.hub.leave_raw(next_id);
-                set(json!({ "state": "failed", "file": "", "note": format!("Could not start ffmpeg: {e}") }));
+                cannot_begin(format!("Could not start ffmpeg: {e}"));
                 failed = want;
                 continue;
             }
@@ -1145,10 +1442,11 @@ fn recorder(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixe
             }
         }
         let mut unsplit: Vec<String> = Vec::new();
+        let room = recend::Room::watch(&dir);
         if joined {
             *ctl.rec_marks.lock().unwrap() = (Some(from), Vec::new());
             set(json!({ "state": "on", "file": file_s, "started": started, "markers": 0 }));
-            while going() {
+            while going() && !room.low() {
                 std::thread::sleep(Duration::from_millis(100));
                 for title in ctl.unsplit_titles() {
                     if !unsplit.contains(&title) {
@@ -1167,7 +1465,8 @@ fn recorder(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixe
         }
         ctl.hub.leave_raw(next_id);
         alive.store(false, Ordering::SeqCst);
-        play_recording_end(&core.settings(), !why.is_empty());
+        let no_more = if why.is_empty() && room.low() { recend::LOW.into() } else { lost() };
+        play_recording_end(&core.settings(), !why.is_empty() || !no_more.is_empty());
         let until = Instant::now() + Duration::from_secs(10);
         while child.try_wait().ok().flatten().is_none() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
@@ -1178,11 +1477,12 @@ fn recorder(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixe
         if !tracks.is_empty() {
             util::log(&format!("recording: sound: {}", sound_note(&tracks, &fed, &unsplit, |pid| fed.exes.get(&pid).cloned())));
         }
-        if !why.is_empty() {
-            let said = last_word(&said);
-            if !said.is_empty() {
-                why = said;
-            }
+        if !no_more.is_empty() {
+            why = no_more;
+        } else if !why.is_empty() {
+            let last = last_word(&said);
+            let all: Vec<String> = said.lock().unwrap().iter().cloned().collect();
+            why = recend::reason(if last.is_empty() { why } else { last }, &all.join("\n"));
         }
         let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
         let kept = size > 0;
@@ -1484,6 +1784,8 @@ enum What {
     Monitor(u32),
     Screen { index: u32, width: u32, height: u32, hz: u32 },
     Window(u64),
+    /// A window through a program of its own that never stops giving pictures (steady.rs).
+    Steady(u64),
     Card,
 }
 
@@ -1491,7 +1793,7 @@ impl What {
     fn name(&self) -> &'static str {
         match self {
             What::Monitor(_) | What::Screen { .. } => "monitor",
-            What::Window(_) => "window",
+            What::Window(_) | What::Steady(_) => "window",
             What::Card => "card",
         }
     }
@@ -1586,7 +1888,8 @@ fn resolve(core: &Core, s: &Source, refused: &[u64], ffmpeg: &Path) -> What {
         },
         _ => {
             let i = s.monitor;
-            let gpu = !s.raw && crate::recorder::has_wgc(ffmpeg) && crate::recorder::gfx_repeats(ffmpeg);
+            // Graphics Capture only where Windows draws no border around the screen, as for clips.
+            let gpu = !s.raw && crate::recorder::gfx_repeats(ffmpeg) && crate::recorder::resolve_method(ffmpeg, "auto") == "wgc";
             let mons = if gpu { win::monitors_recent() } else { Vec::new() };
             match mons.get(i as usize) {
                 // Graphics Capture reads the compositor, which a game in exclusive fullscreen goes around: Desktop Duplication then.
@@ -1605,23 +1908,74 @@ fn fit(sw: u32, sh: u32, w: u32, h: u32) -> (u32, u32, u32, u32) {
     (fw, fh, (w - fw) / 2, (h - fh) / 2)
 }
 
+/// A scene stretches the capture over its source's box. A game in exclusive full screen can turn the screen into
+/// another shape than that. The canvas is rounded to even pixels, so nearly the same shape is the same.
+fn other_shape(sw: u32, sh: u32, w: u32, h: u32) -> bool {
+    let (a, b) = (sw as f64 * h as f64, w as f64 * sh as f64);
+    (a - b).abs() > a.max(b) * 0.01
+}
+
+/// How a window is asked for `fps` pictures a second: by the refreshes of the monitor it is on.
+fn window_pace(hwnd: u64, s: &Source) -> crate::pace::Refreshes {
+    let (fps, on) = (s.fps.clamp(1, 240), win::monitor_under(hwnd));
+    let hz = win::monitors_recent().iter().find(|m| on.as_deref() == Some(m.name.as_str())).map_or(0, |m| m.hz).max(fps);
+    crate::pace::Refreshes::new(hz, fps, crate::pace::divisor(hz, fps, s.light))
+}
+
+/// The capture behind `What::Steady`, for a scene of `s`.
+fn steady_chain(hwnd: u64, s: &Source, ffmpeg: &Path) -> String {
+    let crate::steady::Shape { width, height, .. } = shape(s);
+    chain(&What::Window(hwnd), &Source { raw: false, encoder: "x264".into(), width, height, ..s.clone() }, ffmpeg)
+}
+
+/// Frames of half the colour in memory need even sides.
+fn shape(s: &Source) -> crate::steady::Shape {
+    crate::steady::Shape { width: s.width.max(2) & !1, height: s.height.max(2) & !1, fps: s.fps.clamp(1, 240) }
+}
+
+static CARDS: Mutex<Option<Vec<u32>>> = Mutex::new(None);
+
+/// The pictures lie on another graphics card than the encoder's, as in most laptops with an NVIDIA card: the screen
+/// hangs on the processor's graphics. An encoder takes no pictures from there.
+fn on_other_card(encoder: &str, what: &What) -> bool {
+    let card = match what {
+        What::Monitor(i) => monitor_source(*i).and_then(|m| m.dxgi_adapter).unwrap_or(0),
+        What::Screen { .. } | What::Window(_) => 0,
+        What::Steady(_) | What::Card => return false,
+    };
+    let mut cards = CARDS.lock().unwrap_or_else(|e| e.into_inner());
+    made_by_another(encoder, cards.get_or_insert_with(win::card_makers).get(card as usize))
+}
+fn made_by_another(encoder: &str, card: Option<&u32>) -> bool {
+    let makers: &[u32] = match encoder {
+        "nvenc" => &[0x10de],
+        "amf" => &[0x1002, 0x1022],
+        "qsv" => &[0x8086],
+        _ => return false,
+    };
+    card.is_some_and(|m| !makers.contains(m))
+}
+
 fn chain(what: &What, s: &Source, ffmpeg: &Path) -> String {
     let (w, h) = (s.width.max(2), s.height.max(2));
     let fps = s.fps.clamp(1, 240);
     let enc = s.encoder.as_str();
+    // Named as in the recorder: left to itself ffmpeg takes BT.601 and says nothing, and players expect BT.709.
+    let yuv = format!("scale=out_color_matrix=bt709:out_range=tv,format={},setparams=color_primaries=bt709:color_trc=bt709", if enc == "x264" { "yuv420p" } else { "nv12" });
     match what {
         What::Monitor(i) => {
-            let mut c = format!("ddagrab=output_idx={i}:framerate={fps}:draw_mouse={}", s.cursor as u8);
-            let scaled = win::monitors().get(*i as usize).is_some_and(|m| (m.width, m.height) != (w, h));
+            let mut c = crate::pace::duplication(*i, fps, s.cursor, s.light);
+            let size = win::monitors_recent().get(*i as usize).map(|m| (m.width, m.height));
+            let fitted = format!("scale={w}:{h}:flags=bilinear:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2");
             if s.raw {
                 c += ",hwdownload,format=bgra";
-            } else if scaled {
-                c += &format!(",hwdownload,format=bgra,scale={w}:{h}:flags=bilinear:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2");
-                if enc != "x264" {
-                    c += ",format=nv12";
+                if size.is_some_and(|(mw, mh)| other_shape(mw, mh, w, h)) {
+                    c += &format!(",{fitted}");
                 }
-            } else if enc == "x264" {
-                c += ",hwdownload,format=bgra";
+            } else if size.is_some_and(|size| size != (w, h)) {
+                c += &format!(",hwdownload,format=bgra,{fitted},{yuv}");
+            } else if enc == "x264" || s.memory {
+                c += &format!(",hwdownload,format=bgra,{yuv}");
             } else if enc == "qsv" {
                 c += ",hwmap=derive_device=qsv,format=qsv";
             }
@@ -1632,45 +1986,67 @@ fn chain(what: &What, s: &Source, ffmpeg: &Path) -> String {
             // Graphics Capture hands out frames on display refreshes only: as in the recorder, it runs at a
             // refresh divisor with 5 % headroom, and `fps` brings that to the stream's rate, which the encoder spends its bits by.
             let hz = (*hz).max(fps);
-            let k = crate::recorder::light_divisor(hz, fps, false);
+            let k = crate::pace::divisor(hz, fps, s.light);
             let mut c = format!("gfxcapture=monitor_idx={index}:max_framerate={}/{}:capture_cursor={}", hz as u64 * 21, k as u64 * 20, s.cursor as u8);
             if crate::recorder::gfx_caps(ffmpeg).1 {
                 c += ":display_border=0";
             }
             c += &format!(":width={fw}:height={fh}:resize_mode=scale:scale_mode=bicubic,fps={fps}");
             if (fw, fh) != (w, h) {
-                c += &format!(",hwdownload,format=bgra,pad={w}:{h}:{x}:{y}");
-                if enc != "x264" {
-                    c += ",format=nv12";
-                }
-            } else if enc == "x264" {
-                c += ",hwdownload,format=bgra";
+                c += &format!(",hwdownload,format=bgra,pad={w}:{h}:{x}:{y},{yuv}");
+            } else if enc == "x264" || s.memory {
+                c += &format!(",hwdownload,format=bgra,{yuv}");
             } else if enc == "qsv" {
                 c += ",hwmap=derive_device=qsv,format=qsv";
             }
             c
         }
         What::Window(hwnd) => {
-            let mut c = format!("gfxcapture=hwnd={hwnd}:max_framerate={fps}:capture_cursor={}", s.cursor as u8);
+            let even = window_pace(*hwnd, s);
+            // A scene hands the rate its bottom picture names on to the encoders, so there it is the rate itself.
+            let (limit, thin) = if s.raw { (fps.to_string(), String::new()) } else { (even.limit(), even.thin()) };
+            let mut c = format!("gfxcapture=hwnd={hwnd}:max_framerate={limit}:capture_cursor={}", s.cursor as u8);
             if crate::recorder::gfx_caps(ffmpeg).1 {
                 c += ":display_border=0";
             }
-            c += &format!(":width={w}:height={h}:resize_mode=scale_aspect:scale_mode=bicubic");
-            if s.raw || enc == "x264" {
+            c += &format!(":width={w}:height={h}:resize_mode=scale_aspect:scale_mode=bicubic{thin}");
+            if s.raw {
                 c += ",hwdownload,format=bgra";
+            } else if enc == "x264" || s.memory {
+                c += &format!(",hwdownload,format=bgra,{yuv}");
             } else if enc == "qsv" {
                 c += ",hwmap=derive_device=qsv,format=qsv";
             }
             c
+        }
+        What::Steady(hwnd) => {
+            let c = crate::steady::source(&format!("{hwnd}x{}c{}", window_pace(*hwnd, s).limit().replace('/', "x"), s.cursor as u8), shape(s));
+            if s.raw || enc != "x264" { c } else { c + ",format=yuv420p" }
         }
         // `realtime`: a made-up picture comes as fast as it is asked for, not at its frame rate.
         What::Card => format!("color=c=black:s={w}x{h}:r={fps},realtime,format={}", if s.raw { "bgra" } else if enc == "x264" { "yuv420p" } else { "nv12" }),
     }
 }
 
+type KeptMonitor = (Vec<win::Monitor>, u32, Option<win::MonitorSource>);
+static MONITOR: Mutex<Option<KeptMonitor>> = Mutex::new(None);
+
+/// `win::monitor_source`, asked again only when the list of monitors changes or a capture ended: a screen that was
+/// unplugged and plugged in again can have a new handle in the same list.
+fn monitor_source(i: u32) -> Option<win::MonitorSource> {
+    let mons = win::monitors_recent();
+    let mut kept = MONITOR.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, src)) = kept.as_ref().filter(|(m, n, src)| *n == i && *m == mons && src.is_some()) {
+        return src.clone();
+    }
+    let src = win::monitor_source(i);
+    *kept = Some((mons, i, src.clone()));
+    src
+}
+
 fn feed_args(feed: &[String], what: &What, s: &Source, t0_us: i64, ffmpeg: &Path) -> Vec<String> {
     let screen = match what {
-        What::Monitor(i) | What::Screen { index: i, .. } => Some((*i, win::monitor_source(*i))),
+        What::Monitor(i) | What::Screen { index: i, .. } => Some((*i, monitor_source(*i))),
         _ => None,
     };
     // Graphics Capture counts screens in another order than Glint does: without the screen's handle, Desktop Duplication.
@@ -1680,6 +2056,18 @@ fn feed_args(feed: &[String], what: &What, s: &Source, t0_us: i64, ffmpeg: &Path
     };
     let c = chain(&what, s, ffmpeg);
     let args: Vec<String> = feed.iter().map(|a| a.replace("{source}", &c).replace("{t0}", &t0_us.to_string())).collect();
+    let args = match &what {
+        // Its one encoder is told a higher rate than the pictures come at.
+        What::Window(hwnd) if !s.raw => {
+            let fps = s.fps.clamp(1, 240);
+            let mut args = crate::pace::spend(args, window_pace(*hwnd, s).over());
+            if let Some(at) = args.iter().position(|a| a == "-map") {
+                args.splice(at..at, ["-enc_time_base".to_string(), format!("1/{fps}")]);
+            }
+            args
+        }
+        _ => args,
+    };
     match screen {
         Some((i, src)) => crate::recorder::retarget(args, i, src.as_ref()),
         None => args,
@@ -1736,6 +2124,10 @@ struct Part {
     pcm: Vec<f32>,
     peak: f32,
     own: bool,
+    /// An output's sound that holds what is monitored, because the monitor plays on that output.
+    holds: bool,
+    /// Monitored on such an output: it is in that part's sound already.
+    held: bool,
     /// The processes it was captured from.
     pids: Vec<u32>,
 }
@@ -1810,13 +2202,41 @@ fn sound_note(tracks: &[Track], fed: &Fed, unsplit: &[String], exe: impl Fn(u32)
     tracks.iter().enumerate().map(one).collect::<Vec<_>>().join("; ")
 }
 
+#[derive(Clone, PartialEq)]
+struct Device {
+    /// "desktop", "mic", or "in" for one of the other inputs.
+    part: &'static str,
+    name: String,
+    out: bool,
+}
+
+struct Line {
+    device: Device,
+    /// The name of the device that was opened, empty while there is none.
+    found: String,
+    ring: Arc<Mutex<AudioRing>>,
+    failed: Arc<AtomicBool>,
+    _stream: Option<cpal::Stream>,
+}
+
 struct MediaRun {
     media: Media,
     ring: Arc<Mutex<AudioRing>>,
     stop: Arc<AtomicBool>,
 }
 
+/// The output the monitor plays on, and since what time of the sound.
+struct Playing {
+    device: String,
+    since: f64,
+}
+
 struct Mixer {
+    /// The outputs that are recorded: (part, name).
+    outs: Mutex<Vec<(String, String)>>,
+    playing: Mutex<Option<Playing>>,
+    /// In milliseconds. See `read_to`.
+    delay: AtomicU32,
     desk: Arc<Mutex<AudioRing>>,
     mic: Arc<Mutex<AudioRing>>,
     procs: Mutex<Vec<ProcTap>>,
@@ -1825,27 +2245,67 @@ struct Mixer {
     stop: Arc<AtomicBool>,
 }
 
+impl Default for Mixer {
+    fn default() -> Mixer {
+        let ring = || Arc::new(Mutex::new(AudioRing::new()));
+        Mixer { outs: Default::default(), playing: Default::default(), delay: AtomicU32::new((AUDIO_DELAY * 1000.0) as u32), desk: ring(), mic: ring(), procs: Default::default(), inputs: Default::default(), media: Default::default(), stop: Default::default() }
+    }
+}
+
 impl Mixer {
     fn start(core: &Arc<Core>, ctl: &Arc<Ctl>) -> Arc<Mixer> {
-        let m = Arc::new(Mixer { desk: Arc::new(Mutex::new(AudioRing::new())), mic: Arc::new(Mutex::new(AudioRing::new())), procs: Mutex::new(Vec::new()), inputs: Mutex::new(Vec::new()), media: Mutex::new(Vec::new()), stop: Arc::new(AtomicBool::new(false)) });
+        let m = Mixer::listen(core, ctl);
         if let Some(ffmpeg) = util::find_exe(&core.settings().ffmpeg_path, "ffmpeg") {
             let (m2, ctl2) = (m.clone(), ctl.clone());
             let _ = std::thread::Builder::new().name("live-audio-media".into()).spawn(move || m2.media_files(&ctl2, &ffmpeg));
         }
         let (m2, ctl2) = (m.clone(), ctl.clone());
-        let _ = std::thread::Builder::new().name("live-audio".into()).spawn(move || m2.devices(&ctl2));
-        let (m2, ctl2, core2) = (m.clone(), ctl.clone(), core.clone());
-        let _ = std::thread::Builder::new().name("live-audio-apps".into()).spawn(move || m2.programs(&core2, &ctl2));
-        let (m2, ctl2) = (m.clone(), ctl.clone());
         let _ = std::thread::Builder::new().name("live-audio-monitor".into()).spawn(move || m2.monitor(&ctl2));
         m
     }
 
-    fn monitor_mix(&self, a: &Audio, from: f64, to: f64, frames: usize, st: &mut FxStates) -> Vec<f32> {
+    /// The devices and programs alone: no video files, and nothing is played.
+    fn listen(core: &Arc<Core>, ctl: &Arc<Ctl>) -> Arc<Mixer> {
+        let m = Arc::new(Mixer::default());
+        let (m2, ctl2) = (m.clone(), ctl.clone());
+        let _ = std::thread::Builder::new().name("live-audio".into()).spawn(move || m2.devices(&ctl2));
+        let (m2, ctl2, core2) = (m.clone(), ctl.clone(), core.clone());
+        let _ = std::thread::Builder::new().name("live-audio-apps".into()).spawn(move || m2.programs(&core2, &ctl2));
+        m
+    }
+
+    /// Up to when the sound is mixed now. It waits longer once a piece arrived too late, as OBS adds buffering.
+    fn read_to(&self, now: f64) -> f64 {
+        let late = |ring: &Mutex<AudioRing>| ring.lock().unwrap().latest();
+        let mut latest = late(&self.desk).max(late(&self.mic));
+        self.inputs.lock().unwrap().iter().for_each(|(_, r)| latest = latest.max(late(r)));
+        self.procs.lock().unwrap().iter().for_each(|t| latest = latest.max(late(&t.ring)));
+        let want = ((latest + 0.05).min(MOST_DELAY) * 1000.0) as u32;
+        let had = self.delay.fetch_max(want, Ordering::Relaxed);
+        if want > had {
+            util::log(&format!("live audio: a piece of sound came {:.0} ms late; mixing {want} ms behind from now on", latest * 1000.0));
+        }
+        whole(now - had.max(want) as f64 / 1000.0)
+    }
+
+    /// The parts in which an output is recorded that the monitor plays on.
+    fn holding(&self, a: &Audio, to: f64) -> Vec<String> {
+        let playing = self.playing.lock().unwrap();
+        let Some(p) = playing.as_ref().filter(|p| to > p.since && a.monitor.gain > 0.0) else { return Vec::new() };
+        let heard = |key: &str| if key == "desktop" { a.desktop.gate().gain > 0.0 } else { a.inputs.iter().any(|t| t.gate().gain > 0.0 && key.strip_prefix("in:") == Some(&t.device)) };
+        self.outs.lock().unwrap().iter().filter(|(key, name)| *name == p.device && heard(key)).map(|(key, _)| key.clone()).collect()
+    }
+
+    /// On an output that is recorded, videos and alerts are the only ones to be heard, and they take that way into the
+    /// mix (`Part::held`). Desktop would feed itself, and a voice would be late: the monitor plays it after the mix.
+    fn monitor_mix(&self, a: &Heard<Audio>, from: f64, to: f64, frames: usize, st: &mut FxStates) -> Vec<f32> {
         let m = &a.monitor;
         let pick = Track { title: String::new(), parts: m.parts.clone() };
         let g = if m.gain.is_finite() { m.gain.clamp(0.0, 2.0) } else { 1.0 };
-        let mut acc = sum_parts(&self.parts(a, from, to, frames, st), frames, |p| !p.own && track_has(&pick, p));
+        let recorded = !self.holding(a, to).is_empty();
+        let ahead = if recorded { MONITOR_AHEAD } else { 0.0 };
+        let parts = self.parts(a, from + ahead, to + ahead, frames, st);
+        let mut acc = sum_parts(&parts, frames, |p| !p.own && track_has(&pick, p) && (!recorded || p.held));
         for v in acc.iter_mut() {
             *v *= g;
         }
@@ -1853,6 +2313,7 @@ impl Mixer {
     }
 
     fn monitor(&self, ctl: &Ctl) {
+        let mut told = false;
         while !self.stopped() {
             let a = ctl.audio.lock().unwrap().clone();
             if a.monitor.parts.is_empty() {
@@ -1860,16 +2321,19 @@ impl Mixer {
                 continue;
             }
             let device = a.monitor.device.clone();
-            let queue: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
+            let queue: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::new()));
             let failed = Arc::new(AtomicBool::new(false));
-            let _stream = play_out(&device, queue.clone(), failed.clone());
-            if _stream.is_none() {
+            let opened = play_out(&device, queue.clone(), failed.clone());
+            if opened.is_none() && !std::mem::replace(&mut told, true) {
                 util::log(&format!("live audio: the monitor could not open \"{}\"", if device.is_empty() { "the default output" } else { &device }));
             }
+            told &= opened.is_none();
+            let mut to_device = opened.as_ref().and_then(|o| Resampler::new(RATE, o.2));
+            let mut news = crate::audio::device_news();
             let mut st = FxStates::new();
-            let frame = |t: f64| (t * RATE as f64).round() as i64;
-            let mut from = util::now_secs() - AUDIO_DELAY;
-            loop {
+            let mut from = whole(util::now_secs() - AUDIO_DELAY);
+            *self.playing.lock().unwrap() = opened.as_ref().map(|(_, name, _)| Playing { device: name.clone(), since: from });
+            for tick in 1u32.. {
                 std::thread::sleep(Duration::from_millis(20));
                 if self.stopped() {
                     return;
@@ -1878,20 +2342,36 @@ impl Mixer {
                 if a2.monitor.parts.is_empty() || a2.monitor.device != device || failed.load(Ordering::Relaxed) {
                     break;
                 }
-                let to = util::now_secs() - AUDIO_DELAY;
-                let frames = (frame(to) - frame(from)).max(0) as usize;
+                let now = crate::audio::device_news();
+                if std::mem::replace(&mut news, now) != now || tick % 200 == 0 {
+                    let there = crate::audio::device_name(&crate::audio::open_device(&cpal::default_host(), true, &device));
+                    if opened.as_ref().map_or(!there.is_empty(), |(_, name, _)| there != *name) {
+                        break;
+                    }
+                }
+                let to = whole(util::now_secs() - AUDIO_DELAY);
+                from = awake(from, to);
+                let frames = (sample(to) - sample(from)).max(0) as usize;
                 if frames == 0 {
                     continue;
                 }
-                let out = self.monitor_mix(&a2, from, to, frames, &mut st);
+                let mut out = self.monitor_mix(&a2, from, to, frames, &mut st);
                 from = to;
-                if _stream.is_some() {
+                if let Some((_, _, rate)) = &opened {
+                    if let Some(r) = &mut to_device {
+                        let mixed = std::mem::take(&mut out);
+                        r.run(&mixed, &mut out);
+                    }
+                    let block: Vec<i16> = out.iter().map(|v| v.clamp(-32768.0, 32767.0) as i16).collect();
                     let mut q = queue.lock().unwrap();
-                    q.extend(out.iter().map(|v| (v / 32768.0).clamp(-1.0, 1.0)));
-                    let over = q.len().saturating_sub(RATE as usize);
+                    let waiting = (q.len() / 2) as f64 / *rate as f64;
+                    q.extend(longer(&block, paced(block.len() / 2, waiting)));
+                    let over = q.len().saturating_sub(*rate as usize);
                     q.drain(..over - over % 2);
                 }
             }
+            *self.playing.lock().unwrap() = None;
+            drop(opened);
             std::thread::sleep(Duration::from_millis(200));
         }
     }
@@ -1900,67 +2380,69 @@ impl Mixer {
         self.stop.load(Ordering::SeqCst)
     }
 
-    /// The output device's sound and the microphone, as chosen; opened again when a device fails
-    /// or changes, or the choice does. The streams live on this thread (cpal's are tied to one).
+    /// The output device's sound, the microphone and the other inputs, as chosen. Each is opened again when it fails or
+    /// changes, or its own choice does, without a gap in the others. The streams live on this thread (cpal's are tied to one).
     fn devices(&self, ctl: &Ctl) {
         let mut logged = (String::new(), String::new());
-        while !self.stopped() {
-            let a = ctl.audio.lock().unwrap().clone();
-            let extra = extra_devices;
-            let key = |a: &Audio| (a.desktop.on, a.desktop.device.clone(), a.mic.on, a.mic.device.clone(), extra(a));
-            let host = cpal::default_host();
+        let mut lines: Vec<Line> = Vec::new();
+        let mut news = crate::audio::device_news();
+        for tick in 0u64.. {
+            if self.stopped() {
+                for l in lines.iter().filter(|l| l._stream.is_some()) {
+                    util::log(&format!("live audio: \"{}\": {}", l.found, l.ring.lock().unwrap().story()));
+                }
+                return;
+            }
+            let want = wanted_devices(&ctl.audio.lock().unwrap());
             // On a stream another microphone than the chosen one is never taken: viewers would hear a room they should not.
-            let mic = |host: &cpal::Host| if a.mic.device.trim().is_empty() || !ctl.streams() { crate::audio::open_device(host, false, &a.mic.device) } else { crate::audio::open_named(host, false, &a.mic.device) };
-            let open = |host: &cpal::Host| (if a.desktop.on { crate::audio::open_device(host, true, &a.desktop.device) } else { None }, if a.mic.on { mic(host) } else { None });
-            let there = |host: &cpal::Host| extra(&a).iter().map(|(name, out)| crate::audio::open_named(host, *out, name).is_some()).collect::<Vec<_>>();
-            let had = there(&host);
-            let (out_dev, in_dev) = open(&host);
-            let names = (crate::audio::device_name(&out_dev), crate::audio::device_name(&in_dev));
-            if names != logged {
-                util::log(&format!("live audio: desktop \"{}\", microphone \"{}\"", names.0, names.1));
-                logged = names.clone();
+            let find = |host: &cpal::Host, w: &Device| match w.part {
+                "in" => crate::audio::open_named(host, w.out, &w.name),
+                "mic" if !w.name.trim().is_empty() && ctl.streams() => crate::audio::open_named(host, false, &w.name),
+                _ => crate::audio::open_device(host, w.out, &w.name),
+            };
+            let had = lines.len();
+            lines.retain(|l| want.contains(&l.device) && !l.failed.load(Ordering::Relaxed));
+            let broke = lines.len() < had;
+            let now = crate::audio::device_news();
+            if std::mem::replace(&mut news, now) != now || tick % 16 == 0 {
+                let host = cpal::default_host();
+                lines.retain(|l| (l._stream.is_some() || l.found.is_empty()) && crate::audio::device_name(&find(&host, &l.device)) == l.found);
             }
-            let failed = Arc::new(AtomicBool::new(false));
-            let _s1 = out_dev.as_ref().and_then(|d| crate::audio::build_tap(d, true, self.desk.clone(), RING_SECS, failed.clone()));
-            let _s2 = in_dev.as_ref().and_then(|d| crate::audio::build_tap(d, false, self.mic.clone(), RING_SECS, failed.clone()));
-            let mut _extra = Vec::new();
-            let mut rings = Vec::new();
-            for (name, out) in extra(&a) {
-                let ring = Arc::new(Mutex::new(AudioRing::new()));
-                if let Some(d) = crate::audio::open_device(&host, out, &name).filter(|d| crate::audio::device_name(&Some(d.clone())) == name) {
-                    if let Some(st) = crate::audio::build_tap(&d, out, ring.clone(), RING_SECS, failed.clone()) {
-                        _extra.push(st);
+            let dropped = lines.len() < had;
+            if broke {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            if dropped || lines.len() < want.len() {
+                let host = cpal::default_host();
+                for device in want {
+                    if lines.iter().any(|l| l.device == device) {
+                        continue;
                     }
-                } else {
-                    util::log(&format!("live audio: the input \"{name}\" is not there"));
-                }
-                rings.push((name, ring));
-            }
-            *self.inputs.lock().unwrap() = rings;
-            let mut missing: Vec<String> = extra(&a).into_iter().zip(&had).filter(|(_, there)| !**there).map(|((name, _), _)| name).collect();
-            if a.mic.on && in_dev.is_none() {
-                missing.push(a.mic.device.clone());
-            }
-            *ctl.missing.lock().unwrap() = missing;
-            let mut ticks = 0u32;
-            loop {
-                std::thread::sleep(Duration::from_millis(250));
-                if self.stopped() {
-                    return;
-                }
-                if failed.load(Ordering::Relaxed) || key(&ctl.audio.lock().unwrap()) != key(&a) {
-                    break;
-                }
-                ticks += 1;
-                if ticks % 16 == 0 {
-                    let host = cpal::default_host();
-                    let (o, i) = open(&host);
-                    if (crate::audio::device_name(&o), crate::audio::device_name(&i)) != names || there(&host) != had {
-                        break;
+                    let ring = match device.part {
+                        "desktop" => self.desk.clone(),
+                        "mic" => self.mic.clone(),
+                        _ => Arc::new(Mutex::new(AudioRing::new())),
+                    };
+                    let failed = Arc::new(AtomicBool::new(false));
+                    let there = find(&host, &device);
+                    let stream = there.as_ref().and_then(|d| crate::audio::build_tap(d, device.out, ring.clone(), RING_SECS, failed.clone()));
+                    if there.is_none() && device.part == "in" {
+                        util::log(&format!("live audio: the input \"{}\" is not there", device.name));
                     }
+                    lines.push(Line { device, found: crate::audio::device_name(&there), ring, failed, _stream: stream });
                 }
+                let found = |part: &str| lines.iter().find(|l| l.device.part == part).map(|l| l.found.clone()).unwrap_or_default();
+                let names = (found("desktop"), found("mic"));
+                if names != logged {
+                    util::log(&format!("live audio: desktop \"{}\", microphone \"{}\"", names.0, names.1));
+                    logged = names;
+                }
+                let part = |d: &Device| if d.part == "in" { format!("in:{}", d.name) } else { d.part.to_string() };
+                *self.outs.lock().unwrap() = lines.iter().filter(|l| l.device.out && l._stream.is_some()).map(|l| (part(&l.device), l.found.clone())).collect();
+                *self.inputs.lock().unwrap() = lines.iter().filter(|l| l.device.part == "in").map(|l| (l.device.name.clone(), l.ring.clone())).collect();
+                *ctl.missing.lock().unwrap() = lines.iter().filter(|l| l.device.part != "desktop" && l.found.is_empty()).map(|l| l.device.name.clone()).collect();
             }
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(Duration::from_millis(250));
         }
     }
 
@@ -2090,7 +2572,12 @@ impl Mixer {
                     continue;
                 }
                 let now = util::now_secs();
-                let start = if now - epoch < 3.0 { epoch } else { now };
+                // Heard on a recorded output it is read ahead of its time, and its ffmpeg takes a moment to start.
+                let ahead = {
+                    let a = ctl.audio.lock().unwrap();
+                    a.monitor.parts.iter().any(|p| p.strip_prefix("media:") == Some(&m.id)) && !self.holding(&a, now).is_empty()
+                };
+                let start = if now - epoch < 3.0 { epoch } else if ahead { now + MONITOR_AHEAD } else { now };
                 let ring = Arc::new(Mutex::new(AudioRing::new()));
                 ring.lock().unwrap().configure(RATE, RING_SECS);
                 let stop = Arc::new(AtomicBool::new(false));
@@ -2121,61 +2608,75 @@ impl Mixer {
         }
     }
 
-    fn parts(&self, a: &Audio, from: f64, to: f64, frames: usize, st: &mut FxStates) -> Vec<Part> {
-        // The Audio settings' faders go up to 12 dB, the mixer's to 2.
-        let gain = |t: &Tap| if t.on && t.gain.is_finite() { t.gain.clamp(0.0, if t.own { 4.0 } else { 2.0 }) } else { 0.0 };
+    fn parts(&self, a: &Heard<Audio>, from: f64, to: f64, frames: usize, st: &mut FxStates) -> Vec<Part> {
         let mut out: Vec<Part> = Vec::new();
-        let mut put = |key: String, rings: &[&Mutex<AudioRing>], g: f32, fx: Option<&Fx>| {
+        let mut put = |key: String, rings: &[&Mutex<AudioRing>], gate: &dyn Fn(&Audio) -> Gate, fx: Option<&Fx>| {
             let i = match out.iter().position(|p| p.key == key) {
                 Some(i) => i,
                 None => {
-                    out.push(Part { key: key.clone(), pcm: vec![0f32; frames * 2], peak: 0.0, own: false, pids: Vec::new() });
+                    out.push(Part { key: key.clone(), pcm: vec![0f32; frames * 2], peak: 0.0, own: false, holds: false, held: false, pids: Vec::new() });
                     out.len() - 1
                 }
             };
-            let p = match fx.filter(|f| f.active()) {
-                Some(fx) if g > 0.0 => {
-                    let sh = fx.shift();
-                    let mut buf = vec![0f32; frames * 2];
-                    for ring in rings {
-                        add(ring, 1.0, from + sh, to + sh, &mut buf);
-                    }
-                    st.entry(key).or_default().run(fx, &mut buf);
-                    let mut peak = 0f32;
-                    for (o, s) in out[i].pcm.iter_mut().zip(buf.iter()) {
+            let fx = fx.filter(|f| f.active());
+            // What was said while muted stays unheard, also when it is played later.
+            let gains = a.gains(from - fx.map_or(0.0, Fx::delay), frames, RATE as f64, gate);
+            let p = if let (None, [(_, g)]) = (fx, &gains[..]) {
+                st.remove(&key);
+                let peak = rings.iter().map(|ring| add(ring, *g, from, to, &mut out[i].pcm)).fold(0f32, f32::max);
+                if rings.len() > 1 { out[i].pcm.iter().fold(0f32, |m, v| m.max(v.abs())) / 32768.0 } else { peak }
+            } else {
+                let sh = fx.map_or(0.0, Fx::shift);
+                let mut buf = vec![0f32; frames * 2];
+                for ring in rings {
+                    add(ring, 1.0, from + sh, to + sh, &mut buf);
+                }
+                match fx {
+                    Some(fx) => st.entry(key).or_default().run(fx, &mut buf),
+                    None => drop(st.remove(&key)),
+                }
+                let mut peak = 0f32;
+                for (n, (first, g)) in gains.iter().enumerate() {
+                    let stretch = first * 2..gains.get(n + 1).map_or(frames, |next| next.0) * 2;
+                    for (o, s) in out[i].pcm[stretch.clone()].iter_mut().zip(&buf[stretch]) {
                         let v = s * g;
                         *o += v;
                         peak = peak.max(v.abs());
                     }
-                    peak / 32768.0
                 }
-                _ => {
-                    st.remove(&key);
-                    let peak = rings.iter().map(|ring| add(ring, g, from, to, &mut out[i].pcm)).fold(0f32, f32::max);
-                    if rings.len() > 1 { out[i].pcm.iter().fold(0f32, |m, v| m.max(v.abs())) / 32768.0 } else { peak }
-                }
+                peak / 32768.0
             };
             out[i].peak = out[i].peak.max(p);
         };
-        put("desktop".into(), &[&self.desk], gain(&a.desktop), Some(&a.desktop.fx));
-        put("mic".into(), &[&self.mic], gain(&a.mic), Some(&a.mic.fx));
+        put("desktop".into(), &[&self.desk], &|a| a.desktop.gate(), Some(&a.desktop.fx));
+        put("mic".into(), &[&self.mic], &|a| a.mic.gate(), Some(&a.mic.fx));
         let mut programs: Vec<(String, Vec<u32>, u32, bool)> = Vec::new();
         let procs = self.procs.lock().unwrap();
         for (i, t) in procs.iter().enumerate().filter(|(i, t)| !procs[..*i].iter().any(|o| o.key == t.key)) {
-            let tap = if t.key == "game" { Some(&a.game) } else if t.key == "web" { Some(&a.web) } else { a.apps.iter().find(|x| file_name(&x.exe).eq_ignore_ascii_case(&t.key)) };
+            let of = |a: &Audio| if t.key == "game" { Some(a.game.clone()) } else if t.key == "web" { Some(a.web.clone()) } else { a.apps.iter().find(|x| file_name(&x.exe).eq_ignore_ascii_case(&t.key)).cloned() };
+            let tap = of(a);
             let all: Vec<&ProcTap> = procs[i..].iter().filter(|o| o.key == t.key).collect();
-            put(t.key.clone(), &all.iter().map(|o| &*o.ring).collect::<Vec<_>>(), tap.map(gain).unwrap_or(0.0), tap.map(|x| &x.fx));
+            put(t.key.clone(), &all.iter().map(|o| &*o.ring).collect::<Vec<_>>(), &|a| of(a).map(|x| x.gate()).unwrap_or_default(), tap.as_ref().map(|x| &x.fx));
             let from = all.iter().flat_map(|o| o.from.lock().unwrap().clone()).collect();
             programs.push((t.key.clone(), from, t.pid, tap.is_some_and(|x| x.own)));
         }
         drop(procs);
         for (name, ring) in self.inputs.lock().unwrap().iter() {
-            let tap = a.inputs.iter().find(|t| t.on && t.device == *name);
-            put(format!("in:{name}"), &[ring], tap.map(gain).unwrap_or(0.0), tap.map(|x| &x.fx));
+            fn of<'a>(a: &'a Audio, name: &str) -> Option<&'a Tap> {
+                a.inputs.iter().find(|t| t.on && t.device == name)
+            }
+            put(format!("in:{name}"), &[ring], &|a| of(a, name).map(Tap::gate).unwrap_or_default(), of(a, name).map(|x| &x.fx));
         }
         for r in self.media.lock().unwrap().iter() {
-            let g = a.media.iter().find(|m| m.id == r.media.id).map(|m| if m.on && m.gain.is_finite() { m.gain.clamp(0.0, 2.0) } else { 0.0 }).unwrap_or(0.0);
-            put(format!("media:{}", r.media.id), &[&r.ring], g, None);
+            let gate = |a: &Audio| a.media.iter().find(|m| m.id == r.media.id && m.on && !m.muted && m.gain.is_finite()).map(|m| Gate { gain: m.gain.clamp(0.0, 2.0), closed: false }).unwrap_or_default();
+            put(format!("media:{}", r.media.id), &[&r.ring], &gate, None);
+        }
+        let holding = self.holding(a, to);
+        if !holding.is_empty() {
+            for p in out.iter_mut() {
+                p.holds = holding.contains(&p.key);
+                p.held = p.key.starts_with("media:") && a.monitor.parts.contains(&p.key);
+            }
         }
         for (key, from, pid, own) in programs {
             if let Some(p) = out.iter_mut().find(|p| p.key == key) {
@@ -2186,9 +2687,9 @@ impl Mixer {
         out
     }
 
-    fn mix(&self, a: &Audio, from: f64, to: f64, frames: usize, st: &mut FxStates) -> (Vec<f32>, Vec<(String, f32)>) {
+    fn mix(&self, a: &Heard<Audio>, from: f64, to: f64, frames: usize, st: &mut FxStates) -> (Vec<f32>, Vec<(String, f32)>) {
         let parts = self.parts(a, from, to, frames, st);
-        let acc = sum_parts(&parts, frames, |p| !p.own);
+        let acc = sum_parts(&parts, frames, |p| !p.own && !p.held);
         let mut peaks: Vec<(String, f32)> = parts.iter().map(|p| (p.key.clone(), p.peak)).collect();
         peaks.push(("master".into(), acc.iter().fold(0f32, |m, v| m.max(v.abs())) / 32768.0));
         (acc, peaks)
@@ -2196,23 +2697,27 @@ impl Mixer {
 
     fn feed(&self, ctl: &Ctl, mut stdin: ChildStdin, base: f64, alive: &AtomicBool, tracks: &[Track]) -> Fed {
         let mut fed = Fed::default();
-        let mut from = base;
+        let mut from = whole(base);
         let mut st = FxStates::new();
+        let mut limiters: Vec<Limiter> = (0..tracks.len().max(1)).map(|_| Limiter::new(FULL)).collect();
         while alive.load(Ordering::SeqCst) && !self.stopped() {
             std::thread::sleep(Duration::from_millis(20));
             // After the PC slept there can be hours to fill: a second at a time.
-            let to = (util::now_secs() - AUDIO_DELAY).min(from + 1.0);
+            let to = self.read_to(util::now_secs()).min(from + 1.0);
             let frames = (sample(to) - sample(from)).max(0) as usize;
             if frames == 0 {
                 continue;
             }
             let a = ctl.audio.lock().unwrap().clone();
             let bytes: Vec<u8> = if tracks.is_empty() {
-                pcm(&self.mix(&a, from, to, frames, &mut st).0)
+                let mut mixed = self.mix(&a, from, to, frames, &mut st).0;
+                limiters[0].run(&mut mixed);
+                pcm(&mixed)
             } else {
                 let parts = self.parts(&a, from, to, frames, &mut st);
-                let mixes = track_mixes(&parts, frames, tracks);
+                let mut mixes = track_mixes(&parts, frames, tracks);
                 fed.note(&parts, &mixes);
+                limiters.iter_mut().zip(&mut mixes).for_each(|(l, m)| l.run(m));
                 interleave(&mixes, frames)
             };
             if stdin.write_all(&bytes).is_err() {
@@ -2224,53 +2729,34 @@ impl Mixer {
     }
 }
 
-/// The other devices to open, each once however many rows name it.
-fn extra_devices(a: &Audio) -> Vec<(String, bool)> {
-    let mut out: Vec<(String, bool)> = Vec::new();
+/// The devices to open, each input once however many rows name it. A muted one stays open.
+fn wanted_devices(a: &Audio) -> Vec<Device> {
+    let own = [("desktop", &a.desktop, true), ("mic", &a.mic, false)].into_iter().filter(|(_, t, _)| t.on);
+    let mut out: Vec<Device> = own.map(|(part, t, out)| Device { part, name: t.device.clone(), out }).collect();
     for t in a.inputs.iter().filter(|t| t.on && !t.device.trim().is_empty()) {
-        if !out.iter().any(|(d, o)| *d == t.device && *o == t.out) {
-            out.push((t.device.clone(), t.out));
+        let d = Device { part: "in", name: t.device.clone(), out: t.out };
+        if !out.contains(&d) {
+            out.push(d);
         }
     }
     out
 }
 
+/// The output that was opened, its name and its sample rate. It empties `queue`, which holds sound at that rate.
 #[cfg(windows)]
-fn play_out(device: &str, queue: Arc<Mutex<VecDeque<f32>>>, failed: Arc<AtomicBool>) -> Option<cpal::Stream> {
+fn play_out(device: &str, queue: Arc<Mutex<VecDeque<i16>>>, failed: Arc<AtomicBool>) -> Option<(cpal::Stream, String, u32)> {
     use cpal::traits::{DeviceTrait, StreamTrait};
     let host = cpal::default_host();
     let dev = crate::audio::open_device(&host, true, device)?;
     let cfg = dev.default_output_config().ok()?;
-    let (rate, ch, fmt) = (cfg.sample_rate().0 as f64, cfg.channels() as usize, cfg.sample_format());
+    let (rate, ch, fmt) = (cfg.sample_rate().0, cfg.channels() as usize, cfg.sample_format());
     let scfg: cpal::StreamConfig = cfg.into();
-    let step = RATE as f64 / rate;
-    let mut pos = 0f64;
-    let mut cur = [0f32; 4];
     let mut primed = false;
-    let mut next = move |out: &mut [f32; 2]| {
+    let mut next = move || {
         let mut q = queue.lock().unwrap();
-        if !primed {
-            if q.len() < RATE as usize / 25 * 2 {
-                *out = [0.0, 0.0];
-                return;
-            }
-            primed = true;
-        }
-        pos += step;
-        while pos >= 1.0 {
-            if q.len() < 2 {
-                primed = false;
-                *out = [0.0, 0.0];
-                return;
-            }
-            cur[0] = cur[2];
-            cur[1] = cur[3];
-            cur[2] = q.pop_front().unwrap_or(0.0);
-            cur[3] = q.pop_front().unwrap_or(0.0);
-            pos -= 1.0;
-        }
-        let f = pos as f32;
-        *out = [cur[0] + (cur[2] - cur[0]) * f, cur[1] + (cur[3] - cur[1]) * f];
+        primed = if primed { q.len() >= 2 } else { q.len() >= rate as usize / 25 * 2 };
+        let mut side = || if primed { q.pop_front().unwrap_or(0) as f32 / 32768.0 } else { 0.0 };
+        [side(), side()]
     };
     let err = move |_e| failed.store(true, Ordering::Relaxed);
     macro_rules! stream {
@@ -2278,9 +2764,8 @@ fn play_out(device: &str, queue: Arc<Mutex<VecDeque<f32>>>, failed: Arc<AtomicBo
             dev.build_output_stream(
                 &scfg,
                 move |data: &mut [$t], _: &cpal::OutputCallbackInfo| {
-                    let mut lr = [0f32; 2];
                     for f in data.chunks_exact_mut(ch.max(1)) {
-                        next(&mut lr);
+                        let lr = next();
                         for (i, s) in f.iter_mut().enumerate() {
                             *s = $conv(if ch == 1 { (lr[0] + lr[1]) * 0.5 } else if i % 2 == 0 { lr[0] } else { lr[1] });
                         }
@@ -2299,10 +2784,10 @@ fn play_out(device: &str, queue: Arc<Mutex<VecDeque<f32>>>, failed: Arc<AtomicBo
     }
     .ok()?;
     stream.play().ok()?;
-    Some(stream)
+    Some((stream, dev.name().unwrap_or_default(), rate))
 }
 #[cfg(not(windows))]
-fn play_out(_device: &str, _queue: Arc<Mutex<VecDeque<f32>>>, _failed: Arc<AtomicBool>) -> Option<()> {
+fn play_out(_device: &str, _queue: Arc<Mutex<VecDeque<i16>>>, _failed: Arc<AtomicBool>) -> Option<((), String, u32)> {
     None
 }
 
@@ -2327,7 +2812,8 @@ fn track_has(t: &Track, p: &Part) -> bool {
 /// mix) goes into the first one, so that it is not lost.
 fn track_mixes(parts: &[Part], frames: usize, tracks: &[Track]) -> Vec<Vec<f32>> {
     let loose = |p: &Part| !p.own && !tracks.iter().any(|t| track_has(t, p));
-    tracks.iter().enumerate().map(|(i, t)| sum_parts(parts, frames, |p| track_has(t, p) || (i == 0 && loose(p)))).collect()
+    let twice = |t: &Track, p: &Part| p.held && parts.iter().any(|d| d.holds && track_has(t, d));
+    tracks.iter().enumerate().map(|(i, t)| sum_parts(parts, frames, |p| (track_has(t, p) || (i == 0 && loose(p))) && !twice(t, p))).collect()
 }
 
 fn interleave(mixes: &[Vec<f32>], frames: usize) -> Vec<u8> {
@@ -2349,6 +2835,7 @@ const DN_LAG: f64 = 2.0 * DN_FRAME as f64 / RATE as f64;
 
 #[derive(Default)]
 struct FxState {
+    mono: Option<Mono>,
     dn: Option<Denoiser>,
     gate_env: f32,
     gate_gain: f32,
@@ -2361,18 +2848,19 @@ type FxStates = std::collections::HashMap<String, FxState>;
 
 struct Denoiser {
     st: Box<nnnoiseless::DenoiseState<'static>>,
+    mono: Mono,
     inp: Vec<f32>,
     out: VecDeque<f32>,
 }
 impl Denoiser {
     fn new() -> Denoiser {
-        Denoiser { st: nnnoiseless::DenoiseState::new(), inp: Vec::with_capacity(DN_FRAME * 2), out: std::iter::repeat_n(0.0, DN_FRAME).collect() }
+        Denoiser { st: nnnoiseless::DenoiseState::new(), mono: Mono::new(), inp: Vec::with_capacity(DN_FRAME * 2), out: std::iter::repeat_n(0.0, DN_FRAME).collect() }
     }
     fn run(&mut self, buf: &mut [f32]) {
         let mut frame = [0f32; DN_FRAME];
         let mut clean = [0f32; DN_FRAME];
         for f in buf.chunks_exact(2) {
-            self.inp.push((f[0] + f[1]) * 0.5);
+            self.inp.push(self.mono.one(f[0], f[1]));
             if self.inp.len() == DN_FRAME {
                 frame.copy_from_slice(&self.inp);
                 self.inp.clear();
@@ -2397,10 +2885,19 @@ fn db_to_amp(db: f32) -> f32 {
 
 impl FxState {
     fn run(&mut self, fx: &Fx, buf: &mut [f32]) {
+        if fx.mono {
+            self.mono.get_or_insert_with(Mono::new).run(buf);
+        } else {
+            self.mono = None;
+        }
         if fx.denoise {
             self.dn.get_or_insert_with(Denoiser::new).run(buf);
         } else {
             self.dn = None;
+        }
+        if fx.gain_db != 0.0 {
+            let g = 10f32.powf(fx.gain_db.clamp(-30.0, 30.0) / 20.0);
+            buf.iter_mut().for_each(|v| *v *= g);
         }
         if fx.gate {
             let open = db_to_amp(fx.gate_db.clamp(-90.0, 0.0));
@@ -2466,29 +2963,10 @@ fn add(ring: &Mutex<AudioRing>, gain: f32, from: f64, to: f64, acc: &mut [f32]) 
     }
     let Some(plan) = ring.lock().unwrap().plan(&[(from, to)]) else { return 0.0 };
     let pcm = plan.read();
-    let (n, frames) = (pcm.data.len() / 2, acc.len() / 2);
-    if n == 0 || frames == 0 {
-        return 0.0;
+    for (o, s) in acc.iter_mut().zip(pcm.data.iter()) {
+        *o += *s as f32 * gain;
     }
-    let peak = pcm.data.iter().fold(0i32, |m, s| m.max((*s as i32).abs())) as f32 * gain / 32768.0;
-    if n == frames {
-        for (o, s) in acc.iter_mut().zip(pcm.data.iter()) {
-            *o += *s as f32 * gain;
-        }
-        return peak;
-    }
-    let step = n as f32 / frames as f32;
-    for i in 0..frames {
-        let x = i as f32 * step;
-        let i0 = (x as usize).min(n - 1);
-        let i1 = (i0 + 1).min(n - 1);
-        let f = x - i0 as f32;
-        for ch in 0..2 {
-            let (s0, s1) = (pcm.data[i0 * 2 + ch] as f32, pcm.data[i1 * 2 + ch] as f32);
-            acc[i * 2 + ch] += (s0 + (s1 - s0) * f) * gain;
-        }
-    }
-    peak
+    pcm.data.iter().fold(0i32, |m, s| m.max((*s as i32).abs())) as f32 * gain / 32768.0
 }
 
 pub fn self_test(report_path: &str) {
@@ -2513,14 +2991,14 @@ pub fn self_test(report_path: &str) {
     let card = chain(&What::Card, &src("game", "x264", true), &ffmpeg);
     check("card: plain frames for a scene", card.ends_with("format=bgra"), card.clone());
     let mon = chain(&What::Monitor(7), &src("monitor", "x264", false), &ffmpeg);
-    check("monitor: Desktop Duplication, downloaded for x264", mon.starts_with("ddagrab=output_idx=7:framerate=60:draw_mouse=1") && mon.contains("hwdownload"), mon.clone());
+    check("monitor: Desktop Duplication, downloaded for x264", mon.starts_with("ddagrab=output_idx=7:framerate=660:draw_mouse=1,fps=60,") && mon.contains("hwdownload"), mon.clone());
     let fits = [fit(2560, 1440, 1920, 1080), fit(3440, 1440, 1920, 1080), fit(1280, 1024, 1920, 1080), fit(1366, 768, 1280, 720), fit(1920, 1080, 1080, 1920)];
     check("screen: kept in shape and centred, as ffmpeg's scale and pad put it", fits == [(1920, 1080, 0, 0), (1920, 804, 0, 138), (1350, 1080, 285, 0), (1280, 720, 0, 0), (1080, 608, 0, 656)], format!("{fits:?}"));
     let scr = |width: u32, height: u32, enc: &str| chain(&What::Screen { index: 1, width, height, hz: 144 }, &src("monitor", enc, false), &ffmpeg);
     let (same, wide, soft) = (scr(2560, 1440, "nvenc"), scr(3440, 1440, "nvenc"), scr(2560, 1440, "x264"));
     check("screen: scaled by Graphics Capture at a refresh divisor, then to the stream's rate", same.starts_with("gfxcapture=monitor_idx=1:max_framerate=3024/20:capture_cursor=1") && same.ends_with(":width=1280:height=720:resize_mode=scale:scale_mode=bicubic,fps=60"), same.clone());
-    check("screen: another shape is padded to the stream's size, centred", wide.contains(":width=1280:height=536:") && wide.ends_with(",fps=60,hwdownload,format=bgra,pad=1280:720:0:92,format=nv12"), wide.clone());
-    check("screen: downloaded for x264", soft.ends_with(",fps=60,hwdownload,format=bgra"), soft.clone());
+    check("screen: another shape is padded to the stream's size, centred", wide.contains(":width=1280:height=536:") && wide.ends_with(",fps=60,hwdownload,format=bgra,pad=1280:720:0:92,scale=out_color_matrix=bt709:out_range=tv,format=nv12,setparams=color_primaries=bt709:color_trc=bt709"), wide.clone());
+    check("screen: downloaded for x264, as BT.709", soft.ends_with(",fps=60,hwdownload,format=bgra,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709"), soft.clone());
     let args = feed_args(&["-filter_complex".into(), "{source},setpts=(RTCTIME-{t0})/(TB*1000000)[v]".into()], &What::Card, &src("game", "nvenc", false), 1_234_567, &ffmpeg);
     check("feeder: the capture and the stream's start are filled in", args[1] == "color=c=black:s=1280x720:r=60,realtime,format=nv12,setpts=(RTCTIME-1234567)/(TB*1000000)[v]", args[1].clone());
 
@@ -2538,12 +3016,12 @@ pub fn self_test(report_path: &str) {
         r.lock().unwrap().push(&vec![value; rate as usize * 2], 100.0);
         r
     };
-    let (a, b) = (ring(48_000, 1000), ring(44_100, 500));
+    let (a, b) = (ring(48_000, 1000), ring(48_000, 500));
     let mut acc = vec![0f32; 960 * 2];
     let pa = add(&a, 0.5, 99.5, 99.52, &mut acc);
     add(&b, 2.0, 99.5, 99.52, &mut acc);
     check("meters: a part's peak is after its volume", (pa - 500.0 / 32768.0).abs() < 1e-4, format!("{pa}"));
-    check("mix: each part at its own volume, any sample rate", acc.iter().all(|v| (*v - 1500.0).abs() < 1.0), format!("{:?}", &acc[..4]));
+    check("mix: each part at its own volume", acc.iter().all(|v| (*v - 1500.0).abs() < 1.0), format!("{:?}", &acc[..4]));
     let muted = add(&a, 0.0, 99.5, 99.52, &mut acc);
     let empty = add(&Arc::new(Mutex::new(AudioRing::new())), 1.0, 99.5, 99.52, &mut acc);
     check("meters: a muted or empty part reads 0", muted == 0.0 && empty == 0.0, String::new());
@@ -2553,15 +3031,15 @@ pub fn self_test(report_path: &str) {
         mic: Arc::new(Mutex::new(AudioRing::new())),
         procs: Mutex::new(Vec::new()),
         inputs: Mutex::new(vec![("USB Mic".into(), ring(48_000, 800)), ("Gone".into(), ring(48_000, 999))]),
-        media: Mutex::new(vec![MediaRun { media: Media { id: "vid-1".into(), file: "a.mp4".into(), on: true, gain: 1.0, looped: true }, ring: ring(48_000, 400), stop: Arc::new(AtomicBool::new(false)) }]),
-        stop: Arc::new(AtomicBool::new(false)),
+        media: Mutex::new(vec![MediaRun { media: Media { id: "vid-1".into(), file: "a.mp4".into(), on: true, gain: 1.0, looped: true, ..Default::default() }, ring: ring(48_000, 400), stop: Arc::new(AtomicBool::new(false)) }]),
+        ..Default::default()
     };
     let a = Audio { inputs: vec![Tap { on: true, gain: 0.5, device: "USB Mic".into(), ..Default::default() }], media: vec![Media { id: "vid-1".into(), on: true, gain: 1.0, ..Default::default() }], ..Default::default() };
-    let (mixed, peaks) = mixer.mix(&a, 99.5, 99.52, 960, &mut FxStates::new());
+    let (mixed, peaks) = mixer.mix(&(&a).into(), 99.5, 99.52, 960, &mut FxStates::new());
     let peak = |k: &str| peaks.iter().find(|(n, _)| n == k).map(|(_, v)| *v).unwrap_or(-1.0);
     check("mix: another input at its volume, and a video file's sound", mixed.iter().all(|v| (*v - 800.0).abs() < 1.0), format!("{:?}", &mixed[..2]));
     check("meters: an input's and a video's own meter", (peak("in:USB Mic") - 400.0 / 32768.0).abs() < 1e-4 && (peak("media:vid-1") - 400.0 / 32768.0).abs() < 1e-4 && peak("in:Gone") == 0.0, format!("{peaks:?}"));
-    let parts = mixer.parts(&a, 99.5, 99.52, 960, &mut FxStates::new());
+    let parts = mixer.parts(&(&a).into(), 99.5, 99.52, 960, &mut FxStates::new());
     let tr = |t: &str, p: &[&str]| Track { title: t.into(), parts: p.iter().map(|x| x.to_string()).collect() };
     let bytes = interleave(&track_mixes(&parts, 960, &[tr("Mix", &["*"]), tr("USB", &["in:USB Mic"]), tr("Video", &["media:vid-1"]), tr("None", &["app:discord.exe"])]), 960);
     let sample = |i: usize| i16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
@@ -2575,34 +3053,34 @@ pub fn self_test(report_path: &str) {
         procs: Mutex::new(vec![program("game", 7, 300), program("discord.exe", 8, 40), program("discord.exe", 9, 60), program("spotify.exe", 10, 0)]),
         inputs: Mutex::new(Vec::new()),
         media: Mutex::new(Vec::new()),
-        stop: Arc::new(AtomicBool::new(false)),
+        ..Default::default()
     };
     let own = |exe: &str, gain: f32| Tap { on: true, gain, exe: exe.into(), own: true, ..Default::default() };
     let on = Tap { on: true, gain: 1.0, ..Default::default() };
     let mut a3 = Audio { desktop: on.clone(), mic: on.clone(), game: own("", 3.0), apps: vec![own("Discord.exe", 1.0), own("Spotify.exe", 1.0)], monitor: Monitor { parts: ["desktop", "game", "discord.exe"].map(String::from).to_vec(), gain: 1.0, device: String::new() }, ..Default::default() };
     let tracks = [tr("Mix", &["*"]), tr("Desktop", &["desktop"]), tr("Microphone", &["mic"]), tr("Game", &["game"]), tr("Discord", &["discord.exe", "discordptb.exe"]), tr("Spotify", &["spotify.exe"])];
-    let each = |a: &Audio, tracks: &[Track]| -> Vec<f32> { track_mixes(&apart.parts(a, 99.5, 99.52, 960, &mut FxStates::new()), 960, tracks).iter().map(|m| m[0].round()).collect() };
-    let (stream, meters) = apart.mix(&a3, 99.5, 99.52, 960, &mut FxStates::new());
+    let each = |a: &Audio, tracks: &[Track]| -> Vec<f32> { track_mixes(&apart.parts(&a.into(), 99.5, 99.52, 960, &mut FxStates::new()), 960, tracks).iter().map(|m| m[0].round()).collect() };
+    let (stream, meters) = apart.mix(&(&a3).into(), 99.5, 99.52, 960, &mut FxStates::new());
     let master = meters.iter().find(|m| m.0 == "master").map_or(0.0, |m| m.1 * 32768.0);
-    check("own: not in the stream's sound, the output's meter or what is listened to", (stream[0] - 1200.0).abs() < 1.0 && (master - 1200.0).abs() < 1.0 && (apart.monitor_mix(&a3, 99.5, 99.52, 960, &mut FxStates::new())[0] - 1000.0).abs() < 1.0, format!("{} {master}", stream[0]));
+    check("own: not in the stream's sound, the output's meter or what is listened to", (stream[0] - 1200.0).abs() < 1.0 && (master - 1200.0).abs() < 1.0 && (apart.monitor_mix(&(&a3).into(), 99.5, 99.52, 960, &mut FxStates::new())[0] - 1000.0).abs() < 1.0, format!("{} {master}", stream[0]));
     check("own: each program on its own track at its volume, up to 12 dB, and never in the mix", each(&a3, &tracks) == [1200.0, 1000.0, 200.0, 900.0, 100.0, 0.0], format!("{:?}", each(&a3, &tracks)));
     let mut fed = Fed::default();
-    let ps = apart.parts(&a3, 99.5, 99.52, 960, &mut FxStates::new());
+    let ps = apart.parts(&(&a3).into(), 99.5, 99.52, 960, &mut FxStates::new());
     fed.note(&ps, &track_mixes(&ps, 960, &tracks));
     let held = Held::of(&tracks, &own_keys(&a3), &fed, &[]);
     check("own: a program that was refused keeps its track, silent", Held::of(&tracks, &own_keys(&a3), &fed, &["Spotify".into()]).never.is_empty(), String::new());
     check("own: the end hears which track never got its program, and which are in Desktop too", held == Held { never: vec![(5, "Spotify".into())], in_desktop: vec!["Discord".into()] }, format!("{held:?}"));
     let note = sound_note(&tracks, &fed, &["Spotify".into()], |pid| (pid == 7).then(|| r"C:\Games\X\game.exe".into()));
-    let two = Mixer { desk: ring(48_000, 0), mic: ring(48_000, 0), procs: Mutex::new(vec![program("app.exe", 8, 800), program("app.exe", 9, 800)]), inputs: Mutex::new(Vec::new()), media: Mutex::new(Vec::new()), stop: Arc::new(AtomicBool::new(false)) };
+    let two = Mixer { desk: ring(48_000, 0), mic: ring(48_000, 0), procs: Mutex::new(vec![program("app.exe", 8, 800), program("app.exe", 9, 800)]), inputs: Mutex::new(Vec::new()), media: Mutex::new(Vec::new()), stop: Arc::new(AtomicBool::new(false)), ..Default::default() };
     let limited = Audio { apps: vec![Tap { exe: "app.exe".into(), fx: Fx { limit: true, limit_db: -30.0, ..Default::default() }, ..on.clone() }], ..Default::default() };
-    let loudest = two.mix(&limited, 99.5, 99.52, 960, &mut FxStates::new()).0.iter().fold(0f32, |m, v| m.max(*v));
+    let loudest = two.mix(&(&limited).into(), 99.5, 99.52, 960, &mut FxStates::new()).0.iter().fold(0f32, |m, v| m.max(*v));
     check("filters: a program's processes are summed first, then filtered once", (loudest - db_to_amp(-30.0)).abs() < 1.0, format!("{loudest}, limit {}", db_to_amp(-30.0)));
     let line = "capturing process 7 (game.exe), process 12 (sound.exe), started by process 3 (steam.exe) after 1 failed attempts";
     check("programs: the processes a capture says it listens to", captured_pids(line) == [7, 12] && captured_pids("process 7 ended").is_empty(), format!("{:?}", captured_pids(line)));
-    let quiet = Mixer { desk: ring(48_000, 0), mic: ring(48_000, 0), procs: Mutex::new(vec![program("game", 7, 0)]), inputs: Mutex::new(Vec::new()), media: Mutex::new(Vec::new()), stop: Arc::new(AtomicBool::new(false)) };
+    let quiet = Mixer { desk: ring(48_000, 0), mic: ring(48_000, 0), procs: Mutex::new(vec![program("game", 7, 0)]), inputs: Mutex::new(Vec::new()), media: Mutex::new(Vec::new()), stop: Arc::new(AtomicBool::new(false)), ..Default::default() };
     let never = |m: &Mixer| {
         let mut fed = Fed::default();
-        fed.note(&m.parts(&a3, 99.5, 99.52, 960, &mut FxStates::new()), &[]);
+        fed.note(&m.parts(&(&a3).into(), 99.5, 99.52, 960, &mut FxStates::new()), &[]);
         !Held::of(&tracks[3..4], &own_keys(&a3), &fed, &[]).never.is_empty()
     };
     let before = never(&quiet);
@@ -2617,7 +3095,7 @@ pub fn self_test(report_path: &str) {
     a3.apps.iter_mut().for_each(|t| t.own = false);
     check("without desktop audio, the game and the programs are in the mix", each(&a3, &tracks)[0] == 200.0 + 2.0 * 300.0 + 100.0, format!("{:?}", each(&a3, &tracks)));
     let twice = Audio { inputs: ["USB Mic", "USB Mic", "Line"].iter().map(|d| Tap { device: d.to_string(), ..on.clone() }).chain([Tap { device: "Off".into(), ..Default::default() }]).collect(), ..Default::default() };
-    check("inputs: a device in two rows is opened once", extra_devices(&twice) == [("USB Mic".to_string(), false), ("Line".to_string(), false)], format!("{:?}", extra_devices(&twice)));
+    check("inputs: a device in two rows is opened once", wanted_devices(&twice).iter().map(|d| d.name.as_str()).collect::<Vec<_>>() == ["USB Mic", "Line"], String::new());
     let run_fx = |fx: Fx, value: f32, n: usize| -> Vec<f32> {
         let mut st = FxState::default();
         let mut buf = vec![value; n * 2];
@@ -2630,6 +3108,9 @@ pub fn self_test(report_path: &str) {
     let quiet = run_fx(gate.clone(), 100.0, 48_000);
     let loud = run_fx(gate, 8000.0, 48_000);
     check("filters: the gate shuts out what is quieter than its level, lets louder through", quiet.last().is_some_and(|v| v.abs() < 1.0) && loud.last().is_some_and(|v| (v - 8000.0).abs() < 1.0), format!("{:?} {:?}", quiet.last(), loud.last()));
+    let last = |fx: Fx| run_fx(fx, 100.0, 48_000).last().copied().unwrap_or(-1.0);
+    let gains = [last(Fx { gain_db: 20.0, ..Default::default() }), last(Fx { gain_db: 90.0, ..Default::default() }), last(Fx { gain_db: -20.0, ..Default::default() }), last(Fx { gain_db: 20.0, gate: true, gate_db: -40.0, ..Default::default() })];
+    check("filters: gain makes it louder or quieter, 30 dB at most, before the gate listens", gains.iter().zip([1000.0, 3162.3, 10.0, 1000.0]).all(|(v, want)| (v - want).abs() < 1.0) && Fx { gain_db: -3.0, ..Default::default() }.active(), format!("{gains:?}"));
     let comp = run_fx(Fx { comp: true, comp_db: -18.0, comp_ratio: 4.0, ..Default::default() }, 16384.0, 48_000);
     let want = 16384.0 * 10f32.powf(-(20.0 * 0.5f32.log10() + 18.0) * 0.75 / 20.0);
     check("filters: the compressor takes 3 of every 4 dB over its level", comp.last().is_some_and(|v| (v - want).abs() / want < 0.05), format!("{:?} want {want}", comp.last()));
@@ -2658,14 +3139,14 @@ pub fn self_test(report_path: &str) {
     step.lock().unwrap().configure(48_000, RING_SECS);
     step.lock().unwrap().push(&vec![0i16; 48_000], 99.5);
     step.lock().unwrap().push(&vec![1000i16; 48_000], 100.0);
-    let dmix = Mixer { desk: Arc::new(Mutex::new(AudioRing::new())), mic: step, procs: Mutex::new(Vec::new()), inputs: Mutex::new(Vec::new()), media: Mutex::new(Vec::new()), stop: Arc::new(AtomicBool::new(false)) };
+    let dmix = Mixer { desk: Arc::new(Mutex::new(AudioRing::new())), mic: step, procs: Mutex::new(Vec::new()), inputs: Mutex::new(Vec::new()), media: Mutex::new(Vec::new()), stop: Arc::new(AtomicBool::new(false)), ..Default::default() };
     let with_delay = |ms: f32| {
         let a = Audio { mic: Tap { on: true, gain: 1.0, fx: Fx { delay_ms: ms, ..Default::default() }, ..Default::default() }, ..Default::default() };
-        dmix.mix(&a, 99.6, 99.62, 960, &mut FxStates::new()).0[0]
+        dmix.mix(&(&a).into(), 99.6, 99.62, 960, &mut FxStates::new()).0[0]
     };
     check("filters: a delay holds the sound back", (with_delay(0.0) - 1000.0).abs() < 1.0 && with_delay(200.0).abs() < 1.0, format!("{} {}", with_delay(0.0), with_delay(200.0)));
     let a2 = Audio { inputs: vec![Tap { on: true, gain: 1.0, device: "USB Mic".into(), ..Default::default() }], media: vec![Media { id: "vid-1".into(), on: true, gain: 1.0, ..Default::default() }], monitor: Monitor { parts: vec!["in:USB Mic".into()], gain: 0.5, device: String::new() }, ..Default::default() };
-    let mon = mixer.monitor_mix(&a2, 99.5, 99.52, 960, &mut FxStates::new());
+    let mon = mixer.monitor_mix(&(&a2).into(), 99.5, 99.52, 960, &mut FxStates::new());
     check("monitor: only the parts it picks, at its volume", mon.iter().all(|v| (*v - 400.0).abs() < 1.0), format!("{:?}", &mon[..2]));
     check("filters: a plugin's filter settings read", serde_json::from_value::<Audio>(json!({ "mic": { "on": true, "gain": 1, "fx": { "denoise": true, "gate": true, "gate_db": -45 } }, "monitor": { "parts": ["mic"], "gain": 1 } })).map(|a| a.mic.fx.denoise && a.mic.fx.gate_db == -45.0 && a.monitor.parts == ["mic"]).unwrap_or(false), String::new());
     check("audio: a plugin's media list reads", serde_json::from_value::<Audio>(json!({ "media": [{ "id": "v", "file": "f.mp4", "on": true, "gain": 1, "loop": true }] })).map(|a| a.media[0].looped).unwrap_or(false), String::new());
@@ -2749,7 +3230,11 @@ pub fn rec_test(report_path: &str) {
     let clips = util::data_dir().join("rec-test-clips");
     let _ = std::fs::remove_dir_all(&clips);
     let _ = std::fs::create_dir_all(&clips);
-    core.settings.lock().unwrap().clips_dir = clips.to_string_lossy().into_owned();
+    {
+        let mut s = core.settings.lock().unwrap();
+        s.clips_dir = clips.to_string_lossy().into_owned();
+        s.sound_volume = 0;
+    }
     let Some(ffmpeg) = util::find_exe(&core.settings().ffmpeg_path, "ffmpeg") else {
         check("ffmpeg is there", false, String::new());
         return finish(passed, failed);
@@ -2841,7 +3326,7 @@ pub fn rec_test(report_path: &str) {
     ctl.update(&json!({ "marker": true }));
     crate::longrec::finish(&core, 15);
     let chapters = util::hidden_cmd(&ffprobe).args(["-v", "error", "-show_entries", "chapter=id", "-of", "csv=p=0", &second]).output().map_or(0, |o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.trim().is_empty()).count());
-    check("quitting Glint finishes and lists the recording, with its marker", lib(&second).is_some() && chapters == 1, format!("{chapters} chapters, {}", rec()));
+    check("quitting Glint finishes and lists the recording, with its marker", lib(&second).is_some() && chapters == 2, format!("{chapters} chapters, {}", rec()));
     let until = Instant::now() + Duration::from_secs(20);
     while p.running.load(Ordering::SeqCst) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(50));
@@ -3039,6 +3524,26 @@ pub fn rec_test(report_path: &str) {
             check("nowhere to send: the run ends by itself", !p.running.load(Ordering::SeqCst), String::new());
         }
     }
+    // Nobody ends these, and no window need be open.
+    let _ = std::fs::write(clips.join("No folder"), "");
+    let nothing = util::sv(&["-hide_banner", "-f", "lavfi", "-i", "no-such-picture", "-f", "mpegts", "pipe:1"]);
+    for (name, folder, feed, why) in [("the folder cannot be made", "No folder", &feed, "Could not make the folder"), ("there is never a picture", "Stream recordings", &nothing, "The screen could not be captured")] {
+        let spec = json!({ "send": idle, "idle": true, "record": record, "record_folder": folder, "feed": feed,
+            "source": { "kind": "window", "hwnd": 0, "fps": 30, "width": 320, "height": 180, "encoder": "x264" }, "audio": {} });
+        let before = crate::sound::failed_plays();
+        match start(&core, "livetest", "alone", spec, false) {
+            Err(e) => check(&format!("by itself: {name}: the run starts"), false, e),
+            Ok(p) => {
+                let until = Instant::now() + Duration::from_secs(60);
+                while p.running.load(Ordering::SeqCst) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let rec = p.live.as_ref().unwrap().rec.lock().unwrap().clone();
+                let heard = crate::sound::failed_plays() - before;
+                check(&format!("by itself: {name}: heard once, with the reason"), heard == 1 && rec["state"] == "failed" && rec["note"].as_str().is_some_and(|n| n.starts_with(why)), format!("{heard}, {rec}"));
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&pdir);
     finish(passed, failed);
 }
@@ -3046,6 +3551,22 @@ pub fn rec_test(report_path: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sleep_of_the_pc_is_not_made_up_for() {
+        assert_eq!(awake(100.0, 100.02), 100.0);
+        let from = awake(100.0, 3700.0);
+        assert!((3699.97..3700.0).contains(&from), "{from}");
+    }
+
+    #[test]
+    fn a_look_at_one_picture_has_neither_fades_nor_an_encoder() {
+        let args = |fade: &str| ["-c:v", "libvpx-vp9", "-i", "a.webm", "-filter_complex", &format!("[0:v]{fade}scale=2:2[v]"), "-map", "[v]", "-c:v:0", "libx264", "-f", "mpegts", "pipe:1"].map(String::from);
+        let one = one_picture(&args("{fade:18:main}")).unwrap().join(" ");
+        assert_eq!(one, "-c:v libvpx-vp9 -i a.webm -filter_complex [0:v]scale=2:2[v] -map [v] -frames:v 1 -f framecrc pipe:1");
+        assert_eq!(one_picture(&args("")).unwrap().join(" "), one);
+        assert_eq!(one_picture(&["-i".into(), "x".into()]), None);
+    }
 
     #[test]
     fn the_picture_is_taken_while_the_recorder_still_starts() {
@@ -3150,10 +3671,261 @@ mod tests {
         assert_eq!([ctl.may_sound(false), ctl.may_sound(false), ctl.may_sound(true), ctl.may_sound(true)], [true, false, true, false]);
     }
 
+    /// The picture of a chain from where it is in memory, with colour patches for the capture, as a player shows it.
+    #[test]
+    fn an_encoder_of_another_card_gets_the_pictures_through_the_memory() {
+        let (intel, nvidia, amd) = (0x8086, 0x10de, 0x1002);
+        for (encoder, card, other) in [("nvenc", nvidia, false), ("nvenc", intel, true), ("nvenc", amd, true), ("amf", nvidia, true), ("amf", amd, false), ("qsv", intel, false), ("qsv", nvidia, true), ("x264", intel, false)] {
+            assert_eq!(made_by_another(encoder, Some(&card)), other, "{encoder} {card:x}");
+        }
+        assert!(!made_by_another("nvenc", None), "a card nobody knows is tried as it is");
+        let ffmpeg = Path::new("ffmpeg");
+        let (width, height) = win::monitors_recent().first().map_or((1920, 1080), |m| (m.width, m.height));
+        let s = Source { fps: 60, width, height, encoder: "nvenc".into(), ..Default::default() };
+        for what in [What::Monitor(0), What::Window(7), What::Screen { index: 0, width: width * 2, height: height * 2, hz: 60 }] {
+            assert!(!chain(&what, &s, ffmpeg).contains("hwdownload"));
+            let through = chain(&what, &Source { memory: true, ..s.clone() }, ffmpeg);
+            assert!(through.contains(",hwdownload,format=bgra,scale=out_color_matrix=bt709:out_range=tv,format=nv12,"), "{through}");
+        }
+        assert!(!chain(&What::Monitor(0), &Source { memory: true, encoder: "qsv".into(), ..s }, ffmpeg).contains("hwmap"));
+    }
+
+    fn patches(chain: &str) -> Option<(Vec<[u8; 3]>, String)> {
+        let (_, tail) = chain.split_once("hwdownload,")?;
+        let file = std::env::temp_dir().join(format!("glint-colours-{}-{}.ts", std::process::id(), tail.len()));
+        let graph = format!("color=c=0xff0000:s=640x360:r=30:d=0.2,format=bgra,drawbox=x=160:y=0:w=160:h=360:color=0x00c800:t=fill,drawbox=x=320:y=0:w=160:h=360:color=0x0000ff:t=fill,drawbox=x=480:y=0:w=160:h=360:color=0x567d46:t=fill,{tail}[v]");
+        let ok = |c: &mut std::process::Command| c.stdin(Stdio::null()).output().ok().filter(|o| o.status.success());
+        ok(std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-filter_complex", &graph, "-map", "[v]", "-c:v", "libx264", "-crf", "4", "-pix_fmt", "yuv420p"]).arg(&file))?;
+        let tags = ok(std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=color_range,color_space,color_primaries,color_transfer", "-of", "default=nk=1:nw=1"]).arg(&file))?;
+        let shown = ok(std::process::Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&file).args(["-frames:v", "1", "-vf", "scale=in_color_matrix=bt709:in_range=tv,format=rgb24", "-f", "rawvideo", "-"]))?;
+        let _ = std::fs::remove_file(&file);
+        Some(((0..4).map(|i| (180 * 640 + 80 + i * 160) * 3).map(|at| [shown.stdout[at], shown.stdout[at + 1], shown.stdout[at + 2]]).collect(), String::from_utf8_lossy(&tags.stdout).split_whitespace().take(4).collect::<Vec<_>>().join(" ")))
+    }
+
+    #[test]
+    fn a_plain_screen_has_the_colours_players_expect() {
+        for enc in ["x264", "nvenc", "amf", "qsv"] {
+            let s = Source { fps: 30, width: 640, height: 360, encoder: enc.into(), ..Source::default() };
+            let all = [What::Window(5), What::Screen { index: 0, width: 640, height: 360, hz: 60 }, What::Screen { index: 0, width: 640, height: 340, hz: 60 }];
+            for (what, c) in all.iter().map(|w| (w, chain(w, &s, Path::new("ffmpeg")))).filter(|(_, c)| c.contains("hwdownload")) {
+                let Some((got, tags)) = patches(&c.replace("pad=640:360:0:10", "crop=640:340:0:0,pad=640:360:0:10")) else { return eprintln!("no ffmpeg here") };
+                let right = [[255u8, 0, 0], [0, 200, 0], [0, 0, 255], [86, 125, 70]];
+                assert!(got.iter().zip(right).all(|(a, b)| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 4)), "{enc} {what:?}: {got:?}");
+                assert_eq!(tags, "tv bt709 bt709 bt709", "{enc} {what:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_screen_of_another_shape_is_told_from_a_rounded_canvas() {
+        assert!(other_shape(1280, 960, 1920, 1080) && other_shape(3440, 1440, 1920, 1080) && other_shape(1080, 1920, 1920, 1080));
+        assert!(!other_shape(2560, 1440, 1920, 1080) && !other_shape(1366, 768, 1280, 720) && !other_shape(1366, 768, 852, 480) && !other_shape(1920, 1080, 1920, 1080));
+    }
+
+    #[test]
+    fn a_recording_keeps_the_pc_awake_as_a_stream_does() {
+        let out = Out { id: "a".into(), ..Out::default() };
+        let awake = |idle: bool, outs: &[Out], record: &[&str]| needs_awake(&Spec { idle, outs: outs.to_vec(), record: util::sv(record), ..Spec::default() });
+        assert!(awake(true, &[], &["{file}"]) && awake(false, &[out.clone()], &[]));
+        assert!(!awake(true, &[out], &[]) && !awake(false, &[], &[]));
+    }
+
     #[test]
     fn only_a_send_that_goes_somewhere_is_a_place() {
         let s = |send: &[&str]| Spec { send: send.iter().map(|x| x.to_string()).collect(), outs: vec![Out { id: "a".into(), ..Out::default() }], ..Spec::default() };
         assert_eq!(places(&s(&["-f", "null", "-"])).len(), 1);
         assert_eq!(places(&s(&["{video}", "-f", "flv", "x"])).len(), 2);
+    }
+    #[test]
+    fn a_mute_and_push_to_talk_act_on_the_sound_of_their_own_time() {
+        let ring = |level: i16| {
+            let r = Arc::new(Mutex::new(AudioRing::new()));
+            r.lock().unwrap().configure(RATE, RING_SECS);
+            r.lock().unwrap().push(&vec![level; 4 * RATE as usize * 2], 104.0);
+            r
+        };
+        let mixer = Mixer { desk: ring(100), mic: ring(1000), procs: Mutex::new(Vec::new()), inputs: Mutex::new(Vec::new()), media: Mutex::new(Vec::new()), stop: Arc::new(AtomicBool::new(false)), ..Default::default() };
+        let tap = Tap { on: true, gain: 1.0, ..Default::default() };
+        let mix = |mic: Tap, muted: bool| Audio { desktop: Tap { muted, ..tap.clone() }, mic, ..Default::default() };
+        // The level of each hundredth of a second between 101 and 103, mixed in blocks as `sounds` does.
+        let levels = |a: &Heard<Audio>| -> Vec<i32> {
+            let mut st = FxStates::new();
+            (0..100).flat_map(|i| {
+                let from = 101.0 + i as f64 * 0.02;
+                let m = mixer.mix(a, from, from + 0.02, 960, &mut st).0;
+                [m[480].round() as i32, m[1440].round() as i32]
+            }).collect()
+        };
+        let runs = |l: Vec<i32>| l.iter().enumerate().filter(|(i, v)| *i == 0 || l[i - 1] != **v).map(|(i, v)| (i, *v)).collect::<Vec<_>>();
+
+        let up = Tap { closed: true, ..tap.clone() };
+        let mut talk = Heard::new(mix(up.clone(), false));
+        talk.change(101.5, mix(tap.clone(), false));
+        talk.change(102.0, mix(up.clone(), false));
+        assert_eq!(runs(levels(&talk)), [(0, 100), (50, 1100), (120, 100)], "the key, its last word, and an even desktop");
+        assert!(wanted_devices(&talk) == wanted_devices(&mix(tap.clone(), true)), "no key opens or closes a device");
+
+        let mut muted = Heard::new(mix(tap.clone(), false));
+        muted.change(101.25, mix(tap.clone(), true));
+        muted.change(102.25, mix(Tap { muted: true, ..tap.clone() }, false));
+        assert_eq!(runs(levels(&muted)), [(0, 1100), (25, 1000), (125, 100)]);
+
+        let late = |t: Tap| Tap { fx: Fx { delay_ms: 500.0, ..Default::default() }, ..t };
+        let mut held_back = Heard::new(mix(late(tap.clone()), true));
+        held_back.change(101.0, mix(late(Tap { muted: true, ..tap.clone() }), true));
+        held_back.change(101.5, mix(late(tap.clone()), true));
+        assert_eq!(runs(levels(&held_back)), [(0, 1000), (50, 0), (100, 1000)], "a delayed microphone is muted for what was said then");
+    }
+
+    #[test]
+    fn a_window_is_asked_for_more_than_it_needs() {
+        let s = Source { kind: "window".into(), fps: 60, width: 1280, height: 720, encoder: "nvenc".into(), ..Source::default() };
+        let feed: Vec<String> = ["-filter_complex", "{source},settb=1/90000[v]", "-map", "[v]", "-c:v", "h264_nvenc", "-b:v", "{kbps:6000}k", "pipe:1"].map(String::from).to_vec();
+        // No such window: 60 Hz is taken for its monitor.
+        let args = feed_args(&feed, &What::Window(5), &s, 0, Path::new("ffmpeg"));
+        assert!(args[1].starts_with("gfxcapture=hwnd=5:max_framerate=1260/20:"), "{args:?}");
+        assert_eq!(args[2..], ["-enc_time_base", "1/60", "-map", "[v]", "-c:v", "h264_nvenc", "-b:v", "{kbps:6300}k", "pipe:1"].map(String::from));
+    }
+
+    #[test]
+    fn a_window_in_a_scene_is_captured_by_a_program_of_its_own() {
+        let s = Source { kind: "window".into(), fps: 60, width: 1280, height: 721, encoder: "nvenc".into(), raw: true, ..Source::default() };
+        let args = feed_args(&["-filter_complex".into(), "{source},scale=1280:720[v]".into(), "-b:v".into(), "{kbps:6000}k".into()], &What::Steady(5), &s, 0, Path::new("ffmpeg"));
+        assert_eq!((crate::steady::named(&args), args[3].as_str()), (Some("5x1260x20c0"), "{kbps:6000}k"));
+        assert!(args[1].contains("video_size=1280x720"), "{args:?}");
+        let capture = steady_chain(5, &s, Path::new("ffmpeg"));
+        assert!(capture.starts_with("gfxcapture=hwnd=5:max_framerate=1260/20:") && capture.contains(":width=1280:height=720:") && capture.contains("hwdownload,format=bgra"), "{capture}");
+        // For an ffmpeg whose Graphics Capture repeats a still picture by itself.
+        assert!(chain(&What::Window(5), &s, Path::new("ffmpeg")).starts_with("gfxcapture=hwnd=5:max_framerate=60:"));
+        let alone = |encoder: &str| chain(&What::Steady(5), &Source { raw: false, encoder: encoder.into(), ..s.clone() }, Path::new("ffmpeg"));
+        assert!(alone("x264").ends_with(",format=yuv420p") && alone("nvenc").ends_with(":color_trc=bt709"), "{}", alone("x264"));
+    }
+
+    #[test]
+    fn sound_leaves_the_mix_as_it_was_heard() {
+        use crate::samples::tests::{heard, tone};
+        let left = |m: &[f32]| m.chunks_exact(2).map(|f| f[0] as f64).collect::<Vec<_>>();
+        for freq in [100.0, 1_000.0, 10_000.0, 18_000.0] {
+            let sound = tone(freq, RATE, 16_000.0);
+            let mixer = Mixer::default();
+            for ring in [&mixer.desk, &mixer.mic] {
+                let mut ring = ring.lock().unwrap();
+                ring.configure(RATE, RING_SECS);
+                (0..500).for_each(|k| ring.push(&(k * 480..(k + 1) * 480).flat_map(|i| [sound(i).round() as i16; 2]).collect::<Vec<_>>(), 100.123_456 + k as f64 / 100.0));
+            }
+            let tap = Tap { on: true, gain: 0.5, ..Default::default() };
+            let late = Tap { fx: Fx { delay_ms: 50.0, ..Default::default() }, ..tap.clone() };
+            let a = Audio { desktop: tap, mic: late, ..Default::default() };
+            let (mut st, mut from, mut out) = (FxStates::new(), whole(100.5), Vec::new());
+            for block in [0.020_01, 0.021_3, 0.020_7, 0.033_333].iter().cycle().take(150) {
+                let to = whole(from + block);
+                out.extend(left(&mixer.mix(&(&a).into(), from, to, (sample(to) - sample(from)) as usize, &mut st).0));
+                from = to;
+            }
+            let (level, clean) = heard(&out, freq);
+            assert!((level / 16_000.0 - 1.0).abs() < 0.001 && clean > 80.0, "{freq} Hz: level {level}, everything else only {clean:.0} dB lower");
+        }
+    }
+
+    #[test]
+    fn monitored_sound_is_in_the_mix_once() {
+        let ring = |level: i16| {
+            let r = Arc::new(Mutex::new(AudioRing::new()));
+            r.lock().unwrap().configure(RATE, RING_SECS);
+            r.lock().unwrap().push(&vec![level; 5 * RATE as usize * 2], 105.0);
+            r
+        };
+        let run = |id: &str, level: i16| MediaRun { media: Media { id: id.into(), ..Default::default() }, ring: ring(level), stop: Default::default() };
+        let mixer = Mixer { desk: ring(1000), mic: ring(100), media: Mutex::new(vec![run("alert", 10), run("video", 1)]), ..Default::default() };
+        *mixer.outs.lock().unwrap() = vec![("desktop".into(), "Speakers".into())];
+        let on = Tap { on: true, gain: 1.0, ..Default::default() };
+        let media = |id: &str| Media { id: id.into(), on: true, gain: 1.0, ..Default::default() };
+        let a = Audio {
+            desktop: on.clone(),
+            mic: on.clone(),
+            media: vec![media("alert"), media("video")],
+            monitor: Monitor { parts: ["desktop", "mic", "media:alert"].map(String::from).to_vec(), gain: 1.0, device: String::new() },
+            ..Default::default()
+        };
+        let at = |a: &Audio, from: f64| {
+            let (a, to) = (a.into(), from + 0.02);
+            let tr = |p: &[&str]| Track { title: String::new(), parts: p.iter().map(|x| x.to_string()).collect() };
+            let tracks = [tr(&["*"]), tr(&["desktop"]), tr(&["mic"]), tr(&["media:alert"])];
+            let mixes = track_mixes(&mixer.parts(&a, from, to, 960, &mut FxStates::new()), 960, &tracks);
+            (mixer.mix(&a, from, to, 960, &mut FxStates::new()).0[0], mixer.monitor_mix(&a, from, to, 960, &mut FxStates::new())[0], mixes.iter().map(|m| m[0]).collect::<Vec<_>>())
+        };
+        let plays = |device: &str| *mixer.playing.lock().unwrap() = Some(Playing { device: device.into(), since: 102.0 });
+
+        assert_eq!(at(&a, 101.0), (1111.0, 1110.0, vec![1111.0, 1000.0, 100.0, 10.0]), "nothing is played yet");
+        plays("Headphones");
+        assert_eq!(at(&a, 103.0), (1111.0, 1110.0, vec![1111.0, 1000.0, 100.0, 10.0]), "another output than Desktop's: all of it is heard");
+        plays("Speakers");
+        assert_eq!(at(&a, 101.0).0, 1111.0, "from before the monitor played");
+        assert_eq!(at(&a, 103.0), (1101.0, 10.0, vec![1101.0, 1000.0, 100.0, 10.0]), "the alert comes with Desktop, and Desktop and the voice are not played into it");
+        let muted = Audio { desktop: Tap { muted: true, ..on.clone() }, ..a.clone() };
+        assert_eq!((at(&muted, 103.0).0, at(&muted, 103.0).1), (111.0, 110.0), "Desktop is muted: nothing comes with it");
+        let silent = Audio { monitor: Monitor { gain: 0.0, ..a.monitor.clone() }, ..a.clone() };
+        assert_eq!(at(&silent, 103.0).0, 1111.0, "the monitor is turned down");
+
+        *mixer.outs.lock().unwrap() = vec![("in:Speakers".into(), "Speakers".into())];
+        *mixer.inputs.lock().unwrap() = vec![("Speakers".into(), ring(5000))];
+        let split = Audio { desktop: Tap::default(), inputs: vec![Tap { device: "Speakers".into(), out: true, ..on }], ..a };
+        assert_eq!((at(&split, 103.0).0, at(&split, 103.0).1), (5101.0, 10.0), "an output added as an input is the same");
+    }
+
+    #[test]
+    fn monitored_sound_is_played_at_its_own_time_where_it_is_recorded() {
+        let mixer = Mixer { media: Mutex::new(vec![MediaRun { media: Media { id: "v".into(), ..Default::default() }, ring: Arc::new(Mutex::new(AudioRing::new())), stop: Default::default() }]), ..Default::default() };
+        {
+            let ring = mixer.media.lock().unwrap()[0].ring.clone();
+            let mut ring = ring.lock().unwrap();
+            ring.configure(RATE, RING_SECS);
+            ring.push(&vec![0; RATE as usize * 2], 101.0);
+            ring.push(&vec![700; RATE as usize * 2], 102.0);
+        }
+        *mixer.outs.lock().unwrap() = vec![("desktop".into(), "Speakers".into())];
+        *mixer.playing.lock().unwrap() = Some(Playing { device: "Speakers".into(), since: 0.0 });
+        let a = Audio { desktop: Tap { on: true, gain: 1.0, ..Default::default() }, media: vec![Media { id: "v".into(), on: true, gain: 1.0, ..Default::default() }], monitor: Monitor { parts: vec!["media:v".into()], gain: 1.0, ..Default::default() }, ..Default::default() };
+        // The monitor's block that begins 0.3 s before the sound is heard 0.3 s after it: at the sound's own time.
+        let from = 101.0 - MONITOR_AHEAD;
+        assert_eq!(mixer.monitor_mix(&(&a).into(), from - 0.02, from, 960, &mut FxStates::new())[1919], 0.0);
+        assert_eq!(mixer.monitor_mix(&(&a).into(), from, from + 0.02, 960, &mut FxStates::new())[0], 700.0);
+    }
+
+    #[test]
+    fn a_late_piece_makes_the_mix_wait_longer_and_loses_nothing_after_that() {
+        let mixer = Mixer::default();
+        let near = |now: f64, behind: f64| assert!((now - mixer.read_to(now) - behind).abs() < 0.0011, "{}", now - mixer.read_to(now));
+        near(100.0, 0.25);
+        mixer.mic.lock().unwrap().came(0.12);
+        near(100.0, 0.25);
+        mixer.mic.lock().unwrap().came(0.4);
+        near(100.0, 0.45);
+        *mixer.mic.lock().unwrap() = AudioRing::new();
+        near(200.0, 0.45);
+        mixer.desk.lock().unwrap().came(1.5);
+        near(300.0, 0.6);
+    }
+
+    #[test]
+    fn mono_and_a_microphone_brought_forward() {
+        let mixer = Mixer::default();
+        {
+            let mut mic = mixer.mic.lock().unwrap();
+            mic.configure(RATE, RING_SECS);
+            mic.push(&vec![0; RATE as usize * 2], 101.0);
+            mic.push(&[1000, 0].repeat(RATE as usize), 102.0);
+        }
+        let mix = |fx: Fx, from: f64| {
+            let a = Audio { mic: Tap { on: true, gain: 1.0, fx, ..Default::default() }, ..Default::default() };
+            let (mut st, mut m) = (FxStates::new(), Vec::new());
+            (0..10).for_each(|i| m = mixer.mix(&(&a).into(), from + i as f64 / 50.0, from + (i + 1) as f64 / 50.0, 960, &mut st).0);
+            (m[1918].round(), m[1919].round())
+        };
+        assert_eq!(mix(Fx::default(), 101.2), (1000.0, 0.0));
+        assert_eq!(mix(Fx { mono: true, ..Default::default() }, 101.2), (1000.0, 1000.0));
+        let click = |delay_ms: f32, from: f64| mix(Fx { delay_ms, ..Default::default() }, from - 0.18).0;
+        assert_eq!((click(-150.0, 100.83), click(-150.0, 100.85)), (0.0, 1000.0));
+        assert_eq!((click(-900.0, 100.83), click(-900.0, 100.85)), (0.0, 1000.0), "never more than the mix waits");
     }
 }

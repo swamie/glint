@@ -71,7 +71,7 @@ const PAGE_LIB = () => {
       await until(() => !P.v.seeking);
       await sleep(400);
       const VS = P.sources(), m = P.model;
-      const songs = [...P.src.values()].filter((s) => s.kind === "file");
+      const songs = [...P.src.values()].filter((s) => s.kind === "file"), starts = emPieceList(m).map((q) => q.at);
       const rec = { songOff: [], frames: [], songEv: [], wrongFile: [], wrongPlace: [], jumps: [] };
       const t0 = performance.now(), T = () => Math.round(performance.now() - t0);
       const offs = [];
@@ -80,13 +80,17 @@ const PAGE_LIB = () => {
         s.a.addEventListener(e, fn);
         offs.push(() => s.a.removeEventListener(e, fn));
       }
-      let on = true, last = null;
+      let on = true, last = null, cutSince = 0;
       const loop = () => {
         if (!on) return;
         const now = performance.now(), tl = P.time();
         if (P.playing() && !P.v.seeking && P.v.readyState >= 2) {
           const s = emToSrc(m, tl);
-          if (VS) {
+          // The clock is up to a frame ahead of the picture, and a cut waits for the old piece's last frame to have had its time.
+          const atCut = starts.some((at) => at > 0 && tl >= at - 1e-3 && tl < at + 1 / 30);
+          if (!atCut) cutSince = 0;
+          else cutSince ||= now;
+          if (VS && !(atCut && now - cutSince < 40)) {
             const k = emSourceAt(VS, s), att = P.v.getAttribute("src") || "";
             if (!att.includes(VS[k].path)) rec.wrongFile.push({ t: T(), tl: +tl.toFixed(2), want: VS[k].path, has: att });
             const local = s - VS[k].start;

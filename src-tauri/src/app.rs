@@ -29,6 +29,7 @@ pub fn tray_toggle(app: &AppHandle) -> bool {
 pub fn hide_main(app: &AppHandle) -> bool {
     let Some(w) = app.get_webview_window("main") else { return false };
     let _ = w.hide();
+    crate::stage::run::look_again();
     if let Some(l) = app.get_webview_window(LIBRARY_WINDOW) {
         let _ = l.close();
     }
@@ -245,6 +246,7 @@ pub fn show_main(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        crate::stage::run::look_again();
         crate::wvmem::follow(&w);
         return;
     }
@@ -312,7 +314,11 @@ fn open_main(app: &AppHandle, visible: bool) {
         if let Ok(w) = &built {
             let owner = app.clone();
             let hide = w.clone();
+            crate::stage::run::watch(w);
             w.on_window_event(move |e| {
+                if matches!(e, tauri::WindowEvent::Resized(_)) {
+                    crate::stage::run::look_again();
+                }
                 if let (tauri::WindowEvent::CloseRequested { api, .. }, false) = (e, crate::session::ending()) {
                     api.prevent_close();
                     ask_page(&owner, "close");
@@ -324,6 +330,7 @@ fn open_main(app: &AppHandle, visible: bool) {
                 }
                 if matches!(e, tauri::WindowEvent::Destroyed) {
                     crate::livepreview::page_gone(hide.label());
+                    crate::stage::run::page_gone(hide.label());
                     crate::warm::gone();
                     window_closed(&owner);
                 }
@@ -350,6 +357,26 @@ fn open_main(app: &AppHandle, visible: bool) {
     });
 }
 
+/// Whether enough of a window's title lies on a monitor to take hold of it.
+fn in_reach(x: i32, y: i32, width: u32, monitors: &[win::Monitor]) -> bool {
+    const TITLE: i32 = 16;
+    monitors.iter().any(|m| (x + width as i32).min(m.x + m.width as i32) - x.max(m.x) >= 80 && (m.y..m.y + m.height as i32).contains(&(y + TITLE)))
+}
+
+/// A dock's window comes back where it was, and that monitor may be gone.
+fn bring_into_reach(app: &AppHandle, w: &tauri::WebviewWindow) {
+    let (Ok(at), Ok(size)) = (w.outer_position(), w.outer_size()) else { return };
+    let monitors = win::monitors();
+    if monitors.is_empty() || in_reach(at.x, at.y, size.width, &monitors) {
+        return;
+    }
+    let main = app.get_webview_window("main").and_then(|m| m.outer_position().ok()).filter(|p| in_reach(p.x + 60, p.y + 60, size.width, &monitors));
+    let _ = match main {
+        Some(p) => w.set_position(tauri::PhysicalPosition::new(p.x + 60, p.y + 60)),
+        None => w.center(),
+    };
+}
+
 const DOCK_PREFIX: &str = "dock-";
 static DOCK_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
@@ -374,6 +401,7 @@ fn dock_window(app: &AppHandle, url: tauri::Url, features: tauri::webview::NewWi
         Ok(w) => {
             let zoom = app.state::<Arc<Core>>().settings().ui_zoom;
             let _ = w.set_zoom(zoom.clamp(50, 200) as f64 / 100.0);
+            bring_into_reach(app, &w);
             tauri::webview::NewWindowResponse::Create { window: w }
         }
         Err(e) => {
@@ -506,11 +534,26 @@ fn screenshot_now(core: St, monitor: Option<i32>) -> Result<ClipMeta, String> {
 fn record_toggle(core: St) -> Result<serde_json::Value, String> {
     crate::longrec::toggle(core.inner())
 }
+#[tauri::command(async)]
+fn record_space(core: St) -> Option<u64> {
+    crate::longrec::space(&core)
+}
 #[tauri::command]
 fn record_status() -> serde_json::Value {
     let mut v = crate::longrec::status();
     v["discord"] = serde_json::json!(crate::appaudio::discord_exes());
     v
+}
+/// The encoder that Auto takes for recordings and streams, tested once for each ffmpeg, graphics card and driver.
+#[tauri::command(async)]
+fn tested_encoder(core: St) -> String {
+    let s = core.settings();
+    util::find_exe(&s.ffmpeg_path, "ffmpeg").map(|f| crate::recorder::resolve_encoder(&f, "auto")).unwrap_or_default()
+}
+/// The page could not begin a recording that a key asked for.
+#[tauri::command(async)]
+fn record_refused(core: St) {
+    crate::recend::by_itself(&core.settings());
 }
 #[tauri::command]
 fn record_marker(core: St) -> Result<usize, String> {
@@ -541,7 +584,11 @@ fn screenshot_out(core: St, request: tauri::ipc::Request<'_>) -> Result<serde_js
         }
         "size" => edit.file().map(|f| serde_json::json!({ "size": f.len() })),
         "file" => save_edit_as(core.inner(), id, &edit).map(|name| name.map_or(serde_json::Value::Null, |title| serde_json::json!({ "title": title }))),
-        to => save_edit(core.inner(), id, &edit, to == "replace", head("x-layers") == "1").and_then(|meta| serde_json::to_value(meta).map_err(|e| e.to_string())),
+        to => save_edit(core.inner(), id, &edit, to == "replace", head("x-layers")).and_then(|meta| {
+            let mut out = serde_json::to_value(&meta).map_err(|e| e.to_string())?;
+            out["layers"] = crate::shotstore::has_edit(&meta.id).into();
+            Ok(out)
+        }),
     }
 }
 
@@ -552,20 +599,21 @@ fn picture_of(request: &tauri::ipc::Request<'_>) -> Result<Vec<u8>, String> {
     }
 }
 
-/// The edit that is open, saved as it goes on. `x-id` is the screenshot, the body the document.
+/// The edit that is open, saved as it goes on. `x-id` is the screenshot, `x-from` what `draft` takes, the body the document.
 #[tauri::command(async)]
-fn shot_draft_put(core: St, request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let id = request.headers().get("x-id").and_then(|v| v.to_str().ok()).unwrap_or_default();
+fn shot_draft_put(core: St, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let head = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let id = head("x-id");
     let path = core.lib.lock().unwrap().get(id).map(|c| c.path);
     if path.is_none() && !id.starts_with(crate::shotstore::PASTED) {
         return Err("Clip not found".into());
     }
-    crate::shotstore::draft(id, Path::new(&path.unwrap_or_default()), &picture_of(&request)?)
+    crate::shotstore::draft(id, head("x-from"), Path::new(&path.unwrap_or_default()), &picture_of(&request)?)
 }
 
 #[tauri::command(async)]
-fn shot_draft_drop(id: String) {
-    crate::shotstore::drop_draft(&id);
+fn shot_draft_drop(id: String, name: Option<String>) {
+    crate::shotstore::drop_draft(&id, name.as_deref());
 }
 
 #[tauri::command(async)]
@@ -574,13 +622,14 @@ fn shot_drafts() -> Vec<String> {
 }
 
 #[tauri::command(async)]
-fn shot_edit_open(id: String) -> Option<serde_json::Value> {
-    crate::shotstore::open(&id).map(|(draft, doc)| serde_json::json!({ "draft": draft, "doc": doc }))
+fn shot_edit_open(core: St, id: String) -> Result<Option<serde_json::Value>, String> {
+    let path = core.lib.lock().unwrap().get(&id).map(|c| c.path).unwrap_or_default();
+    Ok(crate::shotstore::open(&id, Path::new(&path))?.map(|k| serde_json::json!({ "draft": k.draft, "name": k.name, "doc": k.doc, "changed": k.changed })))
 }
 
 #[tauri::command(async)]
-fn shot_original(id: String) -> Result<tauri::ipc::Response, String> {
-    crate::shotstore::original(&id).map(tauri::ipc::Response::new)
+fn shot_original(name: String) -> Result<tauri::ipc::Response, String> {
+    crate::shotstore::original(&name).map(tauri::ipc::Response::new)
 }
 
 #[tauri::command(async)]
@@ -778,6 +827,11 @@ fn audio_devices() -> crate::audio::DeviceList {
 #[tauri::command]
 fn audio_levels() -> crate::audio::Levels {
     crate::audio::levels()
+}
+
+#[tauri::command(async)]
+fn mixer_levels(core: St, audio: crate::live::Audio) -> serde_json::Value {
+    crate::live::idle_levels(core.inner(), audio)
 }
 
 #[tauri::command(async)]
@@ -1521,6 +1575,9 @@ pub fn run(minimized: bool) {
             screenshot_now,
             record_toggle,
             record_status,
+            record_refused,
+            tested_encoder,
+            record_space,
             record_marker,
             record_pause,
             record_split,
@@ -1561,6 +1618,7 @@ pub fn run(minimized: bool) {
             preview_sound,
             pick_sound_file,
             audio_levels,
+            mixer_levels,
             audio_programs,
             list_games,
             pick_game_icon,
@@ -1689,6 +1747,10 @@ pub fn run(minimized: bool) {
             crate::livepreview::live_preview_want,
             crate::livepreview::live_preview_keep,
             crate::livepreview::live_preview_stop,
+            crate::stage::run::stage_open,
+            crate::stage::run::stage_scene,
+            crate::stage::run::stage_close,
+            crate::stage::run::stage_said,
             crate::capmode::game_mark,
             crate::capmode::program_icons,
             crate::polls::polls_list,
@@ -1752,6 +1814,7 @@ pub fn run(minimized: bool) {
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 crate::livepreview::page_gone(webview.label());
+                crate::stage::run::page_gone(webview.label());
             }
             if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
                 crate::music::page_gone();
@@ -1871,6 +1934,7 @@ pub fn run(minimized: bool) {
         RunEvent::Exit => {
             crate::crashlog::closed();
             crate::livepreview::quit();
+            crate::stage::run::quit();
             run_core.jobs.shutdown();
             crate::editor::cancel_all_exports(std::time::Duration::from_secs(3));
             run_core.finish_clips(std::time::Duration::from_secs(10));
@@ -1895,6 +1959,15 @@ pub fn run(minimized: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_is_in_reach_when_its_title_can_be_taken_hold_of() {
+        let monitor = |x, y| win::Monitor { index: 0, name: String::new(), width: 1920, height: 1080, hz: 60, primary: x == 0, x, y, native_width: 1920, native_height: 1080, id: String::new(), adapter: String::new() };
+        let both = [monitor(0, 0), monitor(-1920, 200)];
+        assert!(in_reach(100, 100, 360, &both) && in_reach(-1900, 300, 360, &both) && in_reach(1840, 0, 360, &both) && in_reach(100, -8, 360, &both));
+        assert!(!in_reach(-1900, 300, 360, &both[..1]), "the second monitor is gone");
+        assert!(!in_reach(1900, 100, 360, &both) && !in_reach(100, 1075, 360, &both) && !in_reach(100, -300, 360, &both));
+    }
 
     #[test]
     fn only_a_close_the_player_asked_for_is_finished_when_the_hold_ends() {

@@ -1,3 +1,4 @@
+use crate::samples::{longer, Limiter, Mono, Resampler, RATE};
 use crate::spill::Seg;
 use crate::util::now_secs;
 #[cfg(not(windows))]
@@ -155,7 +156,8 @@ pub struct AudioRing {
     rate: u32,
     buf: VecDeque<i16>,
     cap_frames: usize,
-    t0: f64,
+    /// The time of the first frame, in whole frames: time is cut into the same ones for all who read and write.
+    t0: i64,
     written: u64,
     active: bool,
     window: Option<f64>,
@@ -167,6 +169,9 @@ pub struct AudioRing {
     broken: bool,
     broken_bg: Arc<AtomicBool>,
     background: bool,
+    latest: f64,
+    /// Packets that were made longer and shorter, pauses that were filled up, and how long those were.
+    kept: (u64, u64, u64, u64),
 }
 
 impl AudioRing {
@@ -175,7 +180,7 @@ impl AudioRing {
             rate: 48_000,
             buf: VecDeque::new(),
             cap_frames: 0,
-            t0: 0.0,
+            t0: 0,
             written: 0,
             active: false,
             window: None,
@@ -187,6 +192,8 @@ impl AudioRing {
             broken: false,
             broken_bg: Arc::new(AtomicBool::new(false)),
             background: false,
+            latest: 0.0,
+            kept: (0, 0, 0, 0),
         }
     }
 
@@ -331,28 +338,33 @@ impl AudioRing {
         }
     }
 
+    fn frame(&self, t: f64) -> i64 {
+        (t * self.rate as f64).round() as i64
+    }
+
     /// `end` is when the last frame was heard. A gap over 100 ms is filled with silence. A sound card's
-    /// clock never runs exactly at the PC's: past 20 ms, frames are left out or repeated, 1 in 240, too few to hear.
+    /// clock never runs exactly at the PC's: past 20 ms, a packet is made shorter or longer by 1 frame in 240.
     pub fn push(&mut self, stereo: &[i16], end: f64) {
         let n = stereo.len() / 2;
         if n == 0 || self.cap_frames == 0 {
             return;
         }
-        let rate = self.rate as f64;
+        let end = self.frame(end);
         if !self.active {
-            self.t0 = end - n as f64 / rate;
+            self.t0 = end - n as i64;
             self.written = 0;
             self.active = true;
         }
-        let expected_end = ((end - self.t0) * rate) as i64;
-        let diff = expected_end - (self.written as i64 + n as i64);
+        let diff = end - self.t0 - (self.written as i64 + n as i64);
         let threshold = (self.rate / 10) as i64;
         let drift = (self.rate / 50) as i64;
         let step = (n / 240).max(1);
         let mut data = stereo;
-        let mut repeat = 0usize;
+        let mut frames = n;
         if diff > threshold {
             let diff = diff as usize;
+            self.kept.2 += 1;
+            self.kept.3 += diff as u64;
             let fill = diff.min(self.cap_frames);
             if diff >= self.cap_frames {
                 self.buf.clear();
@@ -374,17 +386,21 @@ impl AudioRing {
         } else if diff < -threshold {
             let drop = ((-diff) as usize).min(n);
             data = &stereo[drop * 2..];
+            frames = n - drop;
         } else if diff < -drift {
-            data = &stereo[..(n - step) * 2];
+            frames = n.saturating_sub(step).max(1);
+            self.kept.1 += 1;
         } else if diff > drift {
-            repeat = step;
+            frames = n + step;
+            self.kept.0 += 1;
         }
-        self.grow_for(data.len() + repeat * 2);
-        self.buf.extend(data.iter().copied());
-        for _ in 0..repeat {
-            self.buf.extend(stereo[(n - 1) * 2..n * 2].iter().copied());
+        self.grow_for(frames * 2);
+        if frames == data.len() / 2 {
+            self.buf.extend(data.iter().copied());
+        } else {
+            self.buf.extend(longer(data, frames));
         }
-        self.written += (data.len() / 2 + repeat) as u64;
+        self.written += frames as u64;
         self.trim();
     }
 
@@ -393,12 +409,12 @@ impl AudioRing {
             return;
         }
         if !self.active {
-            self.t0 = now;
+            self.t0 = self.frame(now);
             self.written = 0;
             self.active = true;
             return;
         }
-        let behind = ((now - self.t0) * self.rate as f64) as i64 - self.written as i64;
+        let behind = self.frame(now) - self.t0 - self.written as i64;
         if behind > (self.rate / 10) as i64 {
             self.push(&[0, 0], now);
         }
@@ -409,7 +425,7 @@ impl AudioRing {
         if !self.active {
             return;
         }
-        let from = (((from - self.t0) * self.rate as f64) as i64).max(0) as u64;
+        let from = (self.frame(from) - self.t0).max(0) as u64;
         let first = self.written - (self.buf.len() / 2) as u64;
         let at = (from.saturating_sub(first) as usize * 2).min(self.buf.len());
         self.buf.range_mut(at..).for_each(|v| *v = 0);
@@ -433,18 +449,34 @@ impl AudioRing {
         }
     }
 
+    /// A piece arrived with its first frame `late` seconds old.
+    pub fn came(&mut self, late: f64) {
+        self.latest = self.latest.max(late);
+    }
+
+    /// How late a piece has ever arrived: who reads sooner than that can miss some.
+    pub fn latest(&self) -> f64 {
+        self.latest
+    }
+
+    /// How it went, for the log.
+    pub fn story(&self) -> String {
+        let (longer, shorter, pauses, filled) = self.kept;
+        let secs = |frames: u64| frames as f64 / self.rate as f64;
+        format!("{:.0} s, {pauses} pauses of {:.1} s in all, {longer} packets made longer and {shorter} shorter, the latest came after {:.0} ms", secs(self.written), secs(filled), self.latest * 1000.0)
+    }
+
     pub fn plan(&self, segs: &[(f64, f64)]) -> Option<Plan> {
         if !self.active {
             return None;
         }
-        let rate = self.rate as f64;
         let end = self.written as i64;
         let buf_first = end - (self.buf.len() / 2) as i64;
         let first = self.chunks.front().map(|c| c.first as i64).unwrap_or(buf_first);
         let mut parts: Vec<Part> = Vec::new();
         for &(a, b) in segs {
-            let ia = ((a - self.t0) * rate).round() as i64;
-            let ib = ((b - self.t0) * rate).round() as i64;
+            let ia = self.frame(a) - self.t0;
+            let ib = self.frame(b) - self.t0;
             if ib <= ia {
                 continue;
             }
@@ -509,6 +541,69 @@ fn downmix(frame: &[f32]) -> (f32, f32) {
         6 => (frame[0] + 0.7 * (frame[2] + frame[4]), frame[1] + 0.7 * (frame[2] + frame[5])),
         8 => (frame[0] + 0.7 * (frame[2] + frame[4] + frame[6]), frame[1] + 0.7 * (frame[2] + frame[5] + frame[7])),
         _ => (frame[0] + 0.7 * frame[2], frame[1] + 0.7 * frame[2]),
+    }
+}
+
+/// From a device's packets to stereo at 48 kHz, with the time each piece ended.
+struct Intake {
+    channels: usize,
+    rate: u32,
+    clock: PacketClock,
+    to_48k: Option<Resampler>,
+    limiter: Limiter,
+    mono: Mono,
+    sound: Vec<f32>,
+    made: Vec<f32>,
+    pcm: Vec<i16>,
+}
+
+impl Intake {
+    fn new(channels: u16, rate: u32) -> Intake {
+        Intake {
+            channels: channels.max(1) as usize,
+            rate,
+            clock: PacketClock::new(),
+            to_48k: Resampler::new(rate, RATE),
+            limiter: Limiter::new(1.0),
+            mono: Mono::new(),
+            sound: Vec::new(),
+            made: Vec::new(),
+            pcm: Vec::new(),
+        }
+    }
+
+    /// `waited`: how long ago the packet began, by its device stamp. Leaves its sound in `pcm` and says when that
+    /// ended, how late the packet came, and how loud each side was.
+    fn take<T: Copy>(&mut self, data: &[T], level: impl Fn(T) -> f32, now: f64, waited: Option<f64>, gain: f32, mono: bool) -> (f64, f64, [f32; 2]) {
+        let secs = (data.len() / self.channels) as f64 / self.rate as f64;
+        let mut end = self.clock.end(now, waited.map(|w| w - secs));
+        let late = now - end + secs;
+        let mut frame = [0f32; 32];
+        self.sound.clear();
+        for f in data.chunks_exact(self.channels) {
+            let wide = &mut frame[..self.channels.min(32)];
+            wide.iter_mut().zip(f).for_each(|(to, s)| *to = level(*s));
+            let (l, r) = downmix(wide);
+            self.sound.extend([l * gain, r * gain]);
+        }
+        if mono {
+            self.mono.run(&mut self.sound);
+        }
+        let mut peak = [0f32; 2];
+        for f in self.sound.chunks_exact(2) {
+            peak = [peak[0].max(f[0].abs()), peak[1].max(f[1].abs())];
+        }
+        if let Some(to_48k) = &mut self.to_48k {
+            self.made.clear();
+            to_48k.run(&self.sound, &mut self.made);
+            std::mem::swap(&mut self.sound, &mut self.made);
+            end -= to_48k.lag();
+        }
+        // Six or eight speakers on two sides, or a fader above 0 dB, add up to more than full scale.
+        self.limiter.run(&mut self.sound);
+        self.pcm.clear();
+        self.pcm.extend(self.sound.iter().map(|v| to_i16(*v)));
+        (end, late, peak)
     }
 }
 
@@ -616,41 +711,35 @@ fn build_stream_as(device: &cpal::Device, loopback: bool, ring: Arc<Mutex<AudioR
     let rate = cfg.sample_rate().0;
     let ch = cfg.channels() as usize;
     let fmt = cfg.sample_format();
-    let scfg: StreamConfig = cfg.into();
-    ring.lock().unwrap().configure(rate, max_secs);
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut scfg: StreamConfig = cfg.into();
+    // Without a number Windows gives the smallest, 20 ms: a thread held up for longer by a game loses sound.
+    #[cfg(windows)]
+    {
+        scfg.buffer_size = cpal::BufferSize::Fixed(rate);
+    }
+    ring.lock().unwrap().configure(RATE, max_secs);
 
     let err = move |_e| failed.store(true, Ordering::Relaxed);
-    let mut scratch: Vec<i16> = Vec::new();
-    let mut frame = vec![0f32; ch.max(1)];
-    let mut clock = PacketClock::new();
+    let mut intake = Intake::new(ch as u16, rate);
+    let mut urgent: Option<BeforeGames> = None;
     macro_rules! stream {
         ($t:ty, $conv:expr) => {
             device.build_input_stream(
                 &scfg,
                 move |data: &[$t], info: &cpal::InputCallbackInfo| {
+                    urgent.get_or_insert_with(BeforeGames::new);
                     let at = info.timestamp();
-                    let waited = at.callback.duration_since(&at.capture).map(|d| d.as_secs_f64() - (data.len() / ch.max(1)) as f64 / rate as f64);
-                    let end = clock.end(now_secs(), waited);
-                    scratch.clear();
-                    let g = if clip.is_some() { gain(source) } else { 1.0 };
-                    let (mut pl, mut pr) = (0f32, 0f32);
-                    for f in data.chunks_exact(ch.max(1)) {
-                        for (dst, s) in frame.iter_mut().zip(f.iter()) {
-                            *dst = $conv(*s);
-                        }
-                        let (l, r) = downmix(&frame);
-                        let (l, r) = (l * g, r * g);
-                        pl = pl.max(l.abs());
-                        pr = pr.max(r.abs());
-                        scratch.push(to_i16(l));
-                        scratch.push(to_i16(r));
-                    }
+                    let waited = at.callback.duration_since(&at.capture).map(|d| d.as_secs_f64());
+                    let (g, mono) = if clip.is_some() { (gain(source), !loopback && MIC_MONO.load(Ordering::Relaxed)) } else { (1.0, false) };
+                    let (end, late, peak) = intake.take(data, $conv, now_secs(), waited, g, mono);
                     if clip.is_some() {
-                        note_peak(source, pl, pr);
+                        note_peak(source, peak[0], peak[1]);
                     }
                     if let Ok(mut ring) = ring.lock() {
                         if !clip.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed)) {
-                            ring.push(&scratch, end);
+                            ring.push(&intake.pcm, end);
+                            ring.came(late);
                         }
                     }
                 },
@@ -669,6 +758,44 @@ fn build_stream_as(device: &cpal::Device, loopback: bool, ring: Arc<Mutex<AudioR
     .ok()?;
     stream.play().ok()?;
     Some(stream)
+}
+
+static MIC_MONO: AtomicBool = AtomicBool::new(false);
+
+/// The microphone of clips on both sides, whichever one its voice is on.
+pub fn set_mic_mono(on: bool) {
+    MIC_MONO.store(on, Ordering::Relaxed);
+}
+
+/// The present thread has the priority Windows keeps for sound, above any game's, until this is dropped on it. cpal
+/// means to give it and does not: it hands SetThreadPriority the thread's id in place of its handle.
+pub struct BeforeGames(#[cfg(windows)] isize);
+
+impl BeforeGames {
+    #[cfg(windows)]
+    pub fn new() -> BeforeGames {
+        use windows::Win32::System::Threading::{AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+        let mut task = 0u32;
+        let given = unsafe { AvSetMmThreadCharacteristicsW(windows::core::w!("Audio"), &mut task) };
+        if given.is_err() {
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+        }
+        BeforeGames(given.map_or(0, |h| h.0 as isize))
+    }
+    #[cfg(not(windows))]
+    pub fn new() -> BeforeGames {
+        BeforeGames()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for BeforeGames {
+    fn drop(&mut self) {
+        use windows::Win32::{Foundation::HANDLE, System::Threading::AvRevertMmThreadCharacteristics};
+        if self.0 != 0 {
+            let _ = unsafe { AvRevertMmThreadCharacteristics(HANDLE(self.0 as _)) };
+        }
+    }
 }
 
 pub fn device_name(d: &Option<cpal::Device>) -> String {
@@ -755,18 +882,144 @@ pub fn list_devices() -> DeviceList {
     .unwrap_or_default()
 }
 
+#[cfg(not(windows))]
+pub use crate::pulse::device_news;
+
+/// Changes when Windows' default device or the list of devices does. `None` while nobody tells.
+#[cfg(windows)]
+pub fn device_news() -> Option<u64> {
+    use std::sync::atomic::AtomicU64;
+    use windows::core::{implement, Result, PCWSTR};
+    use windows::Win32::Media::Audio::{EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, DEVICE_STATE};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+    static NEWS: AtomicU64 = AtomicU64::new(0);
+    static LISTENS: AtomicBool = AtomicBool::new(false);
+    static STARTED: std::sync::Once = std::sync::Once::new();
+
+    #[implement(IMMNotificationClient)]
+    struct Told;
+    #[allow(non_snake_case)]
+    impl IMMNotificationClient_Impl for Told_Impl {
+        fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+            NEWS.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+            NEWS.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+            NEWS.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
+            NEWS.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    STARTED.call_once(|| {
+        let _ = thread::Builder::new().name("audio-news".into()).spawn(|| unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let told: IMMNotificationClient = Told.into();
+            let listens = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL).and_then(|all| all.RegisterEndpointNotificationCallback(&told).map(|_| all));
+            match listens {
+                // Both live as long as Glint: Windows calls `told` from threads of its own.
+                Ok(all) => {
+                    LISTENS.store(true, Ordering::Relaxed);
+                    std::mem::forget((all, told));
+                    loop {
+                        thread::park();
+                    }
+                }
+                Err(e) => crate::util::log(&format!("audio: Windows does not tell about device changes ({e})")),
+            }
+        });
+    });
+    LISTENS.load(Ordering::Relaxed).then(|| NEWS.load(Ordering::Relaxed))
+}
+
 const BACKOFF_MIN_MS: u64 = 500;
 const BACKOFF_MAX_MS: u64 = 10_000;
+/// The devices are looked at this often without news, which is every 4 s.
+const LOOK_TICKS: u32 = 16;
+const TICK: Duration = Duration::from_millis(250);
 
-fn rebuild_backoff(cur: u64, alive: Duration, failed: bool) -> (u64, u64) {
+fn rebuild_backoff(cur: u64, alive: Duration) -> (u64, u64) {
     let cur = if alive >= Duration::from_secs(10) { BACKOFF_MIN_MS } else { cur };
-    let pause = if failed { cur } else { BACKOFF_MIN_MS };
-    let next = if failed && alive < Duration::from_secs(3) { (cur * 2).min(BACKOFF_MAX_MS) } else { cur };
-    (pause, next)
+    let next = if alive < Duration::from_secs(3) { (cur * 2).min(BACKOFF_MAX_MS) } else { cur };
+    (cur, next)
+}
+
+/// Desktop or the microphone of the replay buffer. One that fails or changes leaves the other one alone.
+struct Line {
+    what: &'static str,
+    output: bool,
+    ring: Arc<Mutex<AudioRing>>,
+    want: String,
+    found: String,
+    failed: Arc<AtomicBool>,
+    stream: Option<Stream>,
+    opened: std::time::Instant,
+    next_try: std::time::Instant,
+    backoff: u64,
+    refused: bool,
+}
+
+impl Line {
+    fn new(what: &'static str, output: bool, ring: Arc<Mutex<AudioRing>>, want: &str) -> Line {
+        let now = std::time::Instant::now();
+        Line { what, output, ring, want: want.into(), found: String::new(), failed: Default::default(), stream: None, opened: now, next_try: now, backoff: BACKOFF_MIN_MS, refused: false }
+    }
+
+    fn open(&mut self, max_secs: f64, stop: &Arc<AtomicBool>) {
+        self.stream = None;
+        let device = open_device(&cpal::default_host(), self.output, &self.want);
+        self.found = device_name(&device);
+        if self.output {
+            *RECORDED.lock().unwrap() = self.found.clone();
+        }
+        self.failed = Arc::new(AtomicBool::new(false));
+        self.stream = device.as_ref().and_then(|d| build_stream(d, self.output, self.ring.clone(), max_secs, self.failed.clone(), stop.clone()));
+        self.opened = std::time::Instant::now();
+        let refused = device.is_some() && self.stream.is_none();
+        if refused && !self.refused {
+            crate::util::log(&format!("audio: the {} device \"{}\" could not be opened; trying again every few seconds", self.what, self.found));
+        } else if self.refused && !refused {
+            crate::util::log(&format!("audio: the {} device \"{}\" is open now", self.what, self.found));
+        }
+        self.refused = refused;
+        if self.stream.is_none() {
+            let (pause, next) = rebuild_backoff(self.backoff, Duration::ZERO);
+            self.backoff = next;
+            self.next_try = self.opened + Duration::from_millis(pause).min(TICK * LOOK_TICKS);
+        }
+    }
+
+    fn mind(&mut self, want: &str, look: bool, max_secs: f64, stop: &Arc<AtomicBool>) {
+        if self.failed.swap(false, Ordering::Relaxed) {
+            let (pause, next) = rebuild_backoff(self.backoff, self.opened.elapsed());
+            self.backoff = next;
+            self.stream = None;
+            self.next_try = std::time::Instant::now() + Duration::from_millis(pause);
+            return;
+        }
+        let asked = self.want != want;
+        self.want = want.into();
+        let another = || device_name(&open_device(&cpal::default_host(), self.output, want)) != self.found;
+        if asked || (self.stream.is_none() && std::time::Instant::now() >= self.next_try) || (look && another()) {
+            self.open(max_secs, stop);
+        }
+    }
 }
 
 pub fn spawn(desk: Arc<Mutex<AudioRing>>, mic: Arc<Mutex<AudioRing>>, want_desk: bool, want_mic: bool, max_secs: f64, stop: Arc<AtomicBool>) {
     if !want_desk {
+        RECORDED.lock().unwrap().clear();
         desk.lock().unwrap().clear();
     }
     if !want_mic {
@@ -778,90 +1031,32 @@ pub fn spawn(desk: Arc<Mutex<AudioRing>>, mic: Arc<Mutex<AudioRing>>, want_desk:
     thread::Builder::new()
         .name("audio".into())
         .spawn(move || {
-            let mut logged = (String::new(), String::new());
-            let mut not_open = (false, false);
-            let mut backoff = BACKOFF_MIN_MS;
-            while !stop.load(Ordering::Relaxed) {
-                let built = std::time::Instant::now();
-                let host = cpal::default_host();
-                let failed = Arc::new(AtomicBool::new(false));
-                let (want_out, want_in, gen) = choice();
-                let out_dev = if want_desk { open_device(&host, true, &want_out) } else { None };
-                let in_dev = if want_mic { open_device(&host, false, &want_in) } else { None };
-                let names = (device_name(&out_dev), device_name(&in_dev));
-                *RECORDED.lock().unwrap() = names.0.clone();
+            let (out, input, _) = choice();
+            let mut lines: Vec<Line> = Vec::new();
+            if want_desk {
+                lines.push(Line::new("desktop", true, desk, &out));
+            }
+            if want_mic {
+                lines.push(Line::new("microphone", false, mic, &input));
+            }
+            let (mut logged, mut news) = (Vec::new(), device_news());
+            for tick in 0u32.. {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let now = device_news();
+                let look = tick % (LOOK_TICKS * 15) == 0 || (tick % LOOK_TICKS == 0 && (now.is_none() || cfg!(windows))) || now != news;
+                news = now;
+                let (out, input, _) = choice();
+                for l in &mut lines {
+                    l.mind(if l.output { &out } else { &input }, look && tick > 0, max_secs, &stop);
+                }
+                let names: Vec<String> = lines.iter().map(|l| format!("{} \"{}\"", l.what, l.found)).collect();
                 if names != logged {
-                    crate::util::log(&format!("audio: desktop \"{}\", microphone \"{}\"", names.0, names.1));
-                    logged = names.clone();
+                    crate::util::log(&format!("audio: {}", names.join(", ")));
+                    logged = names;
                 }
-                let mut s1 = out_dev.as_ref().and_then(|d| build_stream(d, true, desk.clone(), max_secs, failed.clone(), stop.clone()));
-                let mut s2 = in_dev.as_ref().and_then(|d| build_stream(d, false, mic.clone(), max_secs, failed.clone(), stop.clone()));
-                let unopened = (out_dev.is_some() && s1.is_none(), in_dev.is_some() && s2.is_none());
-                for (missing, was, what, name) in [(unopened.0, not_open.0, "desktop", &names.0), (unopened.1, not_open.1, "microphone", &names.1)] {
-                    if missing && !was {
-                        crate::util::log(&format!("audio: the {what} device \"{name}\" could not be opened; trying again every few seconds"));
-                    } else if was && !missing {
-                        crate::util::log(&format!("audio: the {what} device \"{name}\" is open now"));
-                    }
-                }
-                not_open = unopened;
-                let mut ticks = 0u32;
-                #[cfg(not(windows))]
-                let mut news = crate::pulse::device_news();
-                loop {
-                    thread::sleep(Duration::from_millis(250));
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    if failed.load(Ordering::Relaxed) || CHOICE.lock().unwrap().2 != gen {
-                        break;
-                    }
-                    ticks += 1;
-                    if ticks % 16 == 0 {
-                        #[cfg(windows)]
-                        let look = true;
-                        #[cfg(not(windows))]
-                        let look = {
-                            let now = crate::pulse::device_news();
-                            let changed = now.is_none() || now != news || ticks % 240 == 0;
-                            news = now;
-                            changed
-                        };
-                        if look {
-                            let host = cpal::default_host();
-                            let cur = (
-                                device_name(&if want_desk { open_device(&host, true, &want_out) } else { None }),
-                                device_name(&if want_mic { open_device(&host, false, &want_in) } else { None }),
-                            );
-                            if cur != names {
-                                break;
-                            }
-                        }
-                        if let Some(d) = out_dev.as_ref().filter(|_| s1.is_none()) {
-                            s1 = build_stream(d, true, desk.clone(), max_secs, failed.clone(), stop.clone());
-                            if s1.is_some() {
-                                not_open.0 = false;
-                                crate::util::log(&format!("audio: the desktop device \"{}\" is open now", names.0));
-                            }
-                        }
-                        if let Some(d) = in_dev.as_ref().filter(|_| s2.is_none()) {
-                            s2 = build_stream(d, false, mic.clone(), max_secs, failed.clone(), stop.clone());
-                            if s2.is_some() {
-                                not_open.1 = false;
-                                crate::util::log(&format!("audio: the microphone \"{}\" is open now", names.1));
-                            }
-                        }
-                    }
-                }
-                let (pause, next) = rebuild_backoff(backoff, built.elapsed(), failed.load(Ordering::Relaxed));
-                backoff = next;
-                thread::sleep(Duration::from_millis(pause.min(BACKOFF_MIN_MS)));
-                let mut left = pause.saturating_sub(BACKOFF_MIN_MS);
-                while left > 0 && !stop.load(Ordering::Relaxed) && CHOICE.lock().unwrap().2 == gen {
-                    let step = left.min(250);
-                    thread::sleep(Duration::from_millis(step));
-                    left -= step;
-                }
+                thread::sleep(TICK);
             }
         })
         .ok();
@@ -946,5 +1141,98 @@ pub fn self_test(report_path: &str) {
 
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(f, "DONE passed={passed} failed={failed}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::tests::{heard, tone};
+
+    /// A device whose packets are given by hand, at the times its card would.
+    fn play(intake: &mut Intake, ring: &mut AudioRing, from: f64, secs: f64, sides: usize, sound: &dyn Fn(usize) -> f64) {
+        let n = intake.rate as usize / 100;
+        for k in 0..(secs * 100.0).round() as usize {
+            let data: Vec<f32> = (k * n..(k + 1) * n).flat_map(|i| std::iter::repeat_n(sound(i) as f32, sides)).collect();
+            let (end, late, _) = intake.take(&data, |v| v, from + (k + 1) as f64 / 100.0, Some(0.01), 1.0, false);
+            ring.push(&intake.pcm, end);
+            ring.came(late);
+        }
+    }
+
+    fn left(ring: &AudioRing, from: f64, to: f64) -> Vec<f64> {
+        ring.slices(&[(from, to)]).unwrap().data.chunks_exact(2).map(|f| f[0] as f64).collect()
+    }
+
+    #[test]
+    fn a_device_with_another_rate_keeps_what_was_heard_before_it() {
+        let dir = std::env::temp_dir().join(format!("glint-rates-{}", std::process::id()));
+        let mut ring = AudioRing::new();
+        ring.set_spill(Some(5.0), dir.clone(), "d");
+        let mut from = 50.0;
+        for (rate, freq) in [(48_000u32, 1_000.0), (44_100, 700.0), (96_000, 900.0), (48_000, 1_100.0)] {
+            ring.configure(RATE, 200.0);
+            play(&mut Intake::new(2, rate), &mut ring, from, 20.0, 2, &tone(freq, rate, 0.25));
+            from += 20.5;
+        }
+        assert!(ring.bytes().1 > 0, "some of it is on the disk");
+        for (from, freq) in [(50.0, 1_000.0), (70.5, 700.0), (91.0, 900.0), (111.5, 1_100.0)] {
+            let (level, clean) = heard(&left(&ring, from + 0.1, from + 19.9), freq);
+            assert!((level / 8_191.0 - 1.0).abs() < 0.01 && clean > 75.0, "{freq} Hz: {level} {clean}");
+            assert!(left(&ring, from + 20.1, from + 20.4).iter().all(|v| *v == 0.0), "the pause after it");
+        }
+        drop(ring);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_card_that_runs_fast_or_slow_gives_no_ticks_and_stays_in_step() {
+        for ppm in [-150.0, 100.0] {
+            let (mut ring, freq, sound) = (AudioRing::new(), 1_000.0, tone(1_000.0, RATE, 16_000.0));
+            ring.configure(RATE, 30.0);
+            let heard_at = |frame: f64| 100.0 + frame / RATE as f64 * (1.0 + ppm / 1e6);
+            let secs = 600;
+            for k in 0..secs * 100 {
+                let data: Vec<i16> = (k * 480..(k + 1) * 480).flat_map(|i| [sound(i).round() as i16; 2]).collect();
+                ring.push(&data, heard_at(((k + 1) * 480) as f64));
+            }
+            let end = heard_at((secs * RATE as usize) as f64);
+            let got = left(&ring, end - 25.0, end - 0.1);
+            // A sine's second difference is as large as the sine times this. A tick is many times more.
+            let most = 16_000.0 * (freq / RATE as f64 * std::f64::consts::TAU).powi(2);
+            let worst = got.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f64::max);
+            assert!(worst < most * 1.15 + 3.0, "{ppm} ppm: {worst:.0}, the sine alone {most:.0}");
+            let off = (ring.frame(end) - ring.t0 - ring.written as i64).abs();
+            assert!(off < 1_100, "{ppm} ppm: {off} samples off");
+        }
+    }
+
+    #[test]
+    fn eight_speakers_on_two_sides_are_not_cut_off() {
+        let run = |level: f64| {
+            let (mut intake, mut ring) = (Intake::new(8, RATE), AudioRing::new());
+            ring.configure(RATE, 10.0);
+            play(&mut intake, &mut ring, 10.0, 2.0, 8, &tone(200.0, RATE, level));
+            heard(&left(&ring, 10.5, 11.5), 200.0)
+        };
+        let (_, loud) = run(0.5);
+        let (level, quiet) = run(0.2);
+        assert!(loud > 28.0 && quiet > 80.0 && (level / 32_767.0 / 0.2 - 3.1).abs() < 0.01, "{loud} {quiet} {level}");
+    }
+
+    #[test]
+    fn how_late_a_piece_came_is_known() {
+        let (mut intake, mut ring) = (Intake::new(2, RATE), AudioRing::new());
+        ring.configure(RATE, 10.0);
+        play(&mut intake, &mut ring, 10.0, 1.0, 2, &|_| 0.1);
+        assert!((ring.latest() - 0.01).abs() < 1e-6, "{}", ring.latest());
+        // The thread was held up for 0.4 s: the packets that waited come at once, each with its own stamp.
+        for k in 0..40 {
+            let (end, late, _) = intake.take(&[0.1f32; 960], |v| v, 11.4, Some(0.4 - k as f64 / 100.0), 1.0, false);
+            assert!((end - 11.01 - k as f64 / 100.0).abs() < 1e-6);
+            ring.push(&intake.pcm, end);
+            ring.came(late);
+        }
+        assert!((ring.latest() - 0.4).abs() < 1e-6 && left(&ring, 10.0, 11.4).iter().all(|v| *v > 3_000.0));
     }
 }

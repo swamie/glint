@@ -95,6 +95,13 @@ pub struct Core {
     clip_pause: Mutex<crate::clippause::ClipPause>,
 }
 
+const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// One that fails every time writes a line of the log each time, so it is tried less and less often.
+fn watch_again(last: std::time::Duration, went: bool) -> std::time::Duration {
+    if went { WATCH_EVERY } else { (last * 2).min(std::time::Duration::from_secs(120)) }
+}
+
 pub fn target_ratio(aspect: &str, mode: (u32, u32), native: (u32, u32)) -> f64 {
     let of = |w: u32, h: u32| w.max(1) as f64 / h.max(1) as f64;
     let (src, display) = (of(mode.0, mode.1), of(native.0, native.1));
@@ -247,6 +254,7 @@ impl Core {
         hotkeys::set_clip_press(&settings.clip_press, settings.clip_hold_ms);
         crate::audio::set_devices(&settings.desktop_device, &settings.mic_device);
         crate::audio::set_gains(settings.desktop_gain_db, settings.mic_gain_db, settings.game_gain_db);
+        crate::audio::set_mic_mono(settings.mic_mono);
         crate::appaudio::set_gains(&settings);
         if settings.sound_name == "custom" || settings.shot_sound_name == "custom" {
             let s = settings.clone();
@@ -402,41 +410,45 @@ impl Core {
             let modes = |mons: &[win::Monitor]| mons.iter().map(|m| (m.width, m.height, m.hz)).collect::<Vec<_>>();
             let mut seen = modes(&win::monitors());
             let mut pending_mode: Option<Vec<(u32, u32, u32)>> = None;
+            let mut wait = WATCH_EVERY;
             loop {
-                thread::sleep(std::time::Duration::from_secs(2));
-                core.read_held();
-                core.lib.lock().unwrap().save_due(false);
-                core.settings.lock().unwrap().save_due(false);
-                let tick = crate::capmode::Tick::with_monitors(win::monitors());
-                let mons = tick.monitors();
-                core.follow_monitors_with(mons);
-                core.track_game_in(&tick);
-                #[cfg(windows)]
-                {
-                    let playing = core.playing.lock().unwrap().clone();
-                    if let Some(p) = playing {
-                        crate::keyblock::look(&p.name, p.pid);
-                    }
-                }
-
-                let now = modes(mons);
-                if now == seen {
-                    pending_mode = None;
-                } else if pending_mode.as_ref() != Some(&now) {
-                    pending_mode = Some(now);
-                } else {
-                    pending_mode = None;
-                    seen = now;
-                    if core.rec.is_running() {
-                        let cfgs = capture_cfgs_in(&core.settings(), &tick);
-                        if core.rec.current_cfgs() != cfgs {
-                            let what: Vec<String> = cfgs.iter().map(|c| format!("monitor {} {}x{} @ {} fps", c.monitor, c.width, c.height, c.fps)).collect();
-                            util::log(&format!("display mode changed: capturing {}", what.join(", ")));
-                            core.rec.start(cfgs);
-                            core.emit("status-changed", ());
+                thread::sleep(wait);
+                let went = core.watch_guarded(|| {
+                    core.read_held();
+                    core.lib.lock().unwrap().save_due(false);
+                    core.settings.lock().unwrap().save_due(false);
+                    let tick = crate::capmode::Tick::with_monitors(win::monitors());
+                    let mons = tick.monitors();
+                    core.follow_monitors_with(mons);
+                    core.track_game_in(&tick);
+                    #[cfg(windows)]
+                    {
+                        let playing = core.playing.lock().unwrap().clone();
+                        if let Some(p) = playing {
+                            crate::keyblock::look(&p.name, p.pid);
                         }
                     }
-                }
+
+                    let now = modes(mons);
+                    if now == seen {
+                        pending_mode = None;
+                    } else if pending_mode.as_ref() != Some(&now) {
+                        pending_mode = Some(now);
+                    } else {
+                        pending_mode = None;
+                        seen = now;
+                        if core.rec.is_running() {
+                            let cfgs = capture_cfgs_in(&core.settings(), &tick);
+                            if core.rec.current_cfgs() != cfgs {
+                                let what: Vec<String> = cfgs.iter().map(|c| format!("monitor {} {}x{} @ {} fps", c.monitor, c.width, c.height, c.fps)).collect();
+                                util::log(&format!("display mode changed: capturing {}", what.join(", ")));
+                                core.rec.start(cfgs);
+                                core.emit("status-changed", ());
+                            }
+                        }
+                    }
+                });
+                wait = watch_again(wait, went);
             }
         });
     }
@@ -578,7 +590,7 @@ impl Core {
         let (cpu_ff, _) = st
             .captures
             .iter()
-            .filter(|c| c.status.pid != 0)
+            .filter(|c| c.status.pid != 0 && mem.tools_cpu.is_none())
             .filter_map(|c| win::proc_stats(c.status.pid))
             .fold((0.0, 0u64), |(c, r), (c2, r2)| (c + c2, r + r2));
         let now = util::now_secs();
@@ -589,7 +601,7 @@ impl Core {
             let cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
             let frames = st.captures.iter().map(|c| (c.id, (c.frames, s.frames.get(&c.id).map_or(0.0, |(f, _)| c.frames.saturating_sub(*f) as f64 / dt)))).collect();
             s.frames = frames;
-            s.cpu_pct = ((cpu - s.cpu).max(0.0) / dt / cores * 100.0).min(100.0);
+            s.cpu_pct = (((cpu - s.cpu).max(0.0) / dt + mem.tools_cpu.unwrap_or(0.0)) / cores * 100.0).min(100.0);
             s.t = now;
             s.cpu = cpu;
         }
@@ -835,6 +847,15 @@ impl Core {
         self.clip_pause.clear_poison();
     }
 
+    /// False when `turn` panicked: that costs this one turn and leaves no lock behind.
+    pub fn watch_guarded(&self, turn: impl FnOnce()) -> bool {
+        let went = crate::recend::guarded(turn).is_ok();
+        if !went {
+            self.unpoison();
+        }
+        went
+    }
+
     pub fn hotkey_guarded(&self, act: impl FnOnce()) {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(act)).is_err() {
             util::log("hotkeys: the last keybind failed inside Glint; the keybinds go on");
@@ -865,7 +886,7 @@ impl Core {
         {
             let mut last = self.last_hotkey.lock().unwrap();
             let now = std::time::Instant::now();
-            if last.get(id).is_some_and(|at| now.duration_since(*at) < std::time::Duration::from_millis(600)) {
+            if last.get(id).is_some_and(|at| crate::presses::too_soon(&b.action, crate::plugins::is_held(&b.action), now.duration_since(*at))) {
                 return;
             }
             last.insert(id.to_string(), now);
@@ -948,7 +969,7 @@ impl Core {
                     match crate::longrec::start(&core) {
                         Ok(_) => core.toast("Recording", "Press the key again to stop"),
                         Err(e) => {
-                            crate::sound::play_failed(&s);
+                            crate::recend::by_itself(&s);
                             core.toast("Could not record", &e);
                         }
                     }
@@ -1083,6 +1104,7 @@ impl Core {
         hotkeys::set_clip_press(&new.clip_press, new.clip_hold_ms);
         crate::audio::set_devices(&new.desktop_device, &new.mic_device);
         crate::audio::set_gains(new.desktop_gain_db, new.mic_gain_db, new.game_gain_db);
+        crate::audio::set_mic_mono(new.mic_mono);
         crate::appaudio::set_gains(new);
         let sounds = |s: &Settings| [crate::sound::Which::Clip, crate::sound::Which::Shot].map(|w| crate::sound::Spec::of(s, w, false));
         if (new.sound_name == "custom" || new.shot_sound_name == "custom") && (sounds(new) != sounds(old) || new.ffmpeg_path != old.ffmpeg_path) {
@@ -1854,4 +1876,16 @@ pub(crate) fn folder_of(clips_dir: &Path, path: &str) -> String {
 
 fn scene_recording(s: &crate::settings::Settings) -> bool {
     s.plugins.get("recording").map(|v| v["rec"]["video"].as_str().unwrap_or("own") != "clips").unwrap_or(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_watch_turn_that_fails_every_time_is_tried_less_often_and_one_that_goes_as_before() {
+        let secs = |goes: &[bool]| goes.iter().fold(WATCH_EVERY, |w, went| watch_again(w, *went)).as_secs();
+        assert_eq!([secs(&[true]), secs(&[false]), secs(&[false; 3]), secs(&[false; 40])], [2, 4, 16, 120]);
+        assert_eq!(secs(&[false, false, true]), 2);
+    }
 }

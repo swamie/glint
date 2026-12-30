@@ -18,6 +18,10 @@ glintAddLanguage("ko", "한국어", {
   "Add a marker": "마커 추가",
   "Recording saved in {folder}": "녹화가 {folder}에 저장됐어요",
   "The recording stopped:": "녹화가 멈췄어요:",
+  "The drive is almost full": "드라이브 공간이 거의 없어요",
+  "The drive does not respond": "드라이브가 응답하지 않아요",
+  "Something went wrong inside Glint": "Glint 안에서 문제가 생겼어요",
+  "The screen could not be captured": "화면을 캡처하지 못했어요",
   "Marker {n} added": "마커 {n} 추가됨",
   "Open the recordings folder": "녹화 폴더 열기",
   "Record button removed.": "녹화 버튼을 숨겼어요.",
@@ -26,5 +30,6 @@ glintAddLanguage("ko", "한국어", {
   "Resume recording": "녹화 재개",
   "Pause recording": "녹화 일시 정지",
   "Split into a new file": "새 파일로 나누기",
+  "The recording is paused": "녹화가 일시 정지되어 있어요",
   "Recording part saved in {folder}": "녹화 일부가 {folder}에 저장됐어요",
 });

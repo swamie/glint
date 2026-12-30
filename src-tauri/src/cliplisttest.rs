@@ -771,7 +771,7 @@ fn others(p: &Place, check: &mut dyn FnMut(&str, bool)) {
     let blocker = util::beside(&p.list(), ".tmp");
     let _ = fs::create_dir_all(&blocker);
     let png = crate::screenshot::Edited::File(crate::screenshot::b64_decode(png).unwrap_or_default());
-    let refused = crate::screenshot::save_edit(p.core, "shot", &png, true, true);
+    let refused = crate::screenshot::save_edit(p.core, "shot", &png, true, "");
     let _ = fs::remove_dir_all(&blocker);
     let left = fs::read_dir(&p.root).map_or(0, |d| d.flatten().count());
     check("screenshot: the original stays when the edit cannot be saved in the list", refused.is_err_and(|e| e == library::NOT_SAVED) && p.whole("shot", &shot) && fs::read(&shot).ok().as_deref() == Some(&b"the original"[..]) && left == 1);
@@ -793,10 +793,11 @@ fn others(p: &Place, check: &mut dyn FnMut(&str, bool)) {
     check("recording: one that ends with Windows is listed with its game", has(&p.list(), &id) && p.get(&id).is_some_and(|c| c.game == "Overwatch" && c.folder == "Recordings"));
     crate::longrec::finish_owed(p.core);
     let chapters = |at: &Path| library::ffprobe_for(&ffmpeg).and_then(|f| util::hidden_cmd(&f).args(["-v", "error", "-show_entries", "chapter=id", "-of", "csv=p=0"]).arg(at).output().ok()).map_or(0, |o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.trim().is_empty()).count());
+    // An MP4 has one more, from 0 to the first marker.
     let size = |at: &Path| fs::metadata(at).map_or(0, |m| m.len());
     let owed = util::data_dir().join("recordings.json");
     let n = chapters(&at);
-    check(&format!("recording: the next start adds its markers and picture size ({n})"), n == 2 && p.get(&id).is_some_and(|c| c.width > 0 && c.size == size(&at)) && !owed.exists());
+    check(&format!("recording: the next start adds its markers and picture size ({n})"), n == 3 && p.get(&id).is_some_and(|c| c.width > 0 && c.size == size(&at)) && !owed.exists());
 
     let entry = |at: &Path| p.core.lib.lock().unwrap().clips.iter().find(|c| Path::new(&c.path) == at).cloned();
     let named = at.with_file_name("Overwatch Recording 2026-12-22 10-11-12.mp4");
@@ -811,6 +812,7 @@ fn others(p: &Place, check: &mut dyn FnMut(&str, bool)) {
         }
         crate::longrec::list(p.core, &ffmpeg, file, folder, "Overwatch", 1.0, &[]);
     }
+    settled();
     let games = [&named, &elsewhere].map(|at| entry(at).unwrap_or_default().game);
     check(&format!("recording: it gets the game that was played, not one from its file name ({games:?})"), games.iter().all(|g| g == "Overwatch") && !owed.exists());
 
@@ -820,7 +822,7 @@ fn others(p: &Place, check: &mut dyn FnMut(&str, bool)) {
     let at_once = entry(&second).is_some();
     settled();
     let n = chapters(&second);
-    check(&format!("recording: one with markers is listed at once, and then whole ({at_once}, {n})"), at_once && n == 2 && entry(&second).is_some_and(|c| c.width > 0 && c.size == size(&second)) && !owed.exists());
+    check(&format!("recording: one with markers is listed at once, and then whole ({at_once}, {n})"), at_once && n == 3 && entry(&second).is_some_and(|c| c.width > 0 && c.size == size(&second)) && !owed.exists());
     #[cfg(windows)]
     {
         let third = at.with_file_name("Recording 3.mp4");
@@ -844,7 +846,7 @@ fn others(p: &Place, check: &mut dyn FnMut(&str, bool)) {
         drop(players);
         crate::longrec::finish_owed(p.core);
         let n = chapters(&third);
-        check(&format!("recording: markers that cannot be written now are kept for the next start ({n})"), there && n == 1 && entry(&third).is_some_and(|c| c.size == size(&third)) && !owed.exists());
+        check(&format!("recording: markers that cannot be written now are kept for the next start ({n})"), there && n == 2 && entry(&third).is_some_and(|c| c.size == size(&third)) && !owed.exists());
 
         let unread = at.with_file_name("Unread.mp4");
         let _ = fs::copy(&p.video, &unread);
@@ -860,6 +862,7 @@ fn others(p: &Place, check: &mut dyn FnMut(&str, bool)) {
         let long = at.with_file_name("Recording 4.mp4");
         let made = util::hidden_cmd(&ffmpeg).args(["-v", "error", "-y", "-stream_loop", "4000", "-i"]).arg(&p.video).args(["-map", "0", "-c", "copy", "-movflags", "+frag_keyframe+empty_moov+default_base_moof"]).arg(&long).status().is_ok_and(|s| s.success());
         crate::longrec::list(p.core, &ffmpeg, &long, "Recordings", "", 1.0, &[]);
+        settled();
         let id = entry(&long).unwrap_or_default().id;
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while crate::import::thumb_pending(&id) && std::time::Instant::now() < until {
@@ -878,7 +881,7 @@ fn others(p: &Place, check: &mut dyn FnMut(&str, bool)) {
         settled();
         let now = long.with_file_name("Named while it was copied.mp4");
         let n = chapters(&now);
-        check(&format!("recording: it can be renamed while its markers are added, and still gets them ({} MB, {during}, {n}, {:?})", size(&now) / 1_000_000, renamed.as_ref().err()), made && during && renamed.is_ok() && n == 2 && !long.exists() && entry(&now).is_some_and(|c| c.id == id && c.size == size(&now)) && !owed.exists());
+        check(&format!("recording: it can be renamed while its markers are added, and still gets them ({} MB, {during}, {n}, {:?})", size(&now) / 1_000_000, renamed.as_ref().err()), made && during && renamed.is_ok() && n == 3 && !long.exists() && entry(&now).is_some_and(|c| c.id == id && c.size == size(&now)) && !owed.exists());
         let binned = p.core.bin_clip(&id);
         check("recording: it can be deleted after that", binned.is_ok() && !now.exists());
     }
@@ -900,7 +903,7 @@ fn others(p: &Place, check: &mut dyn FnMut(&str, bool)) {
     p.start();
     crate::longrec::finish_owed(p.core);
     let n = chapters(&at);
-    check(&format!("recording: markers wait for a file that cannot be read, or is away at the start ({kept}, {waits}, {n})"), kept && waits && n == 2 && entry(&at).is_some_and(|c| c.width > 0 && c.game == "Overwatch") && !owed.exists());
+    check(&format!("recording: markers wait for a file that cannot be read, or is away at the start ({kept}, {waits}, {n})"), kept && waits && n == 3 && entry(&at).is_some_and(|c| c.width > 0 && c.game == "Overwatch") && !owed.exists());
 
     p.empty();
     p.add(&p.put("first", &p.root.join("first.mp4"), "x"));
@@ -920,7 +923,7 @@ fn others(p: &Place, check: &mut dyn FnMut(&str, bool)) {
     let found = p.core.find_unlisted();
     crate::longrec::finish_owed(p.core);
     let n = chapters(&at);
-    check(&format!("recording: after a crash it has the markers and the game that were known ({early}, {found}, {n})"), early && found > 0 && n == 2 && entry(&at).is_some_and(|c| c.game == "Overwatch") && !owed.exists());
+    check(&format!("recording: after a crash it has the markers and the game that were known ({early}, {found}, {n})"), early && found > 0 && n == 3 && entry(&at).is_some_and(|c| c.game == "Overwatch") && !owed.exists());
 
     #[cfg(windows)]
     for (mine, want) in [(None, "Overwatch"), (Some("Celeste"), "Celeste")] {
@@ -949,7 +952,7 @@ fn others(p: &Place, check: &mut dyn FnMut(&str, bool)) {
         crate::longrec::finish_owed(p.core);
         let clip = p.get(&id).unwrap_or_default();
         let n = chapters(Path::new(&clip.path));
-        check(&format!("recording: one found after a crash can be renamed before its markers are in ({waits}, {renamed}, {n}, {})", clip.game), waits && renamed && n == 2 && clip.game == want && clip.title == "Best round" && !owed.exists());
+        check(&format!("recording: one found after a crash can be renamed before its markers are in ({waits}, {renamed}, {n}, {})", clip.game), waits && renamed && n == 3 && clip.game == want && clip.title == "Best round" && !owed.exists());
     }
 
     p.empty();

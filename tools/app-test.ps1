@@ -176,7 +176,7 @@ Copy-Item $Exe "$Work\app\glint-apptest.exe"
 Copy-Item "$(Split-Path $Exe)\WebView2Loader.dll" "$Work\app\"
 # In the test's folder too, so that Get-Mine finds the ones Glint starts.
 New-Item -ItemType Directory "$Work\ff" -Force | Out-Null
-Copy-Item "$Ff\ffmpeg.exe", "$Ff\ffprobe.exe" "$Work\ff\"
+Copy-Item "$Ff\ffmpeg.exe", "$Ff\ffprobe.exe", "$Ff\ffplay.exe" "$Work\ff\"
 Get-ChildItem $Ff -Filter *.dll | Copy-Item -Destination "$Work\ff\"
 Write-Host "     session $((Get-Process -Id $PID).SessionId), $(if (Get-Process LogonUI -ErrorAction SilentlyContinue) { 'the PC is locked' } else { 'the PC is not locked' }), your Glint $(if (Get-Process Glint -ErrorAction SilentlyContinue) { 'runs' } else { 'does not run' })"
 

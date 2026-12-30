@@ -18,6 +18,10 @@ glintAddLanguage("el", "Ελληνικά", {
   "Add a marker": "Προσθήκη σημαδιού",
   "Recording saved in {folder}": "Η εγγραφή αποθηκεύτηκε στο {folder}",
   "The recording stopped:": "Η εγγραφή σταμάτησε:",
+  "The drive is almost full": "Ο δίσκος είναι σχεδόν γεμάτος",
+  "The drive does not respond": "Ο δίσκος δεν αποκρίνεται",
+  "Something went wrong inside Glint": "Κάτι πήγε στραβά μέσα στο Glint",
+  "The screen could not be captured": "Δεν ήταν δυνατή η λήψη της οθόνης",
   "Marker {n} added": "Προστέθηκε το σημάδι {n}",
   "Open the recordings folder": "Άνοιγμα φακέλου εγγραφών",
   "Record button removed.": "Το κουμπί εγγραφής αφαιρέθηκε.",
@@ -26,5 +30,6 @@ glintAddLanguage("el", "Ελληνικά", {
   "Resume recording": "Συνέχεια εγγραφής",
   "Pause recording": "Παύση εγγραφής",
   "Split into a new file": "Χωρισμός σε νέο αρχείο",
+  "The recording is paused": "Η εγγραφή είναι σε παύση",
   "Recording part saved in {folder}": "Ένα μέρος της εγγραφής αποθηκεύτηκε στο {folder}",
 });

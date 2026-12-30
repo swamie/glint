@@ -219,7 +219,7 @@ impl Lab {
         dressed(&self.dir, place)
     }
     fn run(&self, place: &str, voice: u32, more: &[&str]) -> Option<Prog> {
-        util::hidden_cmd(&self.exe(place)).args(["--rain-player", &voice.to_string(), "1500", "--parent", &std::process::id().to_string()]).args(more).spawn().ok().map(Prog)
+        util::hidden_cmd(&self.exe(place)).args(["--rain-player", &voice.to_string(), "40000", "--parent", &std::process::id().to_string()]).args(more).spawn().ok().map(Prog)
     }
     fn game(&self) -> Option<Prog> {
         self.run("games/Fake Game/fakegame.exe", GAME, &["--window", "Fake Game"])
@@ -355,7 +355,8 @@ fn lab(report: &str) -> Option<Lab> {
     Some(l)
 }
 
-/// Not the check of what is in the tracks, but what they cost and whether they stay together: about 16 minutes of rain.
+/// Not the check of what is in the tracks, but what they cost and whether they stay together: about 16 minutes of rain,
+/// or as many more as `GLINT_RAIN_MINUTES` says instead of ten.
 pub fn long_test(report: &str) {
     let Some(mut l) = lab(report) else { return };
     let _all = (l.chat(), l.browser(), l.run("Tools/Viewer/viewer.exe", OTHER, &[]), l.game());
@@ -380,13 +381,15 @@ pub fn long_test(report: &str) {
     l.set(json!({ "mic": false, "game_audio": true, "app_sources": three }));
     wait(10.0);
     if let Err(e) = crate::longrec::start(&l.core) {
-        l.check("ten minutes: the recording starts", false, &e);
+        l.check("the recording starts", false, &e);
         return;
     }
-    wait(600.0);
+    let minutes = std::env::var("GLINT_RAIN_MINUTES").ok().and_then(|m| m.parse::<f64>().ok()).unwrap_or(10.0).clamp(1.0, 600.0);
+    let secs = minutes * 60.0;
+    wait(secs);
     let file = crate::longrec::status()["file"].as_str().unwrap_or("").to_string();
     crate::longrec::stop(&l.core);
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + Duration::from_secs(60 + secs as u64 / 20);
     while (crate::longrec::recording() || crate::longrec::at_work()) && Instant::now() < until {
         wait(0.2);
     }
@@ -399,20 +402,20 @@ pub fn long_test(report: &str) {
     let mut lines = Vec::new();
     for (name, voice) in [("Game", 0usize), ("Chat", 2)] {
         let Some(i) = names.iter().position(|n| n == name) else {
-            lines.push((format!("ten minutes: there is a {name} track"), false, format!("{names:?}")));
+            lines.push((format!("{minutes} minutes: there is a {name} track"), false, format!("{names:?}")));
             continue;
         };
         let apart = |from: f64| -> Option<f64> {
             let (a, b) = (l.rains[voice].find(&piece(desk, from)), l.rains[voice].find(&piece(i, from)));
             (a.there() && b.there()).then(|| (b.at - a.at) * 1000.0)
         };
-        let all: Vec<Option<f64>> = [5.0, 150.0, 300.0, 450.0, 585.0].into_iter().map(apart).collect();
+        let all: Vec<Option<f64>> = [5.0, secs / 4.0, secs / 2.0, secs * 0.75, secs - 15.0].into_iter().map(apart).collect();
         let known: Vec<f64> = all.iter().flatten().copied().collect();
         let (low, high) = known.iter().fold((f64::MAX, f64::MIN), |a, v| (a.0.min(*v), a.1.max(*v)));
-        lines.push((format!("ten minutes: {name} stays with Desktop"), known.len() == all.len() && high - low < 20.0 && high.abs().max(low.abs()) < 120.0, format!("ms apart at 5, 150, 300, 450 and 585 s: {}", all.iter().map(|v| v.map_or("not found".into(), |v| format!("{v:.1}"))).collect::<Vec<_>>().join(", "))));
+        lines.push((format!("{minutes} minutes: {name} stays with Desktop"), known.len() == all.len() && high - low < 20.0 && high.abs().max(low.abs()) < 120.0, format!("ms apart at the start, each quarter and the end: {}", all.iter().map(|v| v.map_or("not found".into(), |v| format!("{v:.1}"))).collect::<Vec<_>>().join(", "))));
     }
     let probe = crate::library::probe(&l.ffmpeg, Path::new(&file), false).map_or(0.0, |p| p.duration);
-    lines.push(("ten minutes: the file is ten minutes long".into(), (probe - 600.0).abs() < 3.0, format!("{probe:.2} s")));
+    lines.push((format!("{minutes} minutes: the file is that long"), (probe - secs).abs() < 3.0, format!("{probe:.2} s")));
     for (name, ok, detail) in lines {
         l.say(&format!("TRACKS {name}: {detail}"));
         l.check(&name, ok, &detail);

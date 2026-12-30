@@ -1,4 +1,5 @@
 import worker from "../src/index.js";
+import { fakeBucket } from "./fake-bucket.mjs";
 
 const BUCKET = { async get() { return null; }, async put() {}, async list() { return { objects: [], truncated: false }; } };
 const asked = [];
@@ -58,6 +59,29 @@ check("YT_CLIENT_ID replaces the built-in client", asked.at(-1).form.client_id =
   const n = asked.length;
   last = await ask();
   check("the next one is refused (429) and Google is not asked", last.status === 429 && (await last.json()).error === "rate_limited" && asked.length === n);
+}
+
+{
+  const units = async (bucket, ip, more = {}) => (await (await worker.fetch(new Request("https://clips.example/yt/chat", { method: "POST", headers: { "CF-Connecting-IP": ip }, body: "{}" }), { BUCKET: bucket, ...more })).json()).units;
+  let b = fakeBucket();
+  const got = [];
+  for (let i = 0; i < 14; i++) got.push(await units(b, `203.0.113.${i}`));
+  check("chat: 6,000 units a day for all chats together, then none", got.slice(0, 12).every((n) => n === 500) && got.slice(12).every((n) => n === 0));
+  b = fakeBucket();
+  const mine = [];
+  for (let i = 0; i < 9; i++) mine.push(await units(b, "203.0.113.9"));
+  check("chat: one connection cannot take them all", mine.slice(0, 8).every((n) => n === 500) && mine[8] === 0 && (await units(b, "203.0.113.10")) === 500);
+  b = fakeBucket();
+  await units(b, "198.51.100.9");
+  const many = await Promise.all(Array.from({ length: 5 }, (_, i) => units(b, `198.51.100.${i}`)));
+  const given = JSON.parse([...b.store].find(([k]) => k.startsWith("pl/yt-") && !k.includes("ytchat"))[1].body).units;
+  check("chat: asked at the same moment, none is given twice", given === many.reduce((n, x) => n + x, 500) && many.every((n) => n === 500), `${given} ${many}`);
+  b = fakeBucket();
+  const first = await Promise.all(Array.from({ length: 5 }, (_, i) => units(b, `192.0.2.${i}`)));
+  const noted = JSON.parse([...b.store].find(([k]) => k.startsWith("pl/yt-") && !k.includes("ytchat"))[1].body).units;
+  check("chat: the first ones of a day are counted too", noted === first.reduce((n, x) => n + x, 0) && first.every((n) => n === 500), `${noted} ${first}`);
+  check("chat: YT_CHAT_UNITS changes how many there are", (await units(fakeBucket(), "a", { YT_CHAT_UNITS: "0" })) === 0 && (await units(fakeBucket(), "a", { YT_CHAT_UNITS: "500" })) === 500);
+  check("chat: GET refused (405)", (await worker.fetch(new Request("https://clips.example/yt/chat"), { BUCKET: b })).status === 405);
 }
 
 console.log(failed ? `${failed} FAILED` : "all passed");

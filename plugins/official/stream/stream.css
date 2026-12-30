@@ -54,6 +54,7 @@
 .st-site-sub { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-site-sub:empty { display: none; }
 .st-site-body { padding: 0 14px 6px 41px; background: color-mix(in srgb, var(--raised) 50%, transparent); border-top: 1px solid var(--line-2); }
+.st-sites + .note, .st-sites-sum + .note { margin-top: 10px; }
 .st-sites-sum { margin-top: 8px; color: var(--muted); font-size: 12.5px; }
 /* While live: a row per site. */
 .st-live-sites { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }

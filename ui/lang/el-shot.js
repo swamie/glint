@@ -12,6 +12,7 @@ glintAddLanguage("el", "Ελληνικά", {
   "Everything": "Όλα",
   "Screenshots only": "Μόνο στιγμιότυπα",
   "Screenshot format": "Μορφή στιγμιότυπων",
+  "In a game, screenshots have the resolution of your clips.": "Μέσα σε παιχνίδι, τα στιγμιότυπα έχουν την ανάλυση των κλιπ σου.",
   "Screenshots are saved with your clips. PNG keeps every pixel, JPG makes smaller files.": "Τα στιγμιότυπα αποθηκεύονται μαζί με τα κλιπ σου. Το PNG κρατά κάθε pixel, το JPG φτιάχνει μικρότερα αρχεία.",
   "PNG (best quality)": "PNG (καλύτερη ποιότητα)",
   "JPG (smaller files)": "JPG (μικρότερα αρχεία)",

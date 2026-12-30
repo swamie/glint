@@ -855,6 +855,7 @@ impl<'a> Out<'a> {
                 r.pad_to(now);
             } else {
                 r.push(&self.pcm, end);
+                r.came(now - end + (self.pcm.len() / 2) as f64 / RATE as f64);
             }
         }
         let mut spans = self.shared.spans.lock().unwrap();
@@ -1229,6 +1230,7 @@ fn capture_as(role: Role, pid: u32, ring: &Mutex<AudioRing>, stop: &AtomicBool, 
         }
     }
     let _com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok().then_some(Com);
+    let _urgent = crate::audio::BeforeGames::new();
     let mut out = Out::new(&role, ring, stop, shared, id);
     let mut on = Listener {
         role: &role,

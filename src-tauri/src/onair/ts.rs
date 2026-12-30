@@ -31,6 +31,8 @@ pub struct Reader {
     begun: Vec<u16>,
     /// The first picture of any of them, in milliseconds of the run.
     pub from: f64,
+    /// How many pictures of the first listed one have begun, H.264 or not.
+    pub count: u64,
     tracks: Vec<Track>,
     last: i64,
 }
@@ -40,7 +42,7 @@ impl Reader {
     /// is, in milliseconds. A stamp in the bytes has no more than 26.5 hours.
     pub fn new(wanted: &[u16], now: f64) -> Reader {
         let track = |pid: &u16| Track { pid: *pid, pes: Vec::new(), sps: Vec::new(), pps: Vec::new(), config_sent: false, seen: false };
-        Reader { left: Vec::new(), pmt: None, listed: Vec::new(), begun: Vec::new(), from: f64::INFINITY, tracks: wanted.iter().map(track).collect(), last: (now * 90.0) as i64 }
+        Reader { left: Vec::new(), pmt: None, listed: Vec::new(), begun: Vec::new(), from: f64::INFINITY, count: 0, tracks: wanted.iter().map(track).collect(), last: (now * 90.0) as i64 }
     }
 
     /// Every stream of it has begun, each with a whole picture: from here on it can replace another.
@@ -83,6 +85,7 @@ impl Reader {
                 self.listed = listed;
             }
         } else if self.listed.contains(&pid) {
+            self.count += (start && self.listed[0] == pid) as u64;
             if start && !self.begun.contains(&pid) {
                 self.begun.push(pid);
                 if let Some((_, dts)) = self.times(body) {

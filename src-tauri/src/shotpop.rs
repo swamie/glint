@@ -19,7 +19,7 @@ static TURN: AtomicU32 = AtomicU32::new(0);
 static LAST_WINDOW: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// The desktop itself covers its monitor, as a game does.
-fn is_desktop(class: &str) -> bool {
+pub fn is_desktop(class: &str) -> bool {
     matches!(class, "Progman" | "WorkerW")
 }
 
@@ -135,14 +135,10 @@ pub fn shot_preview_act(app: AppHandle, core: State<'_, Arc<Core>>, act: String,
 pub fn sweep_later(core: Arc<Core>) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(90));
-        let ids = {
+        crate::shotstore::sweep(|| {
             let lib = core.lib.lock().unwrap();
-            if lib.unread {
-                return;
-            }
-            lib.all_ids()
-        };
-        crate::shotstore::sweep(&ids);
+            (!lib.unread).then(|| lib.all_ids())
+        });
     });
 }
 

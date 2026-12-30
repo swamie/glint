@@ -322,6 +322,14 @@ pub fn play_failed(s: &Settings) {
     }
 }
 
+/// A recording or a stream ended by itself. Either of the two switches lets it be heard.
+pub fn play_ended(s: &Settings) {
+    if let Some(spec) = [Which::RecStop, Which::Clip].into_iter().find_map(|w| Spec::of(s, w, false)) {
+        FAILED_PLAYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        play(&Spec { name: FAILED.into(), ..spec }, 0);
+    }
+}
+
 /// A platform's connection broke, or is back.
 pub fn play_line(s: &Settings, back: bool) {
     if let Some(spec) = Spec::of(s, Which::Clip, true) {
@@ -469,4 +477,18 @@ pub fn self_checks() -> Vec<(String, bool, String)> {
     add("custom sound: a file that is not audio is refused", decode_custom(&ffmpeg, &dir.join("missing.wav").to_string_lossy(), 0.0, 0.0, 100).is_err(), String::new());
     let _ = std::fs::remove_dir_all(&dir);
     out
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recording_that_ends_by_itself_is_heard_while_either_sound_is_on() {
+        let heard = |sound: bool, rec_sound: bool| {
+            let before = failed_plays();
+            play_ended(&Settings { sound, rec_sound, sound_volume: 0, ..Settings::default() });
+            failed_plays() - before
+        };
+        assert_eq!([heard(true, true), heard(false, true), heard(true, false), heard(false, false)], [1, 1, 1, 0]);
+    }
 }

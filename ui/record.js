@@ -49,13 +49,29 @@ function recRender() {
   else if (!runs && recTimer) { clearInterval(recTimer); recTimer = 0; }
 }
 
+/** Says why a recording ended by itself, once for each and not before the player is there to read it. */
+let recTold = "";
+function recFailed(rec) {
+  const id = String(rec.ended || "");
+  try { recTold = recTold || localStorage.getItem("glint.recTold") || ""; } catch {}
+  if (id && id === recTold) return;
+  recTold = id;
+  const [what, ...detail] = (rec.note || "").split(": ");
+  const tell = () => flash(`${t("The recording stopped:")} ${[t(what), ...detail].join(": ")}`, true);
+  const seen = () => { try { localStorage.setItem("glint.recTold", id); } catch {} };
+  tell();
+  if (document.visibilityState !== "hidden" && document.hasFocus()) return seen();
+  window.addEventListener("focus", () => { tell(); seen(); }, { once: true });
+}
+window.recFailed = recFailed;
+
 function recTake(v) {
   const was = recNow.state;
   recNow = { ...(v || { state: "" }), at: Date.now() };
   if (was && ["starting", "on", "stopping"].includes(was)) {
     if (recNow.state === "done") flash(t("Recording saved in {folder}", { folder: recNow.folder || S.settings.record_folder || "Recordings" }));
-    if (recNow.state === "failed") flash(`${t("The recording stopped:")} ${recNow.note || ""}`, true);
   }
+  if (recNow.state === "failed" && was !== "failed") recFailed(recNow);
   recRender();
 }
 
@@ -78,7 +94,7 @@ function recMenu(x, y) {
   if (typeof mItem !== "function") return false;
   menuIds = [];
   const live = recNow.state === "on", scene = !recOn() && recScene.state === "on";
-  document.getElementById("menu").innerHTML = (live ? (recNow.paused ? mItem("rec-pause", t("Resume recording"), PICON.play) : mItem("rec-pause", t("Pause recording"), PICON.pause)) + mItem("rec-split", t("Split into a new file"), ICON.cut) + mItem("rec-mark", t("Add a marker"), ICON.flag) + "<hr>" : "")
+  document.getElementById("menu").innerHTML = (live ? (recNow.paused ? mItem("rec-pause", t("Resume recording"), PICON.play) : mItem("rec-pause", t("Pause recording"), PICON.pause) + mItem("rec-split", t("Split into a new file"), ICON.cut)) + mItem("rec-mark", t("Add a marker"), ICON.flag) + "<hr>" : "")
     + (scene ? mItem("rec-mark", t("Add a marker"), ICON.flag) + "<hr>" : "")
     + mItem("rec-folder", t("Open the recordings folder"), ICON.folder)
     + mItem("rec-hide", t("Remove from top bar"), ICON.x);
@@ -102,6 +118,6 @@ if (typeof document !== "undefined") {
 if (typeof document !== "undefined") document.addEventListener("DOMContentLoaded", () => {
   if (typeof T !== "object" || !T || !T.event) return;
   T.event.listen("record-changed", ({ payload } = {}) => recTake(payload));
-  T.event.listen("record-saved", ({ payload: v } = {}) => { if (v && v.state === "done" && recOn()) flash(t("Recording part saved in {folder}", { folder: v.folder || "Recordings" })); });
+  T.event.listen("record-saved", ({ payload: v } = {}) => { if (v && v.state === "failed") recFailed(v); if (v && v.state === "done" && recOn()) flash(t("Recording part saved in {folder}", { folder: v.folder || "Recordings" })); });
   setTimeout(() => invoke("record_status").then(recTake).catch(() => {}), 500);
 });

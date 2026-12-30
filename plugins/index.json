@@ -61,25 +61,25 @@
       "name": "Stream",
       "description": "Go live on Twitch, YouTube, Kick, TikTok or any RTMP server, on several at once. Includes chat, alerts and chat commands.",
       "author": "Glint developers",
-      "version": "0.13.2",
-      "min_glint": "2.7.5",
+      "version": "0.14.0",
+      "min_glint": "2.7.8",
       "icon": "M12 9.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 19A10 10 0 0 1 5 5M19 5a10 10 0 0 1 0 14",
       "tag": "Preview",
       "files": [
         {
           "path": "plugin.json",
-          "sha256": "94e4e04729d7f2cb0529308ae9c8270c695bcba6fff9ca0a8e48c2d8b73e1bf8",
-          "size": 739
+          "sha256": "c592a2296d2d74f2259a3ea5354468aa3d4ba4cdf5088813192278955787e0a0",
+          "size": 809
         },
         {
           "path": "stream.css",
-          "sha256": "4d5695faff7ee94925ac16bd8a1b0cd6fde56d0bc1ff34b362bae9203286b257",
-          "size": 19575
+          "sha256": "4cb1bb7fac70c0374fa12a8c35bde07c89ed0697c48b615e67597b1679b49647",
+          "size": 19638
         },
         {
           "path": "stream.js",
-          "sha256": "366e2294352b3b692f6bb0d75243dad18d52868a61cd996ff6217fd227106af5",
-          "size": 284516
+          "sha256": "c78596fdd7551b6e388c6973cda58adf6e5569ad084fd4edbce3763b04a91c81",
+          "size": 302835
         }
       ]
     },

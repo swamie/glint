@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
 };
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Monitor {
     pub index: u32,
     pub name: String,
@@ -191,6 +191,8 @@ pub struct MonitorSource {
     pub dxgi_output: Option<u32>,
     /// The graphics adapter that has it among its outputs, in DXGI's order. Desktop Duplication must be run on that adapter.
     pub dxgi_adapter: Option<u32>,
+    /// How far the monitor is turned, in degrees: Desktop Duplication hands its picture over unturned.
+    pub turned: u32,
 }
 
 fn device_name(wide: &[u16]) -> String {
@@ -230,6 +232,12 @@ pub fn monitor_handles() -> Vec<(u64, String)> {
 /// The outputs of every graphics adapter as (adapter, output, device name), in the order Desktop
 /// Duplication counts them (`ddagrab`'s `output_idx` is an output of the adapter it runs on).
 pub fn dxgi_outputs() -> Vec<(u32, u32, String)> {
+    dxgi_turned().into_iter().map(|(a, o, name, _)| (a, o, name)).collect()
+}
+
+/// `dxgi_outputs` with how far each is turned.
+fn dxgi_turned() -> Vec<(u32, u32, String, u32)> {
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270, DXGI_MODE_ROTATION_ROTATE90};
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     let mut out = Vec::new();
     unsafe {
@@ -238,13 +246,29 @@ pub fn dxgi_outputs() -> Vec<(u32, u32, String)> {
         while let Ok(adapter) = factory.EnumAdapters1(a) {
             let mut i = 0u32;
             while let Ok(output) = adapter.EnumOutputs(i) {
-                out.push((a, i, output.GetDesc().map(|d| device_name(&d.DeviceName)).unwrap_or_default()));
+                let (name, turned) = output.GetDesc().map(|d| {
+                    let turned = match d.Rotation {
+                        DXGI_MODE_ROTATION_ROTATE90 => 90,
+                        DXGI_MODE_ROTATION_ROTATE180 => 180,
+                        DXGI_MODE_ROTATION_ROTATE270 => 270,
+                        _ => 0,
+                    };
+                    (device_name(&d.DeviceName), turned)
+                }).unwrap_or_default();
+                out.push((a, i, name, turned));
                 i += 1;
             }
             a += 1;
         }
     }
     out
+}
+
+/// The makers of the graphics adapters by their PCI numbers, in DXGI's order. ffmpeg takes the first unless told otherwise.
+pub fn card_makers() -> Vec<u32> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return Vec::new() };
+    (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()).map(|a| unsafe { a.GetDesc1() }.map_or(0, |d| d.VendorId)).collect()
 }
 
 pub fn monitor_text(mons: &[Monitor], index: u32) -> String {
@@ -262,6 +286,7 @@ pub fn source_among(name: &str, handles: &[(u64, String)], outputs: &[(u32, u32,
         hmonitor: handles.iter().find(|(_, n)| same(n)).map_or(0, |(h, _)| *h),
         dxgi_output: out.map(|(_, o, _)| *o),
         dxgi_adapter: out.map(|(a, _, _)| *a),
+        turned: 0,
     }
 }
 
@@ -290,7 +315,9 @@ pub fn screen_taken() -> bool {
 pub fn monitor_source(index: u32) -> Option<MonitorSource> {
     let mons = monitors();
     let m = mons.get(index as usize)?;
-    Some(source_among(&m.name, &monitor_handles(), &dxgi_outputs()))
+    let outputs = dxgi_turned();
+    let turned = outputs.iter().find(|(_, _, n, _)| n.eq_ignore_ascii_case(&m.name)).map_or(0, |o| o.3);
+    Some(MonitorSource { turned, ..source_among(&m.name, &monitor_handles(), &outputs.into_iter().map(|(a, o, name, _)| (a, o, name)).collect::<Vec<_>>()) })
 }
 
 unsafe fn version_string(path: &str, key: &str) -> Option<String> {
@@ -458,6 +485,8 @@ pub struct TreeMem {
     pub window: u64,
     pub tools: u64,
     pub private: bool,
+    /// What the programs behind `tools` take of the processor, 1.0 = one core. None: ask for each of them.
+    pub tools_cpu: Option<f64>,
 }
 
 impl TreeMem {
@@ -471,6 +500,8 @@ struct SysProc {
     parent: u32,
     private_ws: u64,
     working_set: u64,
+    /// Seconds of the processor since it started.
+    cpu: f64,
     webview: bool,
 }
 
@@ -484,6 +515,8 @@ fn system_processes() -> Option<Vec<SysProc>> {
     // SYSTEM_PROCESS_INFORMATION on 64-bit Windows (unchanged since Vista), only the fields read here.
     const OFF_NEXT: usize = 0; // u32, 0 on the last entry
     const OFF_PRIVATE_WS: usize = 8; // i64 WorkingSetPrivateSize
+    const OFF_USER: usize = 40; // i64, 100 ns
+    const OFF_KERNEL: usize = 48; // i64, 100 ns
     const OFF_NAME_LEN: usize = 56; // u16, bytes
     const OFF_NAME_PTR: usize = 64; // *const u16
     const OFF_PID: usize = 80; // usize
@@ -526,7 +559,7 @@ fn system_processes() -> Option<Vec<SysProc>> {
                 let name: Vec<u16> = name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
                 String::from_utf16_lossy(&name).eq_ignore_ascii_case("msedgewebview2.exe")
             };
-            out.push(SysProc { pid: rd64(OFF_PID) as u32, parent: rd64(OFF_PARENT) as u32, private_ws: rd64(OFF_PRIVATE_WS), working_set: rd64(OFF_WS), webview });
+            out.push(SysProc { pid: rd64(OFF_PID) as u32, parent: rd64(OFF_PARENT) as u32, private_ws: rd64(OFF_PRIVATE_WS), working_set: rd64(OFF_WS), cpu: (rd64(OFF_USER) + rd64(OFF_KERNEL)) as f64 / 1e7, webview });
             let next = rd32(OFF_NEXT) as usize;
             if next == 0 {
                 break;
@@ -552,6 +585,19 @@ pub fn tree_memory() -> TreeMem {
     mem
 }
 
+type Times = Option<(std::time::Instant, std::collections::HashMap<u32, f64>)>;
+static TOOL_TIMES: std::sync::Mutex<Times> = std::sync::Mutex::new(None);
+
+/// From each program's own time, so that one that ends takes nothing away from the others. A new one counts from its start.
+fn cores_used(last: &mut Times, now: std::time::Instant, times: std::collections::HashMap<u32, f64>) -> f64 {
+    let used = last.as_ref().map_or(0.0, |(at, had)| {
+        let secs = now.duration_since(*at).as_secs_f64().max(0.05);
+        times.iter().map(|(pid, t)| had.get(pid).filter(|h| *h <= t).map_or(t.min(secs * 64.0), |h| t - h)).sum::<f64>() / secs
+    });
+    *last = Some((now, times));
+    used
+}
+
 fn tree_memory_now() -> TreeMem {
     let me = std::process::id();
     let own_ws = proc_stats(0).map(|(_, ws)| ws).unwrap_or(0);
@@ -563,6 +609,7 @@ fn tree_memory_now() -> TreeMem {
             // process and never visit one twice.
             let mut seen = vec![me];
             let mut todo = vec![me];
+            let mut times = std::collections::HashMap::new();
             while let Some(parent) = todo.pop() {
                 for p in &table {
                     if p.parent == parent && p.pid != 0 && !seen.contains(&p.pid) {
@@ -572,15 +619,17 @@ fn tree_memory_now() -> TreeMem {
                             mem.window += p.private_ws;
                         } else {
                             mem.tools += p.private_ws;
+                            times.insert(p.pid, p.cpu);
                         }
                     }
                 }
             }
+            mem.tools_cpu = Some(cores_used(&mut TOOL_TIMES.lock().unwrap_or_else(|e| e.into_inner()), std::time::Instant::now(), times));
             return mem;
         }
     }
     let kids: u64 = descendants(me).iter().filter_map(|&pid| proc_stats(pid)).map(|(_, ws)| ws).sum();
-    TreeMem { own: own_ws, window: 0, tools: kids, private: false }
+    TreeMem { own: own_ws, window: 0, tools: kids, private: false, tools_cpu: None }
 }
 
 pub fn memory_test(report_path: &str) {
@@ -1134,4 +1183,20 @@ pub fn show_quietly(hwnd: isize) {
 /// the window (the event loop's). False if Windows refused the subclass.
 pub fn calm_frame(hwnd: isize) -> bool {
     unsafe { SetWindowSubclass(hwnd, frame_proc, 0x676c_696e, 0) != 0 }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_processor_time_of_helpers_counts_new_ones_and_loses_nothing_when_one_ends() {
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let times = |l: &[(u32, f64)]| l.iter().copied().collect::<std::collections::HashMap<_, _>>();
+        let mut last = None;
+        assert_eq!(cores_used(&mut last, at(0), times(&[(1, 50.0), (2, 7.0)])), 0.0);
+        assert_eq!(cores_used(&mut last, at(1), times(&[(1, 50.5), (2, 7.25)])), 0.75);
+        assert_eq!(cores_used(&mut last, at(3), times(&[(2, 8.25), (3, 1.0)])), 1.0, "one ended, one began");
+        assert_eq!(cores_used(&mut last, at(4), times(&[(2, 0.5)])), 0.5, "another program with the number of an old one");
+    }
 }

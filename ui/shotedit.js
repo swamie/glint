@@ -19,7 +19,7 @@ async function seOpen(c) {
   const m = document.getElementById("modal");
   S.open = c.id;
   m.hidden = false;
-  SE = new shot.Editor(c, m, { leave: seCancel, saved: seSaved });
+  SE = new shot.Editor(c, m, { leave: seCancel, saved: seSaved, savedFlat: seSavedFlat });
   await SE.load();
 }
 
@@ -32,6 +32,12 @@ function seSaved(from, meta, replaced) {
     shotView(meta);
   }
   flash(replaced ? t("Screenshot replaced. The original is in the Recycle Bin.") : t("Saved as “{title}”", { title: meta.title }));
+}
+
+/** The picture is saved, its layers are not: they are still in the open edit. */
+function seSavedFlat(meta) {
+  if (!S.clips.some((x) => x.id === meta.id)) S.clips.push(meta);
+  flash(t("Saved as “{title}”. Its layers could not be kept, so the edit stays open.", { title: meta.title }), true);
 }
 
 async function seCancel() {

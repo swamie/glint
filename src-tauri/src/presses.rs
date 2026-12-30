@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ClipPress {
     Single,
@@ -15,6 +17,18 @@ pub const DOUBLE_TAP_MS: u64 = 400;
 /// Windows repeats a held key at least once a second. After a longer silence its key-up was never seen
 /// (lock screen, a window of an administrator), so the next key-down is a new press.
 const REPEAT_MS: u64 = 1200;
+
+/// Whether a press comes so soon after the one before that it is no second press: a player who hits the clip key
+/// twice wants one clip. A mute key pressed twice means both, unless its switch bounces, and one that is held
+/// (push to talk) counts every time.
+pub fn too_soon(action: &str, hold: bool, after: Duration) -> bool {
+    let rest = match action {
+        _ if hold => 0,
+        "plugin:recording:mute-mic" | "plugin:recording:mute-desktop" => 100,
+        _ => 600,
+    };
+    after < Duration::from_millis(rest)
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Bind {
@@ -46,6 +60,14 @@ struct Down {
     pressed: u64,
     bind: Option<Bind>,
     held_at: Option<u64>,
+    seen_down: bool,
+    seen_up: u8,
+}
+
+impl Down {
+    fn says_up(&self) -> bool {
+        self.bind.as_ref().is_some_and(|b| !b.clip && !b.when_held)
+    }
 }
 
 #[derive(Default)]
@@ -69,7 +91,7 @@ impl Presses {
         if let Some(b) = bind.as_ref().filter(|_| !waits) {
             out.extend(self.tap(b, now, now, timing));
         }
-        self.down.push(Down { key, seen: now, pressed: now, bind, held_at: waits.then_some(now + timing.hold_ms) });
+        self.down.push(Down { key, seen: now, pressed: now, bind, held_at: waits.then_some(now + timing.hold_ms), seen_down: false, seen_up: 0 });
         out
     }
 
@@ -102,6 +124,24 @@ impl Presses {
         out
     }
 
+    /// Whether a key is down whose release does something.
+    pub fn awaits_up(&self) -> bool {
+        self.down.iter().any(Down::says_up)
+    }
+
+    /// Lets go of the keys that Windows says are up although no release came (lock screen, a window of an
+    /// administrator). Its answer can lag behind the press, and never comes true for a key that another program
+    /// keeps to itself, so only one that was seen down and then up twice counts.
+    pub fn lost(&mut self, still_down: impl Fn(u32) -> bool) -> Vec<Fire> {
+        for d in self.down.iter_mut().filter(|d| d.says_up()) {
+            let down = still_down(d.key);
+            d.seen_down |= down;
+            d.seen_up = if down || !d.seen_down { 0 } else { d.seen_up + 1 };
+        }
+        let gone: Vec<u32> = self.down.iter().filter(|d| d.seen_up >= 2).map(|d| d.key).collect();
+        gone.into_iter().flat_map(|key| self.forget(key)).collect()
+    }
+
     pub fn forget(&mut self, key: u32) -> Vec<Fire> {
         let Some(i) = self.down.iter().position(|d| d.key == key) else { return Vec::new() };
         let bind = self.down.remove(i).bind;
@@ -119,6 +159,20 @@ impl Presses {
                 Vec::new()
             }
         }
+    }
+}
+
+/// The mouse buttons with a keybind, asked for again and again.
+#[derive(Default)]
+pub struct Buttons(Vec<(u32, bool)>);
+
+impl Buttons {
+    /// The buttons that went down or up since the last look. One that is down when it gets its keybind was
+    /// pressed to choose it.
+    pub fn look(&mut self, bound: &[u32], down: impl Fn(u32) -> bool) -> Vec<(u32, bool)> {
+        let was = std::mem::take(&mut self.0);
+        self.0 = bound.iter().map(|b| (*b, down(*b))).collect();
+        self.0.iter().filter(|(b, now)| was.iter().any(|(o, then)| o == b && then != now)).copied().collect()
     }
 }
 
@@ -226,5 +280,44 @@ mod tests {
         assert!(p.release(F9, 850, timing).is_empty());
         p.press(F9, 900, timing, || bind("talk"));
         assert_eq!(p.forget(F9), [Fire::Up("talk".into())]);
+    }
+    #[test]
+    fn a_lost_release_is_noticed() {
+        let timing = Timing { clip_press: Single, hold_ms: 500 };
+        let mut p = Presses::default();
+        p.press(F9, 0, timing, || bind("talk"));
+        assert!(p.awaits_up() && p.lost(|_| false).is_empty(), "Windows does not know of the press yet");
+        assert!(p.lost(|_| true).is_empty() && p.lost(|_| false).is_empty() && p.lost(|_| true).is_empty());
+        assert!(p.lost(|_| false).is_empty());
+        assert_eq!(p.lost(|_| false), [Fire::Up("talk".into())]);
+        assert!(!p.awaits_up() && p.release(F9, 900, timing).is_empty());
+        p.press(F9, 1000, timing, || bind("talk"));
+        for _ in 0..50 {
+            assert!(p.lost(|_| false).is_empty(), "a key that another program swallows is let go by its release alone");
+        }
+        assert_eq!(p.release(F9, 3000, timing), [Fire::Up("talk".into())]);
+        p.press(F9, 4000, timing, || bind("clip+rec"));
+        assert!(!p.awaits_up());
+    }
+
+    #[test]
+    fn what_counts_as_a_second_press() {
+        let after = |action, hold, ms| !too_soon(action, hold, Duration::from_millis(ms));
+        assert!(after("plugin:recording:ptt", true, 0) && after("plugin:recording:ptt", true, 500));
+        assert!(after("plugin:recording:mute-mic", false, 150) && !after("plugin:recording:mute-desktop", false, 20));
+        for action in ["clip", "record", "plugin:stream:toggle"] {
+            assert!(!after(action, false, 500) && after(action, false, 600));
+        }
+    }
+
+    #[test]
+    fn mouse_buttons_are_told_when_they_change() {
+        let (mut b, side) = (Buttons::default(), [5, 6]);
+        assert!(b.look(&[], |_| true).is_empty());
+        assert!(b.look(&side, |k| k == 5).is_empty(), "the press that chose it");
+        assert_eq!(b.look(&side, |_| false), [(5, false)]);
+        assert_eq!(b.look(&side, |_| true), [(5, true), (6, true)]);
+        assert!(b.look(&side, |_| true).is_empty());
+        assert_eq!(b.look(&[5], |_| false), [(5, false)]);
     }
 }

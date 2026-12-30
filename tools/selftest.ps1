@@ -7,10 +7,12 @@
 # "rain" is not in the list: it plays soft rain that whoever sits at the PC hears, for about eight minutes, and opens
 # windows. Run it by name, with their word: -Only rain. "rain-long" is 16 minutes of it: what the
 # tracks cost, and whether they stay together. "rain-front" is a minute: a full-screen app in front of the game
+#
+# "stage" is not in the list either: it needs a real graphics card. It takes about three minutes, all of it out of sight.
 param(
     [Parameter(Mandatory)][string]$Exe,
     [string[]]$Only = @("editor", "buffer", "project", "folders", "naming", "jobs", "import", "update", "polls", "rules", "gif", "upscale", "compress", "bug", "capmode", "longrec", "live", "live-rec", "join", "deps", "icons", "screenshot", "gameaudio", "polish", "session", "gametray", "websrc", "livepreview"),
-    [string[]]$Alone = @("upscale", "longrec", "live-rec", "rain", "rain-long", "rain-front"),
+    [string[]]$Alone = @("upscale", "longrec", "live-rec", "stage", "rain", "rain-long", "rain-front"),
     [int]$AtOnce = 3,
     [int]$Minutes = 15,
     [string]$Out = "selftest"
@@ -20,6 +22,9 @@ $Exe = (Resolve-Path $Exe).Path
 New-Item -ItemType Directory $Out -Force | Out-Null
 $Out = (Resolve-Path $Out).Path
 $names = @($Only | ForEach-Object { $_ -split "," })
+# A name Glint does not know would start it as usual, and that shows the window of a Glint that is running already.
+$known = [regex]::Matches([IO.File]::ReadAllText("$PSScriptRoot\..\src-tauri\src\main.rs"), '"--([a-z-]+)-test"') | ForEach-Object { $_.Groups[1].Value }
+foreach ($n in $names) { if ($n -notin $known) { throw "Glint has no self-test named $n." } }
 $waiting = [Collections.Generic.Queue[string]]::new([string[]](@($names | Where-Object { $_ -notin $Alone }) + @($names | Where-Object { $_ -in $Alone })))
 $running = @()
 $results = @()
@@ -48,7 +53,7 @@ while ($waiting.Count -or $running) {
     }
     $running = $still
 }
-foreach ($r in $running + $results) { $f = Join-Path $Out "$($r.Name).txt"; if (Test-Path $f) { Get-Content $f | Where-Object { $_ -cmatch '^(TRACKS|FRONT)' } | ForEach-Object { Write-Host $_ } } }
+foreach ($r in $running + $results) { $f = Join-Path $Out "$($r.Name).txt"; if (Test-Path $f) { Get-Content $f | Where-Object { $_ -cmatch '^(TRACKS|FRONT)' -or $r.Name -eq "stage" } | ForEach-Object { Write-Host $_ } } }
 foreach ($r in $results | Where-Object { $_.Failed -or $_.Note }) {
     Write-Host "`n== $($r.Name) $($r.Note)"
     $r.Fails | ForEach-Object { Write-Host $_ }

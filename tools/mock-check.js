@@ -36,7 +36,8 @@ const check = (name, problems) => {
 const unread = new Set();
 const excepted = (key) => key in EXCEPTIONS && (seen.add(key), true), seen = new Set();
 
-const rust = Object.fromEntries(fs.readdirSync(src).filter((f) => f.endsWith(".rs") && !/_linux\.rs$|^pulse\.rs$/.test(f)).map((f) => [f.slice(0, -3), fs.readFileSync(path.join(src, f), "utf8")]));
+const rust = Object.fromEntries(fs.readdirSync(src).filter((f) => f.endsWith(".rs") && !/_linux\.rs$|^pulse\.rs$/.test(f)).map((f) => [f.slice(0, -3), fs.readFileSync(path.join(src, f), "utf8").replaceAll("\r", "")]));
+for (const f of fs.existsSync(path.join(src, "stage")) ? fs.readdirSync(path.join(src, "stage"), { recursive: true }).filter((f) => f.endsWith(".rs")) : []) rust[`stage/${f.slice(0, -3)}`] = fs.readFileSync(path.join(src, "stage", f), "utf8").replaceAll("\r", "");
 const appRs = rust.app, from = appRs.indexOf("generate_handler![") + "generate_handler![".length;
 const handlers = new Set(appRs.slice(from, appRs.indexOf("])", from)).replace(/\/\/[^\n]*/g, "").replace(/#\[cfg\(not\(windows\)\)\]\s*[\w:]+,/g, "").replace(/#\[[^\]]*\]/g, "").split(",").map((x) => x.trim().split("::").pop()).filter(Boolean));
 function splitOutsideBrackets(s, by = ",") {
@@ -74,6 +75,7 @@ function structOf(type, file) {
   if (!mod && structs[file]?.[name]) return { file, name, fields: structs[file][name] };
   const use = !mod && rust[file] && [...rust[file].matchAll(/^use crate::([\s\S]*?);/gm)].map((u) => u[1]).find((u) => new RegExp(`\\b${name}\\b`).test(u))?.match(/^\w+/)[0];
   if (use && structs[use]?.[name]) return { file: use, name, fields: structs[use][name] };
+  if (mod && rust[mod] === undefined) throw new Error(`${type}: there is no ${mod}.rs in ${src}`);
   const all = Object.keys(structs).filter((f) => structs[f][name]);
   return all.length === 1 ? { file: all[0], name, fields: structs[all[0]][name] } : null;
 }

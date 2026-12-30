@@ -6,7 +6,7 @@ use std::io::Write;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const WIDE: u16 = 256;
@@ -15,13 +15,19 @@ const SOUND: u16 = 0;
 /// AAC-LC, 48 kHz, two channels.
 pub const SOUND_CONFIG: [u8; 4] = [0xAF, 0, 0x11, 0x90];
 
-/// Older than this, the video that waits for one platform is dropped up to the newest keyframe.
-pub const LATE: Duration = Duration::from_millis(1500);
+/// Older than this, the video that waits for one platform is dropped up to the newest keyframe. Viewers see that as a
+/// still picture, so there is time for a lower bitrate to take over first.
+const LATE: Duration = Duration::from_millis(2500);
 /// Picture and sound wait this long for each other.
 const TOGETHER: Duration = Duration::from_millis(700);
 /// A platform that joins gets the video since the last keyframe when that is no older than this.
 const FRESH: Duration = Duration::from_millis(1000);
 const RAW_MOST: usize = 64 << 20;
+
+/// One thread that panicked costs its picture or sound, never the stream.
+fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// One picture or a piece of sound, as an FLV tag's body.
 pub struct Frame {
@@ -65,7 +71,7 @@ impl Queue {
         if f.video() && f.pid != self.pid {
             return;
         }
-        let mut w = self.inner.lock().unwrap();
+        let mut w = held(&self.inner);
         if f.video() && f.key {
             (w.begun, w.broken) = (true, false);
         }
@@ -86,16 +92,16 @@ impl Queue {
 
     /// The next one to send. Waits a moment for it.
     pub fn pop(&self, wait: Duration) -> Option<Arc<Frame>> {
-        let mut w = self.inner.lock().unwrap();
+        let mut w = held(&self.inner);
         if w.frames.is_empty() {
-            w = self.bell.wait_timeout(w, wait).unwrap().0;
+            w = self.bell.wait_timeout(w, wait).unwrap_or_else(|e| e.into_inner()).0;
         }
         w.frames.pop_front().map(|f| f.1)
     }
 
     /// How old the oldest one is, whether video was dropped since the last call, and how much in all.
     pub fn behind(&self, now: Instant) -> (Duration, bool, u64) {
-        let mut w = self.inner.lock().unwrap();
+        let mut w = held(&self.inner);
         let behind = w.frames.front().map_or(Duration::ZERO, |f| now.saturating_duration_since(f.0));
         (behind, std::mem::take(&mut w.skipped), w.dropped)
     }
@@ -206,7 +212,7 @@ impl Hub {
 
     /// The id of the feed whose picture goes out. 0: none yet.
     pub fn feed(&self) -> u64 {
-        self.inner.lock().unwrap().feed
+        held(&self.inner).feed
     }
 
     pub fn drifted(&self) -> f64 {
@@ -215,17 +221,18 @@ impl Hub {
 
     /// The stamp of that feed's first picture, in ms. An encoder that opens slowly has moved it: see `first_taken`.
     pub fn feed_from(&self) -> f64 {
-        self.inner.lock().unwrap().feed_from
+        held(&self.inner).feed_from
     }
 
     /// Bytes from a feed. False once a later one has taken over: it is not needed any more.
     pub fn video(&self, f: &mut Feed, bytes: Vec<u8>) -> bool {
         let new = f.reader.push(&bytes);
-        let mut h = self.inner.lock().unwrap();
+        let mut h = held(&self.inner);
         if h.feed > f.id {
             return false;
         }
         if f.current {
+            h.pictures += std::mem::take(&mut f.reader.count);
             self.add_pictures(&mut h, new);
             h.raw(bytes);
             return true;
@@ -246,6 +253,7 @@ impl Hub {
             }
             let waiting = std::mem::take(&mut h.raws_waiting);
             h.raws.extend(waiting);
+            h.pictures += std::mem::take(&mut f.reader.count);
             self.add_pictures(&mut h, std::mem::take(&mut f.pictures));
             h.raw(std::mem::take(&mut f.early));
         }
@@ -254,12 +262,11 @@ impl Hub {
 
     #[cfg(test)]
     pub fn show(&self, p: Picture) {
-        self.add_pictures(&mut self.inner.lock().unwrap(), vec![p]);
+        self.add_pictures(&mut held(&self.inner), vec![p]);
     }
 
     fn add_pictures(&self, h: &mut Inner, new: Vec<Picture>) {
         for p in new {
-            h.pictures += (p.pid == WIDE) as u64;
             let time = p.dts - (self.drift)();
             let late = ((p.pts - p.dts).round() as i64).clamp(0, 0x7F_FFFF);
             let mut body = Vec::with_capacity(p.data.len() + 5);
@@ -274,7 +281,7 @@ impl Hub {
     /// One AAC frame without a header. `time` in milliseconds of the run.
     pub fn sound(&self, time: f64, frame: &[u8]) {
         let body = [&[0xAF, 1][..], frame].concat();
-        self.add(&mut self.inner.lock().unwrap(), SOUND, time, false, body, None);
+        self.add(&mut held(&self.inner), SOUND, time, false, body, None);
     }
 
     fn add(&self, h: &mut Inner, pid: u16, time: f64, key: bool, body: Vec<u8>, config: Option<Arc<Vec<u8>>>) {
@@ -299,12 +306,12 @@ impl Hub {
 
     /// How many there have been in all.
     pub fn pictures(&self) -> u64 {
-        self.inner.lock().unwrap().pictures
+        held(&self.inner).pictures
     }
 
     pub fn join(&self, q: &Arc<Queue>) {
-        let mut h = self.inner.lock().unwrap();
-        *q.inner.lock().unwrap() = Waiting::default();
+        let mut h = held(&self.inner);
+        *held(&q.inner) = Waiting::default();
         let now = Instant::now();
         if let Some(t) = h.tracks.iter().find(|t| t.pid == q.pid) {
             if t.recent.first().is_some_and(|k| now.saturating_duration_since(k.0) < FRESH) {
@@ -315,14 +322,14 @@ impl Hub {
     }
 
     pub fn leave(&self, q: &Arc<Queue>) {
-        self.inner.lock().unwrap().queues.retain(|o| !Arc::ptr_eq(o, q));
-        q.inner.lock().unwrap().frames.clear();
+        held(&self.inner).queues.retain(|o| !Arc::ptr_eq(o, q));
+        held(&q.inner).frames.clear();
     }
 
     /// A recorder joins. One that joins while a picture flows waits for the next feed, so that its file begins with a
     /// whole picture: not every encoder repeats what a decoder needs to begin in the middle. True: it waits.
     pub fn join_raw(&self, id: u64, to: TcpStream) -> bool {
-        let mut h = self.inner.lock().unwrap();
+        let mut h = held(&self.inner);
         let waits = h.feed > 0;
         let raw = Raw::new(id, to);
         if waits { h.raws_waiting.push(raw) } else { h.raws.push(raw) };
@@ -330,16 +337,16 @@ impl Hub {
     }
 
     pub fn has_raw(&self, id: u64) -> bool {
-        let h = self.inner.lock().unwrap();
+        let h = held(&self.inner);
         h.raws.iter().chain(&h.raws_waiting).any(|r| r.id == id && !r.lost.load(Ordering::SeqCst))
     }
 
     pub fn raw_waits(&self) -> bool {
-        !self.inner.lock().unwrap().raws_waiting.is_empty()
+        !held(&self.inner).raws_waiting.is_empty()
     }
 
     pub fn leave_raw(&self, id: u64) {
-        let mut h = self.inner.lock().unwrap();
+        let mut h = held(&self.inner);
         h.raws.retain(|r| r.id != id);
         h.raws_waiting.retain(|r| r.id != id);
     }

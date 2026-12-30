@@ -12,6 +12,7 @@ glintAddLanguage("ko", "한국어", {
   "Everything": "전체",
   "Screenshots only": "스크린샷만",
   "Screenshot format": "스크린샷 형식",
+  "In a game, screenshots have the resolution of your clips.": "게임 중에 찍은 스크린샷은 클립과 같은 해상도예요.",
   "Screenshots are saved with your clips. PNG keeps every pixel, JPG makes smaller files.": "스크린샷은 클립과 같은 곳에 저장돼요. PNG는 화질 손실이 없고, JPG는 파일이 더 작아요.",
   "PNG (best quality)": "PNG (최고 화질)",
   "JPG (smaller files)": "JPG (작은 파일)",

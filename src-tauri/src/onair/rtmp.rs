@@ -193,7 +193,8 @@ impl Conn {
         // Half a second of the stream. What lies in the system's own buffer is delay that nothing can drop any more, and
         // a large one hides for seconds that the line is dead.
         let half = (about.kbps * 1000 / 8 / 2).clamp(128 << 10, 2 << 20) as i32;
-        option(&socket, if cfg!(windows) { 0x1001 } else { 7 }, &[half]);
+        // Linux makes it twice as large.
+        option(&socket, if cfg!(windows) { 0x1001 } else { 7 }, &[if cfg!(windows) { half } else { half / 2 }]);
         let _ = socket.set_read_timeout(Some(AGREE));
         let _ = socket.set_write_timeout(Some(AGREE));
         let wire: Box<dyn Wire> = if target.tls { tls(&target.host, socket)? } else { Box::new(socket) };

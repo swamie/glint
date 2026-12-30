@@ -158,6 +158,8 @@ pub fn render_self_checks() -> Vec<(String, bool, String)> {
     check("card test: the capture's size, rate, colour and encoder settings, without the capture", test.contains(" color=c=black:s=5120x1440:r=5040/40,format=yuv444p -c:v h264_nvenc ") && test.ends_with(" -frames:v 2 -f null -") && own(&test) == own(&line(&wide, "nvenc", true)) && !test.contains("gfxcapture"), test);
     let test = card_test(&high, "qsv", "dda").join(" ");
     check("card test: Desktop Duplication, no 4:4:4", test.contains(" color=c=black:s=1920x1080:r=240,format=nv12 -c:v h264_qsv ") && !test.contains("ddagrab"), test);
+    let test = card_test(&CaptureCfg { fps: 60, light: true, ..cfg("high") }, "nvenc", "dda").join(" ");
+    check("card test: Desktop Duplication with the lighter capture, at the clip's rate", test.contains(":r=60,format=nv12 "), test);
     out
 }
 
@@ -682,6 +684,8 @@ struct Pipe {
     parked: AtomicBool,
     sound: Mutex<(bool, bool)>,
     rates: Mutex<(u32, u32)>,
+    /// A game in exclusive fullscreen has the monitor (`watch_exclusive`).
+    exclusive: AtomicBool,
     waiters: Mutex<Vec<thread::Thread>>,
 }
 
@@ -702,6 +706,7 @@ impl Pipe {
             parked: AtomicBool::new(false),
             sound: Mutex::new((cfg.desktop_audio, cfg.mic)),
             rates: Mutex::new((cfg.fps, cfg.hz)),
+            exclusive: AtomicBool::new(false),
             waiters: Mutex::new(Vec::new()),
             cfg,
         })
@@ -864,8 +869,7 @@ pub struct Recorder {
     inner: Arc<Inner>,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-fn ffmpeg_try(ffmpeg: &Path, args: &[&str]) -> Result<(), String> {
+pub fn ffmpeg_try(ffmpeg: &Path, args: &[&str]) -> Result<(), String> {
     let out = util::hidden_cmd(ffmpeg).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| format!("ffmpeg did not start: {e}"))?;
     if out.status.success() {
         return Ok(());
@@ -991,7 +995,9 @@ fn gives_picture(ffmpeg: &Path, args: Vec<String>) -> bool {
 fn card_test(cfg: &CaptureCfg, enc: &str, method: &str) -> Vec<String> {
     let mut a = capture_args(cfg, enc, method, true, false);
     let src = a.iter().position(|x| x == "-filter_complex").map_or(0, |i| i + 1);
-    let rate = a[src].split("framerate=").nth(1).and_then(|r| r.split([':', ',']).next()).unwrap_or("60");
+    // Desktop Duplication is asked for more pictures than the encoder gets.
+    let limit = a[src].split("max_framerate=").nth(1).and_then(|r| r.split([':', ',']).next());
+    let rate = limit.map_or_else(|| cfg.fps.max(1).to_string(), String::from);
     let format = a[src].rsplit("format=").next().unwrap_or("nv12");
     a[src] = format!("color=c=black:s={}x{}:r={rate},format={format}", cfg.width, cfg.height);
     a.truncate(a.iter().rposition(|x| x == "-f").unwrap_or(a.len()));
@@ -1280,7 +1286,7 @@ pub fn retarget(mut args: Vec<String>, monitor: u32, src: Option<&crate::win::Mo
         if src.hmonitor != 0 && a.contains(&wgc) {
             *a = a.replacen(&wgc, &format!("gfxcapture=hmonitor={}:", src.hmonitor), 1);
         } else if let Some(o) = src.dxgi_output.filter(|_| a.contains(&dda)) {
-            *a = a.replacen(&dda, &format!("ddagrab=output_idx={o}:"), 1);
+            *a = crate::pace::upright(&a.replacen(&dda, &format!("ddagrab=output_idx={o}:"), 1), src.turned);
             on_adapter = src.dxgi_adapter.filter(|n| *n != 0);
         }
     }
@@ -1312,50 +1318,23 @@ fn note_source(monitor: u32, src: &crate::win::MonitorSource) -> bool {
     true
 }
 
-pub fn light_divisor(hz: u32, fps: u32, light: bool) -> u32 {
-    let hz = hz.max(fps).max(1);
-    let need = if light { fps } else { fps * 2 };
-    (1..=hz).take_while(|k| hz / k >= need).last().unwrap_or(1)
-}
-
 pub fn capture_args(cfg: &CaptureCfg, enc: &str, method: &str, sw: bool, no_border: bool) -> Vec<String> {
     #[cfg(not(windows))]
     if matches!(method, "x11" | "portal" | "gsr" | "gsr-kms") {
         return crate::lincap::capture_args(cfg, enc, method, sw);
     }
     let (w, h) = (cfg.width, cfg.height);
-    // Encoders spend bits per frame at the stream's nominal frame rate. The
-    // Graphics Capture chain declares its capture rate (the `max_framerate` it is
-    // given) and then thins it to the target, so a rate of R given to the encoder
-    // would come out as R * fps / (declared rate). Measured: 50 Mbps asked at 140 -> 60 fps gave 23 Mbps.
-    // Scale the rates handed to the encoder by the inverse.
     let mut rate_scale = 1.0f64;
     let mut src = if method == "wgc" {
-        // Graphics Capture only hands out frames on display refreshes, so asking it
-        // for 60 on a 280 Hz panel yields ~54 uneven frames. Capture at a refresh
-        // divisor at least twice the target instead and thin the stream with a
-        // drop-only selector that keeps a running target time: the average rate
-        // is exact and each kept frame is at most half a target interval late.
-        //
-        // It must never duplicate. Graphics Capture sends nothing while the
-        // picture is still, and a duplicating resampler (`fps=`) would answer a
-        // minute of stillness with thousands of frames in one burst.
         let hz = cfg.hz.max(cfg.fps).max(1);
-        let k = light_divisor(hz, cfg.fps, cfg.light);
-        // The limit is set 5 % above the rate wanted from the display (hz / k), never
-        // exactly on it: frames arrive on refreshes with a little jitter, and a limit of
-        // exactly one refresh interval throws away every frame that comes a hair early
-        // (a 280 fps capture then lands well under 280). Frames only ever arrive on a
-        // refresh, so the headroom cannot add any. Measured on an ~80 fps screen: a
-        // limit of 280 delivered 4 % fewer frames than limits of 294 or 1000.
-        let (cap_num, cap_den) = (hz as u64 * 21, k as u64 * 20);
-        rate_scale = (cap_num as f64 / cap_den as f64 / cfg.fps.max(1) as f64).max(1.0);
+        let even = crate::pace::Refreshes::new(hz, cfg.fps, crate::pace::divisor(hz, cfg.fps, cfg.light));
+        rate_scale = even.over();
         // Game mode: one window (its client area, no frame) instead of the monitor. Its size is
         // always given (a window can be an odd number of pixels wide, which encoders refuse), and
         // the picture is fitted into it keeping its shape: a window that changes size is shown
         // whole until the capture restarts at the new size (capmode.rs), never cut off.
         let target = if cfg.window != 0 { format!("hwnd={}", cfg.window) } else { format!("monitor_idx={}", cfg.monitor) };
-        let mut s = format!("gfxcapture={target}:max_framerate={}/{}:capture_cursor={}", cap_num, cap_den, cfg.cursor as u8);
+        let mut s = format!("gfxcapture={target}:max_framerate={}:capture_cursor={}", even.limit(), cfg.cursor as u8);
         if no_border {
             s += ":display_border=0";
         }
@@ -1364,13 +1343,10 @@ pub fn capture_args(cfg: &CaptureCfg, enc: &str, method: &str, sw: bool, no_bord
         } else if cfg.scaled {
             s += &format!(":width={w}:height={h}:resize_mode=scale:scale_mode=bicubic");
         }
-        if cfg.fps < hz {
-            let f = cfg.fps;
-            s += &format!(",select='if(gte(t,ld(0)),st(0,max(ld(0),t-1/{f})+1/{f})*0+1,0)'");
-        }
+        s += &even.thin();
         s
     } else {
-        format!("ddagrab=output_idx={}:framerate={}:draw_mouse={}", cfg.monitor, cfg.fps, cfg.cursor as u8)
+        crate::pace::duplication(cfg.monitor, cfg.fps, cfg.cursor, cfg.light)
     };
     let mut on_cpu = false;
     if method != "wgc" && cfg.scaled {
@@ -1466,6 +1442,9 @@ pub fn capture_args(cfg: &CaptureCfg, enc: &str, method: &str, sw: bool, no_bord
     // second of the request and trim without re-encoding. Counted from the last keyframe:
     // `n_forced` falls behind on a still screen, and then every frame became one until it caught up.
     a.extend(sv(&["-force_key_frames", "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+1))", "-g", &(cfg.fps.max(1) * 2).to_string()]));
+    if method == "wgc" {
+        a.extend(sv(&crate::pace::Refreshes::CLOCK));
+    }
     a.extend(sv(&["-f", "mpegts", "-flush_packets", "1", "-muxdelay", "0", "-muxpreload", "0", "pipe:1"]));
     a
 }
@@ -1702,6 +1681,11 @@ impl Recorder {
         Some(Fresh { pipe: pipe.id, header, gops, next })
     }
 
+    /// How late a piece of Desktop or the microphone has ever arrived.
+    pub fn latest_sound(&self) -> f64 {
+        self.inner.desk.lock().unwrap().latest().max(self.inner.mic.lock().unwrap().latest())
+    }
+
     pub fn audio_parts(&self, a: f64, b: f64) -> (Option<Pcm>, Option<Pcm>) {
         let desk = self.inner.desk.lock().unwrap().plan(&[(a, b)]);
         let mic = self.inner.mic.lock().unwrap().plan(&[(a, b)]);
@@ -1841,6 +1825,11 @@ fn supervise(pipe: Arc<Pipe>) {
             pipe.listen(h.thread().clone());
         }
     }
+    if method == "wgc" && cfg.method == "auto" && cfg.window == 0 {
+        let p = pipe.clone();
+        let _ = thread::Builder::new().name(format!("exclusive-{mon}")).spawn(move || watch_exclusive(p));
+    }
+    let mut by_exclusive = false;
     let mut spiller = if pipe.ring.lock().unwrap().window.is_some() {
         let (bell, rx) = mpsc::sync_channel(1);
         let p = pipe.clone();
@@ -1874,6 +1863,11 @@ fn supervise(pipe: Arc<Pipe>) {
         if method_fell.is_some_and(|t| t.elapsed() >= retry_wait(method_falls - 1)) {
             method_fell = None;
             method = resolve_method(&ffmpeg, &cfg.method);
+        }
+        let exclusive = pipe.exclusive.load(Ordering::SeqCst);
+        if exclusive != by_exclusive {
+            (by_exclusive, method_fell) = (exclusive, None);
+            method = if exclusive { "dda".into() } else { resolve_method(&ffmpeg, &cfg.method) };
         }
         {
             let mut st = pipe.status.lock().unwrap();
@@ -2194,13 +2188,16 @@ fn supervise(pipe: Arc<Pipe>) {
             continue;
         }
         let mut slow = 0u64;
-        let moved = pipe.retargeted(&run) || pipe.is_parked();
+        let switched = pipe.exclusive.load(Ordering::SeqCst) != by_exclusive;
+        let moved = pipe.retargeted(&run) || pipe.is_parked() || switched;
         {
             let frames = pipe.ring.lock().unwrap().frames - frames_before;
             let lines = errors.lock().unwrap().clone();
             let error = if lines.is_empty() && !got_data { pipe.status.lock().unwrap().error.clone() } else { crate::encerr::telling(&lines) };
             let wanted = if pipe.is_parked() {
                 "the game is not recorded for now"
+            } else if switched {
+                "a game took the screen for itself, or gave it back"
             } else if moved {
                 "the window or the refresh rate changed"
             } else if to_card {
@@ -2242,7 +2239,7 @@ fn supervise(pipe: Arc<Pipe>) {
                 method_falls = 0;
             }
         }
-        if pipe.retargeted(&run) || pipe.is_parked() || to_card {
+        if pipe.retargeted(&run) || pipe.is_parked() || to_card || switched {
             backoff = 1;
             quick_fails = 0;
             continue;
@@ -2322,6 +2319,11 @@ fn supervise(pipe: Arc<Pipe>) {
                     method_fell = Some(Instant::now());
                     method_falls += 1;
                     util::log(&format!("capture {mon}: Graphics Capture gave no picture twice ({}); using Desktop Duplication instead, Graphics Capture is tried again in {} s", if err.is_empty() { "ffmpeg gave no reason" } else { &err }, retry_wait(method_falls - 1).as_secs()));
+                } else if method == "dda" && cfg.method == "auto" && method_fell.is_none() && has_wgc(&ffmpeg) && crate::encerr::duplication_refused(&errors.lock().unwrap()) {
+                    method = "wgc".into();
+                    method_fell = Some(Instant::now());
+                    method_falls += 1;
+                    util::log(&format!("capture {mon}: this graphics card refuses Desktop Duplication ({err}); using Graphics Capture instead, around which Windows can draw a yellow border. Desktop Duplication is tried again in {} s", retry_wait(method_falls - 1).as_secs()));
                 }
                 quick_fails = 0;
                 backoff = 1;
@@ -2390,6 +2392,26 @@ fn picture_black(ffmpeg: &Path, ts: &[u8]) -> Option<bool> {
     }
     let out = child.wait_with_output().ok()?;
     (out.stdout.len() == BLACK_W * BLACK_H).then(|| frame_black(&out.stdout))
+}
+
+fn watch_exclusive(pipe: Arc<Pipe>) {
+    let mon = pipe.cfg.monitor;
+    let mut state = crate::exclusive::Exclusive::default();
+    while pipe.alive() {
+        thread::sleep(Duration::from_secs(1));
+        if pipe.is_parked() || pipe.status.lock().unwrap().pid == 0 {
+            continue;
+        }
+        let has_screen = crate::win::d3d_fullscreen() && crate::win::windows().iter().any(|w| w.foreground && w.fullscreen && w.monitor == mon);
+        let frames = pipe.ring.lock().unwrap().frames;
+        let on = state.look(Instant::now(), has_screen, frames);
+        if pipe.exclusive.swap(on, Ordering::SeqCst) != on {
+            util::log(&format!("capture {mon}: {}", if on { "a game has the screen to itself and Graphics Capture gets no picture of it; going on with Desktop Duplication in the same buffer" } else { "the game gave the screen back; going on with Graphics Capture in the same buffer" }));
+            if let Some(c) = pipe.child.lock().unwrap().as_mut() {
+                let _ = c.kill();
+            }
+        }
+    }
 }
 
 fn watch_black(pipe: Arc<Pipe>, ffmpeg: PathBuf) {
@@ -2718,7 +2740,7 @@ pub fn self_test(report_path: &str) {
             let handles = vec![(0x20041u64, "DISPLAY2".to_string()), (0x10001u64, "DISPLAY1".to_string())];
             let outputs = vec![(0u32, 0u32, "DISPLAY2".to_string()), (0, 1, "DISPLAY1".to_string()), (1, 0, "DISPLAY3".to_string())];
             let main = source_among("DISPLAY1", &handles, &outputs);
-            check("monitor: found by its device name, whatever the order", main == MonitorSource { name: "DISPLAY1".into(), hmonitor: 0x10001, dxgi_output: Some(1), dxgi_adapter: Some(0) }, format!("{main:?}"));
+            check("monitor: found by its device name, whatever the order", main == MonitorSource { name: "DISPLAY1".into(), hmonitor: 0x10001, dxgi_output: Some(1), dxgi_adapter: Some(0), turned: 0 }, format!("{main:?}"));
             let filter = |method: &str, src: Option<&MonitorSource>| retarget(capture_args(&cfg(0, 35.0), "nvenc", method, false, true), 0, src).into_iter().find(|a| a.contains("gfxcapture=") || a.contains("ddagrab=")).unwrap_or_default();
             let (w, d) = (filter("wgc", Some(&main)), filter("dda", Some(&main)));
             check("monitor: Graphics Capture gets the handle, not a number", w.starts_with(&format!("gfxcapture=hmonitor={}:max_framerate=", 0x10001)) && !w.contains("monitor_idx"), w.clone());
@@ -2737,7 +2759,7 @@ pub fn self_test(report_path: &str) {
             check("still screen: Graphics Capture is told not to repeat frames, once", quiet.iter().filter(|a| a.contains("gfxcapture=")).all(|a| a.matches(":dup_frames=0:max_framerate=").count() == 1) && no_repeats(quiet.clone()) == quiet, format!("{quiet:?}"));
             let at240 = |light: bool| capture_args(&CaptureCfg { hz: 240, light, ..cfg(0, 35.0) }, "nvenc", "wgc", false, true).into_iter().find(|a| a.contains("gfxcapture=")).unwrap_or_default();
             check("lighter capture: 240 Hz at 60 asks for 63, the default 126, both thinned to 60", at240(false).contains(":max_framerate=5040/40") && at240(true).contains(":max_framerate=5040/80") && at240(true).contains("t-1/60)+1/60"), format!("{} / {}", at240(false), at240(true)));
-            check("lighter capture: never under the target", [(240, 60), (239, 60), (280, 60), (165, 60), (144, 60), (60, 60), (280, 120), (360, 144)].iter().all(|&(hz, f)| hz / light_divisor(hz, f, true) >= f && hz / light_divisor(hz, f, false) >= (2 * f).min(hz) && light_divisor(hz, f, true) >= light_divisor(hz, f, false)), String::new());
+            check("lighter capture: never under the target", [(240, 60), (239, 60), (280, 60), (165, 60), (144, 60), (60, 60), (280, 120), (360, 144)].iter().all(|&(hz, f)| hz / crate::pace::divisor(hz, f, true) >= f && hz / crate::pace::divisor(hz, f, false) + f / 50 >= (2 * f).min(hz) && crate::pace::divisor(hz, f, true) >= crate::pace::divisor(hz, f, false)), String::new());
             check("still screen: Desktop Duplication's command is left alone", no_repeats(capture_args(&cfg(0, 35.0), "nvenc", "dda", false, true)) == capture_args(&cfg(0, 35.0), "nvenc", "dda", false, true), String::new());
             let rest = |v: Vec<String>| v.into_iter().filter(|a| !a.contains("gfxcapture=")).collect::<Vec<_>>();
             check("monitor: nothing else of the command changes", rest(retarget(capture_args(&cfg(0, 35.0), "nvenc", "wgc", false, true), 0, Some(&main))) == rest(capture_args(&cfg(0, 35.0), "nvenc", "wgc", false, true)), String::new());

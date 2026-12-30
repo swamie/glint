@@ -22,9 +22,28 @@ fn bgra(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     Ok(rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect())
 }
 
+/// Chinese and Japanese characters and their signs, which stand without spaces. Korean has spaces.
+#[cfg(any(windows, test))]
+fn unspaced(c: char) -> bool {
+    matches!(c, '\u{2E80}'..='\u{312F}' | '\u{31A0}'..='\u{31FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{FE30}'..='\u{FE4F}' | '\u{FF00}'..='\u{FF9F}' | '\u{20000}'..='\u{3FFFF}')
+}
+
+/// Windows takes every Chinese or Japanese character for a word of its own.
+#[cfg(any(windows, test))]
+fn joined(words: &[String]) -> String {
+    let mut line = String::new();
+    for word in words {
+        if line.chars().next_back().zip(word.chars().next()).is_some_and(|(a, b)| !(unspaced(a) && unspaced(b))) {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    line
+}
+
 #[cfg(windows)]
 mod ocr {
-    use super::{bgra, Language, Read};
+    use super::{bgra, joined, Language, Read};
     use windows::core::HSTRING;
     use windows::Globalization::Language as WinLanguage;
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -62,7 +81,7 @@ mod ocr {
             writer.WriteBytes(&pixels)?;
             let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Bgra8, width as i32, height as i32)?;
             let lines = engine.RecognizeAsync(&bitmap)?.get()?.Lines()?;
-            let text = lines.into_iter().map(|l| l.Text().map(|t| t.to_string())).collect::<windows::core::Result<Vec<_>>>()?;
+            let text = lines.into_iter().map(|l| l.Words()?.into_iter().map(|w| w.Text().map(|t| t.to_string())).collect::<windows::core::Result<Vec<_>>>().map(|w| joined(&w))).collect::<windows::core::Result<Vec<_>>>()?;
             Ok(Read { text: text.join("\n"), missing: false })
         };
         run().map_err(|e| format!("The text could not be read: {}", e.message()))
@@ -98,6 +117,20 @@ pub fn read(width: u32, height: u32, rgba: &[u8], lang: &str) -> Result<Read, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chinese_and_japanese_are_read_without_spaces() {
+        for (words, line) in [
+            ("今 日 は 、 晴 れ", "今日は、晴れ"),
+            ("レ ベ ル 5 を ク リ ア", "レベル 5 をクリア"),
+            ("你 好 ， Player_One ！", "你好， Player_One ！"),
+            ("안녕 하세요 여러분", "안녕 하세요 여러분"),
+            ("Nice shot, mate", "Nice shot, mate"),
+            ("", ""),
+        ] {
+            assert_eq!(joined(&words.split(' ').map(String::from).collect::<Vec<_>>()), line);
+        }
+    }
 
     #[test]
     fn pixels_arrive_whole_and_opaque() {

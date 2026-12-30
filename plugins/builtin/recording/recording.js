@@ -26,8 +26,16 @@ function keepShape(c, shape) { c.s.on_air = { ...shape, run: run.started }; c.sa
 function encoderOf(c) {
   if (c.air) return c.air.enc;
   const g = c.glint;
-  const e = c.s.encoder && c.s.encoder !== "auto" ? c.s.encoder : (g.hardware && g.hardware.encoder) || (g.status && g.status.encoder) || "x264";
+  const e = c.s.encoder && c.s.encoder !== "auto" ? c.s.encoder : tested || (g.hardware && g.hardware.encoder) || (g.status && g.status.encoder) || "x264";
   return ["nvenc", "amf", "qsv", "x264"].includes(e) ? e : "x264";
+}
+/** The encoder that passed Glint's test. The card's brand is only a guess: a GT 1030 has no NVENC, and an old driver refuses it. */
+let tested = "", testing = null;
+const autoEncoder = (c) => (c.s.encoder || "auto") === "auto";
+function testEncoder(c) {
+  testing ||= Promise.resolve(c.invoke("tested_encoder")).then((e) => { if (e && e !== tested) { tested = e; c.render(); } }).catch(() => {}).finally(() => { testing = null; });
+  // A graphics driver that hangs must not keep a recording from starting.
+  return Promise.race([testing, new Promise((r) => setTimeout(r, 8000))]);
 }
 
 function sizeOf(c) {
@@ -94,7 +102,7 @@ function sources(c, sc = workScene(c)) {
     if (x.type === "screen") x.kind = KINDS.includes(x.kind) ? x.kind : "";
     if (x.type === "camera") x.device = String(x.device || "");
     if (x.type === "image") { x.file = String(x.file || ""); x.name = String(x.name || ""); }
-    if (x.type === "video") { x.file = String(x.file || ""); x.name = String(x.name || ""); x.loop = x.loop !== false; x.sound = !!x.sound && x.audio !== false; x.vol = clamp(Math.round(num(x.vol, 100)), 0, 150); }
+    if (x.type === "video") { x.file = String(x.file || ""); x.name = String(x.name || ""); x.loop = x.loop !== false; x.sound = !!x.sound && x.audio !== false; x.vol = clamp(num(x.vol, 100), 0, 150); }
     if (x.type === "web") { x.url = String(x.url || "").trim().slice(0, 2000); x.pw = clamp(Math.round(num(x.pw, 800)), 16, 3840); x.ph = clamp(Math.round(num(x.ph, 600)), 16, 2160); x.css = typeof x.css === "string" ? x.css.slice(0, 4000) : WEB_CSS; }
     if (x.type === "color") { x.color = /^#[0-9a-f]{6}$/i.test(x.color) ? x.color.toLowerCase() : "#1f6feb"; x.crop = [0, 0, 0, 0]; }
     if (x.type === "blur") Object.assign(x, { strength: clamp(Math.round(num(x.strength, 40)), 1, 100), crop: [0, 0, 0, 0], rot: 0, flip: false, opacity: 100 });
@@ -120,7 +128,7 @@ function sources(c, sc = workScene(c)) {
 }
 
 const VF_TYPES = ["screen", "camera", "image", "video", "web"];
-const VF_DEF = { cc: false, bright: 0, contrast: 100, sat: 100, gamma: 100, hue: 0, lut: "", lut_name: "", lut_mix: 100, key: false, key_color: "#00ff00", key_sim: 15, key_blend: 5 };
+const VF_DEF = { cc: false, bright: 0, contrast: 100, sat: 100, gamma: 100, hue: 0, lut: "", lut_name: "", lut_mix: 100, key: false, key_color: "#00ff00", key_sim: 28, key_blend: 6 };
 function vfOf(v) {
   const o = { ...VF_DEF, ...(v && typeof v === "object" ? v : {}) }, r = (k, lo, hi) => { o[k] = clamp(Math.round(num(o[k], VF_DEF[k])), lo, hi); };
   o.cc = !!o.cc; o.key = !!o.key;
@@ -138,21 +146,40 @@ function vfChain(x, tag) {
   if (v.lut && v.lut_mix > 0) {
     const lut = `lut3d=${escGraph(`file=${escOpt(v.lut.replace(/\\/g, "/"))}:interp=tetrahedral`)}`;
     if (v.lut_mix >= 100) out.push(lut);
-    else out.push(`format=gbrp,split[${tag}la][${tag}lb];[${tag}lb]${lut}[${tag}lc];[${tag}la][${tag}lc]blend=all_mode=normal:all_opacity=${f4(v.lut_mix / 100)}`);
+    else out.push(`format=gbrap,split[${tag}la][${tag}lb];[${tag}lb]${lut}[${tag}lc];[${tag}la][${tag}lc]blend=all_mode=normal:all_opacity=${f4(v.lut_mix / 100)}`);
   }
-  if (v.key) out.push(`format=yuva444p,chromakey=color=0x${v.key_color.slice(1)}:similarity=${f4(v.key_sim / 100)}:blend=${f4(v.key_blend / 100)}`);
+  if (v.key) {
+    const key = `chromakey=color=0x${v.key_color.slice(1)}:similarity=${f4(v.key_sim / 100)}:blend=${f4(v.key_blend / 100)}`;
+    // chromakey writes its own see-through parts over those the picture has.
+    out.push(mayBeClear(x) ? `format=yuva444p,split[${tag}ka][${tag}kb];[${tag}kb]${key}[${tag}kc];[${tag}kc][${tag}ka]blend=c3_mode=multiply` : `format=yuva444p,${key}`);
+  }
   return out;
 }
-function vfCss(x) {
+/** What ffmpeg's eq and hue do without gamma, as rows for red, green and blue of red, green, blue and a constant. They work on
+    the picture's brightness and colour apart, and black is 16 of 255 there and white 235. */
+function vfMatrix({ bright, contrast, sat, hue }) {
+  const k = contrast / 100, more = ((1 - k) * 111.5 + (bright / 200) * 255) / 219, a = (hue * Math.PI) / 180, cos = (Math.cos(a) * sat) / 100, sin = (Math.sin(a) * sat) / 100;
+  const y = [0.2126, 0.7152, 0.0722], cb = y.map((v, i) => ((i === 2) - v) / 1.8556), cr = y.map((v, i) => ((i === 0) - v) / 1.5748);
+  return [[0, 1.5748], [-0.18732, -0.46812], [1.8556, 0]].map(([u, v]) => [...y.map((l, i) => k * l + u * (cos * cb[i] - sin * cr[i]) + v * (sin * cb[i] + cos * cr[i])), more]);
+}
+/** The colour correction as a filter for the preview, or "". */
+function vfSvg(x, id) {
   const v = x.vf;
-  if (!v || !v.cc) return "";
-  return `filter:brightness(${f4(1 + v.bright / 200)}) contrast(${f4(v.contrast / 100)}) saturate(${f4(v.sat / 100)}) hue-rotate(${v.hue}deg)`;
+  if (!v || !v.cc || (!v.bright && !v.hue && [v.contrast, v.sat, v.gamma].every((n) => n === 100))) return "";
+  const rows = (list) => list.map(([r, g, b, more]) => [r, g, b, 0, more].map(f4).join(" ")).join(" ") + " 0 0 0 1 0";
+  let steps = `<feColorMatrix values="${rows(vfMatrix(v))}" result="c"/>`;
+  if (v.gamma !== 100) {
+    const k = v.contrast / 100, luma = [0.2126, 0.7152, 0.0722].map((l) => (l * k * 219) / 255).concat((k * 16) / 255 + (1 - k) / 2 + v.bright / 200);
+    const table = Array.from({ length: 129 }, (_, i) => f4(0.5 + (((i / 128) ** (100 / v.gamma) - i / 128) * 255) / 438)).join(" "), of = ["R", "G", "B"].map((ch) => `<feFunc${ch} type="table" tableValues="${table}"/>`).join("");
+    steps += `<feColorMatrix in="SourceGraphic" values="${rows([luma, luma, luma])}"/><feComponentTransfer>${of}</feComponentTransfer><feComposite in2="c" operator="arithmetic" k2="2" k3="1" k4="-1"/>`;
+  }
+  return `<svg class="st-vf-def" width="0" height="0"><filter id="${id}" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">${steps}</filter></svg>`;
 }
 
 const FONTS = {
   segoe: { name: "Segoe UI", css: "'Segoe UI', sans-serif", file: "C:/Windows/Fonts/segoeui.ttf" },
   segoeb: { name: "Segoe UI Bold", css: "'Segoe UI', sans-serif", weight: 700, file: "C:/Windows/Fonts/segoeuib.ttf" },
-  arial: { name: "Arial", css: "Arial, sans-serif", file: "C:/Windows/Fonts/arial.ttf" },
+  arial: { name: "Arial", css: "Arial, sans-serif", gap: 67 / 2048, file: "C:/Windows/Fonts/arial.ttf" },
   impact: { name: "Impact", css: "Impact, sans-serif", file: "C:/Windows/Fonts/impact.ttf" },
   consolas: { name: "Consolas", css: "Consolas, monospace", file: "C:/Windows/Fonts/consola.ttf" },
   georgia: { name: "Georgia", css: "Georgia, serif", file: "C:/Windows/Fonts/georgia.ttf" },
@@ -175,6 +202,18 @@ function textFit(c, x) {
   } catch (e) { }
   x.w = Math.max(0.01, (tw + (x.bg ? px * 0.5 : 0)) / w);
   x.h = (px * LINE + (x.bg ? px * 0.5 : 0)) / h;
+}
+/** How the page puts letters of 1 px in a line: `half` above and below them, the baseline at `base`. `line`: from line to line in ffmpeg, which adds the font's own `gap`. */
+function lineOf(f) {
+  let up = 1.079, down = 0.251;
+  try {
+    measureCtx = measureCtx || document.createElement("canvas").getContext("2d");
+    measureCtx.font = `${f.weight || 400} 100px ${f.css}`;
+    const m = measureCtx.measureText("x");
+    if (m.fontBoundingBoxAscent > 0) { up = m.fontBoundingBoxAscent / 100; down = m.fontBoundingBoxDescent / 100; }
+  } catch (e) { }
+  const half = (LINE - up - down) / 2;
+  return { half, base: half + up, line: up + down + (f.gap || 0) };
 }
 const escOpt = (s) => String(s).replace(/[\\':]/g, "\\$&");
 const escGraph = (s) => String(s).replace(/[\\'[\],;]/g, "\\$&");
@@ -214,6 +253,7 @@ const webNeedsSync = (c) => {
   const want = [...shown(c), ...shown(c, liveScene(c), true)].filter((x) => x.type === "web");
   return want.some((x) => { const had = webOpen.get(x.id); return !had || had.key !== webKey(x) || (!had.hwnd && Date.now() - had.at > WEB_AGAIN_MS); }) || [...webOpen.keys()].some((id) => !want.some((x) => x.id === id));
 };
+const mayBeClear = (x) => x.type === "web" || (x.type === "image" ? !/\.jpe?g$/i.test(x.file) : x.type === "video" && !/\.(mp4|m4v|avi)$/i.test(x.file));
 const isGif = (x) => /\.gif$/i.test(x.file || "");
 const sigmaOf = (x) => 2 + x.strength * 0.4;
 const untouched = (x) => !vfCount(x) && x.x === 0 && x.y === 0 && x.w === 1 && x.h === 1 && !x.rot && !x.flip && !x.vflip && x.opacity === 100 && x.crop.every((v) => !v);
@@ -254,11 +294,16 @@ function tallView(x, A) {
 
 const CHAT_FILE = "chat", ALERT_FILE = "alert";
 
+/** Without a matrix ffmpeg takes BT.601 and says nothing, or what the scene's first file or camera says. Players expect BT.709. */
+const TO_709 = "out_color_matrix=bt709:out_range=tv", AS_709 = "setparams=colorspace=bt709:range=tv:color_primaries=bt709:color_trc=bt709";
+
 /**
  * A decoder holds back as many pictures as it has threads, half a second of a 30 fps video. The scene waits for them,
  * and the screen loses its pictures meanwhile. Above 1440p one thread may not keep up.
  */
 const oneThread = (x) => (x.aw * x.ah <= 2560 * 1440 ? ["-threads", "1"] : []);
+/** Windows gives pictures only when the screen refreshes: asked for 60 it gives 48 on a 144 Hz screen. So it is asked for more, and what is too much is dropped (see pace.rs). */
+const pageCapture = (hwnd, f, x) => `gfxcapture=hwnd=${hwnd}:max_framerate=${Math.round(f * 2.1)}:capture_cursor=0:width=${x.pw}:height=${x.ph}:resize_mode=scale_aspect,select='if(gte(t+1/${f * 4},ld(0)),st(0,max(ld(0),t-1/${f})+1/${f})*0+1,0)',hwdownload,format=bgra`;
 function sceneGraph(c, fps, w, h, T = null) {
   const sc = liveScene(c), A = w / h;
   const wide = shown(c, sc), tall = T ? shown(c, sc, true) : [];
@@ -277,13 +322,13 @@ function sceneGraph(c, fps, w, h, T = null) {
     } else if (x.type === "web") {
       const open = webOpen.get(x.id);
       if (!open || !open.hwnd) continue;
-      inputs.push("-thread_queue_size", "512", "-f", "lavfi", "-i", `gfxcapture=hwnd=${open.hwnd}:max_framerate=${Math.min(fps, 60)}:capture_cursor=0:width=${x.pw}:height=${x.ph}:resize_mode=scale_aspect,hwdownload,format=bgra`);
+      inputs.push("-thread_queue_size", "512", "-f", "lavfi", "-i", pageCapture(open.hwnd, Math.min(fps, 60), x));
       src = `[${cam++}:v]`;
     } else {
       if (x.type === "camera") inputs.push("-f", "dshow", "-rtbufsize", "256M", "-thread_queue_size", "512", "-i", `video=${x.device}`);
       else if (x.type === "video") inputs.push(...(x.loop ? ["-stream_loop", "-1"] : []), ...oneThread(x), "-re", "-i", x.file);
       else if (isGif(x)) inputs.push("-stream_loop", "-1", "-i", x.file);
-      else inputs.push("-loop", "1", "-framerate", "2", "-i", x.file);
+      else inputs.push("-i", x.file);
       src = `[${cam++}:v]`;
     }
     const inW = wide.includes(x), inT = tall.includes(x);
@@ -292,24 +337,25 @@ function sceneGraph(c, fps, w, h, T = null) {
   }
   const one = (list, W, H, tag, isTall) => {
     const bottom = list[0] && list[0].type === "screen" && fillsCanvas(list[0], isTall ? tallBox(list[0], A) : list[0]) ? list[0] : null;
-    const parts = bottom ? [] : [`color=c=black:s=${W}x${H}:r=${fps}${screen ? "" : ",realtime"}[${tag}bg]`];
+    const parts = bottom ? [] : [`color=c=black:s=${W}x${H}:r=${fps}${screen ? "" : ",realtime"},format=yuv420p,${AS_709}[${tag}bg]`];
     let last = `${tag}bg`, n = 0;
     const unit = Math.min(W, H);
     for (const x of list) {
       if (x.type === "web" && !from.has(x.id)) continue;
       const b = isTall ? tallBox(x, A) : x, out = `${tag}o${n}`;
       if (x.type === "text" || x.type === "chat") {
-        const px = Math.max(4, Math.round(unit * x.size)), f = FONTS[x.font], pad = x.bg ? Math.round(px * 0.25) : 0;
+        const px = Math.max(4, Math.round(unit * x.size)), f = FONTS[x.font], pad = x.bg ? Math.round(px * 0.25) : 0, at = lineOf(f);
         const bx = Math.round(W * b.x), by = Math.round(H * b.y), bw = Math.round(W * b.w), bh = Math.round(H * b.h);
+        // A box of drawtext's own would be as high as the letters of this very text.
+        if (x.bg) { parts.push(`[${last}]drawbox=x=${bx}:y=${by}:w=${bw}:h=${bh}:color=black@${f4(((x.type === "text" ? 0.55 : 0.45) * x.opacity) / 100)}:t=fill[${tag}cb${n}]`); last = `${tag}cb${n}`; }
         const o = [`fontfile=${escOpt(f.file)}`, "expansion=none", `fontsize=${px}`, `fontcolor=${x.color}@${f4(x.opacity / 100)}`];
         if (x.type === "text") {
           o.splice(1, 0, `text=${escOpt(x.text)}`);
-          o.push(`x=${bx + pad}`, `y=${by + pad + Math.round(px * (LINE - 1) / 2)}`);
-          if (x.bg) o.push("box=1", `boxcolor=black@${f4(0.55 * x.opacity / 100)}`, `boxborderw=${pad}`);
+          o.push(`x=${bx + pad}`, "y_align=baseline", `y=${by + pad + Math.round(px * at.base)}`);
         } else {
           o.splice(1, 0, `textfile=${escOpt(`{textdir}/${CHAT_FILE}.txt`)}`, "reload=1");
-          o.push(`line_spacing=${Math.round(px * (LINE - 1))}`, `x=${bx + Math.round(px * 0.4)}`, `y=${by + bh - Math.round(px * 0.4)}-th`);
-          if (x.bg) { parts.push(`[${last}]drawbox=x=${bx}:y=${by}:w=${bw}:h=${bh}:color=black@${f4(0.45 * x.opacity / 100)}:t=fill[${tag}cb${n}]`); last = `${tag}cb${n}`; }
+          const more = Math.round(px * (LINE - at.line)); // `th` leaves it out
+          o.push(`line_spacing=${more}`, `x=${bx + Math.round(px * 0.4)}`, "y_align=font", `y=${by + bh - Math.round(px * (0.4 + at.half))}-th-${more}*(round(th/lh)-1)`);
         }
         if (x.shadow) o.push(`shadowx=${Math.max(1, Math.round(px / 24))}`, `shadowy=${Math.max(1, Math.round(px / 24))}`, `shadowcolor=black@${f4(0.6 * x.opacity / 100)}`);
         parts.push(`[${last}]drawtext=${escGraph(o.join(":"))}[${out}]`);
@@ -331,7 +377,11 @@ function sceneGraph(c, fps, w, h, T = null) {
       const [l, t, r, bt] = x.crop, chain = [];
       if (l || t || r || bt) chain.push(`crop=iw*${f4(1 - l - r)}:ih*${f4(1 - t - bt)}:iw*${f4(l)}:ih*${f4(t)}`);
       const bw = even(W * b.w), bh = even(H * b.h);
-      chain.push(x.type === "alert" ? `scale=w=if(lte(iw\\,1)\\,1\\,${bw}):h=if(lte(ih\\,1)\\,1\\,${bh}):eval=frame:flags=bilinear` : `scale=${bw}:${bh}:flags=bilinear`);
+      // A see-through pixel has a colour too, often black, which would mix into the edge.
+      const still = x.type === "image" && mayBeClear(x);
+      if (still) chain.push("format=gbrap,premultiply=inplace=1");
+      chain.push(x.type === "alert" ? `scale=w=if(lte(iw\\,1)\\,1\\,${bw}):h=if(lte(ih\\,1)\\,1\\,${bh}):eval=frame:flags=bilinear` : `scale=${bw}:${bh}:flags=bilinear:${TO_709}`);
+      if (still) chain.push("unpremultiply=inplace=1");
       const vf = vfChain(x, `${tag}v${n}`);
       chain.push(...vf);
       if (x.flip) chain.push("hflip");
@@ -342,13 +392,13 @@ function sceneGraph(c, fps, w, h, T = null) {
       if (x.rot) { const a = f4((x.rot * Math.PI) / 180); chain.push(`rotate=${a}:c=none:ow=rotw(${a}):oh=roth(${a})`); }
       if (x.opacity < 100 && x.type !== "alert") chain.push(`colorchannelmixer=aa=${f4(x.opacity / 100)}`);
       if (x === bottom) {
-        parts.push(`${head}${chain.join(",")},format=yuva420p,format=yuv420p[${out}]`);
+        parts.push(`${head}${chain.join(",")}${vf.length ? `,scale=${TO_709}` : ""},format=yuv420p[${out}]`);
         last = out; n++;
         continue;
       }
       parts.push(`${head}${chain.join(",")}[${tag}s${n}]`);
       const [ow, oh] = x.type === "alert" ? [bw, bh] : ["w", "h"];
-      parts.push(`[${last}][${tag}s${n}]overlay=x=${f4(W * (b.x + b.w / 2))}-${ow}/2:y=${f4(H * (b.y + b.h / 2))}-${oh}/2:eof_action=pass[${out}]`);
+      parts.push(`[${last}][${tag}s${n}]overlay=x=${f4(W * (b.x + b.w / 2))}-${ow}/2:y=${f4(H * (b.y + b.h / 2))}-${oh}/2:eof_action=${x.type === "image" ? "repeat" : "pass"}[${out}]`);
       last = out; n++;
     }
     return { parts, last };
@@ -385,36 +435,77 @@ function mixOf(c) {
   const m = c.s.mix && typeof c.s.mix === "object" ? c.s.mix : (c.s.mix = {});
   const part = (key, on) => {
     const x = m[key] && typeof m[key] === "object" ? m[key] : (m[key] = { on });
-    x.on = !!x.on; x.vol = clamp(Math.round(num(x.vol, 100)), 0, 150);
-    fxOf(x); x.mon = !!x.mon;
+    x.on = !!x.on; x.vol = clamp(num(x.vol, 100), 0, 150);
+    fxOf(x); x.mon = !!x.mon; x.muted = !!x.muted;
     return x;
   };
   part("desktop", c.s.audio !== false && g.desktop_audio !== false).device = String(m.desktop.device || "");
   part("mic", c.s.audio !== false && !!g.mic).device = String(m.mic.device || "");
   part("game", true); part("discord", true);
-  const item = (x, key) => { const o = { [key]: String((x && x[key]) || ""), on: !x || x.on !== false, vol: clamp(Math.round(num(x && x.vol, 100)), 0, 150), fx: x && x.fx, mon: !!(x && x.mon) }; fxOf(o); return o; };
+  const item = (x, key) => { const o = { [key]: String((x && x[key]) || ""), on: !x || x.on !== false, vol: clamp(num(x && x.vol, 100), 0, 150), fx: x && x.fx, mon: !!(x && x.mon), muted: !!(x && x.muted) }; fxOf(o); return o; };
   if (!Array.isArray(m.apps)) m.apps = m.app && m.app.exe ? [{ exe: m.app.exe, on: !!m.app.on, vol: m.app.vol }] : [];
   delete m.app;
   m.apps = m.apps.slice(0, 8).map((x) => item(x, "exe"));
   m.inputs = (Array.isArray(m.inputs) ? m.inputs : []).slice(0, MAX_INPUTS).map((x) => ({ ...item(x, "device"), out: !!(x && x.out) }));
   m.mic.ptt = !!m.mic.ptt;
   const mo = m.monitor && typeof m.monitor === "object" ? m.monitor : (m.monitor = {});
-  mo.device = String(mo.device || ""); mo.vol = clamp(Math.round(num(mo.vol, 100)), 0, 150);
+  mo.device = String(mo.device || ""); mo.vol = clamp(num(mo.vol, 100), 0, 150);
   return m;
 }
-const FX_DEF = { denoise: false, gate: false, gate_db: -45, comp: false, comp_db: -18, comp_ratio: 4, limit: false, limit_db: -1, delay_ms: 0 };
+/* A volume is kept in percent, 100 is 0 dB. The fader's way is its cube root, a curve that OBS has too: fine steps where
+   it is quiet. 200 is 0 dB, the end is 150 %. */
+const FADER_TOP = 229;
+const faderVol = (at) => Math.min(150, +(100 * (at / 200) ** 3).toPrecision(5));
+const volDb = (vol) => (vol > 0 ? `${(Math.round(200 * Math.log10(vol / 100)) / 10).toFixed(1)} dB` : "-inf dB");
+const faderHtml = (path, vol, off, cls = "") => `<input class="range${cls}" type="range" min="0" max="${FADER_TOP}" step="1" data-fader="${esc(path)}" value="${Math.round(200 * Math.cbrt(vol / 100))}" aria-valuetext="${volDb(vol)}"${off ? " disabled" : ""}>`;
+const faderRow = (path, vol, off) => `${faderHtml(path, vol, off, " st-vol")}<span class="range-val" data-db>${volDb(vol)}</span>`;
+let faderTimer = 0;
+function faderMove(c, el, done) {
+  const keys = el.dataset.fader.split("."), key = keys.pop(), x = keys.reduce((o, k) => o && o[k], c.s);
+  if (!x) return;
+  x[key] = faderVol(+el.value);
+  const text = volDb(x[key]), label = el.closest(".st-strip, .ctl").querySelector("[data-db]");
+  el.setAttribute("aria-valuetext", text);
+  if (label) label.textContent = text;
+  if (!done) { faderTimer = faderTimer || setTimeout(() => { faderTimer = 0; pushAudio(c); }, 50); return; }
+  const doc = el.ownerDocument, same = () => [...doc.querySelectorAll(`[data-fader="${el.dataset.fader}"]`)], i = doc.activeElement === el ? same().indexOf(el) : -1;
+  c.save(); c.render();
+  if (i >= 0) same()[i]?.focus({ preventScroll: true });
+}
+for (const type of ["input", "change"]) document.addEventListener(type, (e) => { if (e.target.dataset && "fader" in e.target.dataset) faderMove(ctx, e.target, type === "change"); });
+const FX_DEF = { mono: false, denoise: false, gain_db: 0, gate: false, gate_db: -45, comp: false, comp_db: -18, comp_ratio: 4, limit: false, limit_db: -1, delay_ms: 0 };
 function fxOf(x) {
   const f = x.fx && typeof x.fx === "object" ? x.fx : (x.fx = {});
   for (const [k, v] of Object.entries(FX_DEF)) if (typeof f[k] !== typeof v) f[k] = v;
+  f.gain_db = clamp(num(f.gain_db, 0), -30, 30);
   f.gate_db = clamp(Math.round(num(f.gate_db, -45)), -80, 0);
   f.comp_db = clamp(Math.round(num(f.comp_db, -18)), -60, 0);
   f.comp_ratio = clamp(num(f.comp_ratio, 4), 1, 20);
   f.limit_db = clamp(num(f.limit_db, -1), -30, 0);
-  f.delay_ms = clamp(Math.round(num(f.delay_ms, 0)), 0, 2000);
+  f.delay_ms = clamp(Math.round(num(f.delay_ms, 0)), -150, 2000);
   return f;
 }
-const fxCount = (x) => { const f = fxOf(x); return [f.denoise, f.gate, f.comp, f.limit, f.delay_ms > 0].filter(Boolean).length; };
+const fxCount = (x) => { const f = fxOf(x); return [f.mono, f.denoise, f.gain_db !== 0, f.gate, f.comp, f.limit, f.delay_ms !== 0].filter(Boolean).length; };
+/** The monitor plays on an output that is recorded: videos and alerts come into the mix with it, and the rest is not played there (`monitor_mix` in live.rs). */
+function monitorRecorded(c) {
+  const m = mixOf(c), outs = (audioDevs && audioDevs.outputs) || [], usual = (outs.find((o) => o.default) || {}).name || "";
+  const real = (d) => (outs.some((o) => o.name === d) ? d : usual), heard = (x) => x.on && !x.muted && x.vol > 0;
+  return m.monitor.vol > 0 && [m.desktop, ...mixInputs(m).filter((x) => x.out)].some((x) => heard(x) && real(x.device) === real(m.monitor.device));
+}
+/** Once, for who listened to a capture card or a microphone this way until 2.7.7: it was in the recording twice, and is silent there now. */
+function monitorTell(c) {
+  const m = mixOf(c);
+  if (c.s.mon_told || !(audioDevs && audioDevs.outputs.length) || document.visibilityState === "hidden" || ![m.mic, ...mixInputs(m)].some((x) => x.on && !x.muted && x.mon) || !monitorRecorded(c)) return;
+  c.s.mon_told = true;
+  c.save();
+  c.flash(t("Monitoring plays only videos and alerts now, because Desktop audio records the same device. Pick another device in Settings, under Audio."), true);
+}
 let pttDown = false;
+/** "Off" is no mute: with desktop audio off its programs are heard one by one. */
+const isMuted = (x, key = "on") => !x[key] || !!x.muted;
+function turnMute(x, key = "on") {
+  if (isMuted(x, key)) { x[key] = true; x.muted = false; } else x.muted = true;
+}
 const separate = (c) => recOpts(c).tracks === "separate";
 /** The programs that Glint's Audio settings give a track of their own beside Desktop, as in a clip. */
 function ownParts(c) {
@@ -450,14 +541,14 @@ function mixInputs(m) {
   return m.inputs.filter((x, i) => x.device && (on.some((y) => same(x, y)) ? on.find((y) => same(x, y)) === x : m.inputs.findIndex((y) => same(x, y)) === i));
 }
 function audioSpec(c) {
-  const m = mixOf(c), one = (x, on = x.on) => ({ on, gain: x.vol / 100, fx: { ...fxOf(x) } });
+  const m = mixOf(c), one = (x, on = x.on) => ({ on, muted: x.muted, gain: x.vol / 100, fx: { ...fxOf(x) } });
   const split = !m.desktop.on, own = ownParts(c), apps = [];
   if (split && m.discord.on) for (const exe of discord) apps.push({ exe, ...one(m.discord) });
   if (split) for (const a of mixApps(m)) apps.push({ exe: a.exe, ...one(a) });
-  for (const x of own) for (const exe of x.parts) if (exe !== "game") apps.push({ exe, on: true, gain: x.gain, own: true });
+  for (const x of own) for (const exe of x.parts) if (exe !== "game") apps.push({ exe, on: true, muted: m.desktop.muted, gain: x.gain, own: true });
   const ownGame = own.find((x) => x.parts[0] === "game");
   const inputs = mixInputs(m).map((x) => ({ device: x.device, out: x.out, ...one(x) }));
-  const media = shown(c).filter((x) => x.type === "video" && x.file).map((x) => ({ id: x.id, file: x.file, on: x.sound, gain: x.vol / 100, loop: x.loop }));
+  const media = shown(c).filter((x) => x.type === "video" && x.file).map((x) => ({ id: x.id, file: x.file, on: x.sound, muted: !!x.muted, gain: x.vol / 100, loop: x.loop }));
   for (const x of alertSounds) media.push({ id: x.id, file: x.file, on: true, gain: x.gain, loop: false });
   const mon = [];
   if (m.desktop.mon && m.desktop.on) mon.push("desktop");
@@ -469,7 +560,7 @@ function audioSpec(c) {
   for (const x of shown(c)) if (x.type === "video" && x.mon) mon.push(`media:${x.id}`);
   for (const x of alertSounds) mon.push(`media:${x.id}`);
   const monitor = { device: m.monitor.device, gain: m.monitor.vol / 100, parts: mon };
-  return { desktop: { ...one(m.desktop), device: m.desktop.device }, mic: { ...one(m.mic, m.mic.on && (!m.mic.ptt || pttDown)), device: m.mic.device }, game: ownGame ? { on: true, gain: ownGame.gain, own: true } : one(m.game, split && m.game.on), web: { on: split && shown(c).some((x) => x.type === "web"), gain: 1 }, apps, inputs, media, monitor };
+  return { desktop: { ...one(m.desktop), device: m.desktop.device }, mic: { ...one(m.mic), fx: { ...fxOf(m.mic), mono: m.mic.fx.mono || !!c.glint.settings.mic_mono }, closed: m.mic.ptt && !pttDown, device: m.mic.device }, game: ownGame ? { on: true, muted: m.desktop.muted, gain: ownGame.gain, own: true } : one(m.game, split && m.game.on), web: { on: split && shown(c).some((x) => x.type === "web"), gain: 1 }, apps, inputs, media, monitor };
 }
 function syncWindow(c) {
   const w = (wins || []).find((x) => x.hwnd === c.s.window_hwnd);
@@ -524,13 +615,18 @@ function recSize(c) {
   return { w: even((w * r.height) / h), h: even(r.height) };
 }
 let recPic = false;
-function recEncArgs(c, i) {
-  const r = recOpts(c), enc = recEncoder(c), s = `:v:${i}`, cd = r.codec, cbr = r.rc === "cbr";
+/** As OBS: at a bitrate that is short, more of it goes to dark and even areas, and a pass at a quarter of the size finds out where. */
+const NV_EVEN = (s) => [`-spatial-aq${s}`, "1", `-aq-strength${s}`, "8"];
+const NV_BITS = (s) => [...NV_EVEN(s), `-multipass${s}`, "qres"];
+/** Bits go where steps would show, in dark and smooth places. A level or two higher, an H.264 file is as large as without it and looks better. HEVC gains little and grows (tools/encoder-lab.js). */
+const nvQuality = (s, cd, cq) => (cd === "h264" ? [`-cq${s}`, String(Math.min(51, cq + (cq > 22 ? 1 : 2))), ...NV_EVEN(s)] : [`-cq${s}`, String(cq)]);
+function recEncArgs(c, i, enc = recEncoder(c)) {
+  const r = recOpts(c), s = `:v:${i}`, cd = r.codec, cbr = r.rc === "cbr";
   const rate = (k) => [`-b${s}`, `${k}k`, `-maxrate${s}`, `${k}k`, `-bufsize${s}`, `${k * 2}k`];
-  if (enc === "nvenc") return [`-c${s}`, `${cd}_nvenc`, `-preset${s}`, "p5", `-tune${s}`, "hq", `-bf${s}`, "0", ...(cbr ? [`-rc${s}`, "cbr", ...rate(r.kbps)] : [`-rc${s}`, "vbr", `-cq${s}`, String(r.cq), `-b${s}`, "0"]), `-forced-idr${s}`, "1"];
+  if (enc === "nvenc") return [`-c${s}`, `${cd}_nvenc`, `-preset${s}`, "p5", `-tune${s}`, "hq", ...(cd === "h264" ? [`-profile${s}`, "high"] : []), `-bf${s}`, "0", ...(cbr ? [`-rc${s}`, "cbr", ...NV_BITS(s), ...rate(r.kbps)] : [`-rc${s}`, "vbr", ...nvQuality(s, cd, r.cq), `-b${s}`, "0"]), `-forced-idr${s}`, "1"];
   if (enc === "amf") {
     const q = String(r.cq);
-    return [`-c${s}`, `${cd}_amf`, `-usage${s}`, "transcoding", `-quality${s}`, "quality", `-bf${s}`, "0", ...(cbr ? [`-rc${s}`, "cbr", ...rate(r.kbps)] : [`-rc${s}`, "cqp", `-qp_i${s}`, q, `-qp_p${s}`, q])];
+    return [`-c${s}`, `${cd}_amf`, `-usage${s}`, "transcoding", `-quality${s}`, "balanced", ...(cd === "h264" ? [`-profile${s}`, "high"] : []), `-bf${s}`, "0", ...(cbr ? [`-rc${s}`, "cbr", ...rate(r.kbps)] : [`-rc${s}`, "cqp", `-qp_i${s}`, q, `-qp_p${s}`, q])];
   }
   if (enc === "qsv") return [`-c${s}`, `${cd}_qsv`, `-preset${s}`, "medium", `-bf${s}`, "0", ...(cbr ? rate(r.kbps) : [`-global_quality${s}`, String(r.cq)])];
   const lib = cd === "hevc" ? "libx265" : "libx264";
@@ -576,12 +672,14 @@ function recordArgs(c) {
 }
 const recordSpec = (c) => ({ record: recordArgs(asBegun(c)), record_folder: recFolder(c), record_ext: recOpts(c).format, record_tracks: recTracks(c) });
 const outArgs = (url, tall) => [...sendIn(`1:i:${tall ? PIC.tall : PIC.wide}`), "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-output_ts_offset", "-{offset}", "-f", "flv", url];
-function streamEncArgs(enc, sfx, rates) {
+/** `light`: more pixels a second than a small graphics card encodes well beside a game. */
+function streamEncArgs(enc, sfx, rates, light = false) {
   const o = (k) => `-${k}${sfx}`;
-  if (enc === "nvenc") return [o("c:v").replace(":v:v", ":v"), "h264_nvenc", o("preset"), "p4", o("tune"), "hq", o("bf"), "0", o("rc"), "cbr", ...rates, o("forced-idr"), "1"];
-  if (enc === "amf") return [o("c:v").replace(":v:v", ":v"), "h264_amf", o("usage"), "transcoding", o("quality"), "speed", o("bf"), "0", o("rc"), "cbr", ...rates];
+  if (enc === "nvenc") return [o("c:v").replace(":v:v", ":v"), "h264_nvenc", o("preset"), "p4", o("tune"), "hq", o("profile"), "high", o("bf"), "0", o("rc"), "cbr", ...NV_BITS(sfx), ...rates, o("forced-idr"), "1"];
+  if (enc === "amf") return [o("c:v").replace(":v:v", ":v"), "h264_amf", o("usage"), "transcoding", o("quality"), light ? "speed" : "balanced", o("profile"), "high", o("bf"), "0", o("rc"), "cbr", ...rates];
   if (enc === "qsv") return [o("c:v").replace(":v:v", ":v"), "h264_qsv", o("preset"), "veryfast", o("bf"), "0", ...rates];
-  return [o("c:v").replace(":v:v", ":v"), "libx264", o("preset"), "veryfast", o("tune"), "zerolatency", o("pix_fmt"), "yuv420p", ...rates];
+  // No extra keyframes at hard cuts: the platforms cut the stream into pieces at the keyframes.
+  return [o("c:v").replace(":v:v", ":v"), "libx264", o("preset"), "veryfast", o("tune"), "zerolatency", o("x264-params"), "scenecut=0", o("pix_fmt"), "yuv420p", ...rates];
 }
 function firstPictureOnTime(fps) {
   const waited = "eq(N,0)*gt(NEXT_PTS,PTS)", shift = `max(0,NEXT_PTS-PTS-1/(${fps}*TB))`;
@@ -589,14 +687,14 @@ function firstPictureOnTime(fps) {
 }
 /** A plain dark picture made by the processor alone, for as long as the real one fails while live. */
 function standInOf(c, wide, T, R, fps, rfps, only) {
-  const card = (w, h, f, out) => `color=c=0x16181d:s=${w}x${h}:r=${f},realtime,format=yuv420p,settb=1/90000,${STAMP}[${out}]`;
+  const card = (w, h, f, out) => `color=c=0x16181d:s=${w}x${h}:r=${f},realtime,scale=${TO_709},format=yuv420p,${AS_709},settb=1/90000,${STAMP}[${out}]`;
   const list = [!only && [PIC.wide, wide.w, wide.h, fps, wide.kbps], T && [PIC.tall, T.w, T.h, fps, T.kbps], R && [PIC.rec, R.w, R.h, rfps, 8000]].filter(Boolean);
   const a = ["-hide_banner", "-loglevel", "error", "-nostats", "-nostdin", "-filter_complex", list.map(([, w, h, f], i) => card(w, h, f, `c${i}`)).join(";")];
   list.forEach((_, i) => a.push("-map", `[c${i}]`));
   // A recording keeps its codec: its file has room for one only.
   list.forEach(([id, , , , k], i) => a.push(...(id === PIC.rec && recOpts(c).codec === "hevc"
-    ? [`-c:v:${i}`, "libx265", `-preset:v:${i}`, "ultrafast", `-bf:v:${i}`, "0", `-pix_fmt:v:${i}`, "yuv420p", ...rateArgs(`:v:${i}`, k)]
-    : streamEncArgs("x264", `:v:${i}`, rateArgs(`:v:${i}`, k)))));
+    ? [`-c:v:${i}`, "libx265", `-preset:v:${i}`, "ultrafast", `-bf:v:${i}`, "0", `-pix_fmt:v:${i}`, "yuv420p", ...rateArgs(`:v:${i}`, k, id)]
+    : streamEncArgs("x264", `:v:${i}`, rateArgs(`:v:${i}`, k, id)))));
   list.forEach(([id], i) => a.push("-streamid", `${i}:${id}`));
   return [...a, ...keyframes(fps), ...tsOut(fps)];
 }
@@ -614,11 +712,13 @@ const STAMP = `setpts='${[
   "st(3,min(ld(3),ld(1)))", "st(1,min(ld(3),ld(4)))",
   "st(0,if(lt(ld(1),ld(0)),ld(1),ld(0)+(ld(1)-ld(0))*0.2))", "PTS+ld(0)",
 ].join(";")}'`;
-const rateArgs = (sfx, k) => [`-b${sfx}`, `{kbps:${k}}k`, `-maxrate${sfx}`, `{kbps:${k}}k`, `-bufsize${sfx}`, `{kbps:${k * 2}}k`];
+// A buffer of one second, not more: the upload has to carry what a burst takes from it.
+const rateArgs = (sfx, k, id) => ["b", "maxrate", "bufsize"].flatMap((o) => [`-${o}${sfx}`, `{kbps@${id}:${k}}k`]);
 const keyframes = (fps) => ["-g", String(fps * KEYFRAME_SECS), "-force_key_frames", `expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+${KEYFRAME_SECS}))`, "-fps_mode", "vfr"];
 const tsOut = (fps) => [...firstPictureOnTime(fps), "-f", "mpegts", "-flush_packets", "1", "-muxdelay", "0", "-muxpreload", "0", "pipe:1"];
-/** `next`: for a run of its own, not a change of the one that lasts now. */
-function specOf(from, sites = [], withRec = recPic, next = false) {
+/** `next`: for a run of its own, not a change of the one that lasts now. `sure`: with everything through the memory, as
+    the spare way for a PC whose graphics card refuses its own pictures. */
+function specOf(from, sites = [], withRec = recPic, next = false, sure = false) {
   const c = next ? from : asBegun(from);
   const enc = encoderOf(c);
   const fps = streamFps(c);
@@ -629,18 +729,21 @@ function specOf(from, sites = [], withRec = recPic, next = false) {
   const only = R && !sites.length;
   const rfps = R ? recFps(c) : fps, cap = only ? rfps : Math.max(fps, rfps);
   const slow = (want) => (want < cap ? `fps=${want},` : "");
-  const scene = plain(c) && !T && !R ? null : sceneGraph(c, cap, w, h, T);
+  // A screen or window that is only recorded, with nothing on it, goes to the encoder as it is captured.
+  const bare = only && !T && plain(c) && !sure;
+  const scene = bare || (plain(c) && !T && !R) ? null : sceneGraph(c, cap, w, h, T);
   const stamp = `settb=1/90000,${STAMP}`;
-  const fade = c.s.transition === "fade" ? `fade=t=in:s=0:n=${Math.max(1, Math.round((fps * fadeMs(c)) / 1000))},` : "";
-  const fmt = (e) => `format=${e === "x264" ? "yuv420p" : "nv12"}`;
+  // Glint fills it in (feeder.rs) where the picture changes to another scene, and leaves it out of every other change.
+  const fade = (rate) => (c.s.transition === "fade" ? `{fade:${Math.max(1, Math.round((rate * fadeMs(c)) / 1000))}:${liveScene(c).id.replace(/[^\w-]/g, "_")}}` : "");
+  const fmt = (e) => `format=${e === "x264" ? "yuv420p" : "nv12"},${AS_709}`;
   const pixfmt = fmt(enc);
   let graph;
-  if (!scene) graph = `{source},${stamp}[v]`;
+  if (!scene) graph = `{source},${stamp}[${bare ? "vr" : "v"}]`;
   else {
-    const recPart = R ? `[${only ? scene.last : "rsrc"}]${slow(rfps)}${fade}${R.w !== w || R.h !== h ? `scale=${R.w}:${R.h},` : ""}${fmt(recEncoder(c))},${stamp}[vr]` : "";
+    const recPart = R ? `[${only ? scene.last : "rsrc"}]${slow(rfps)}${fade(rfps)}${R.w !== w || R.h !== h ? `scale=${R.w}:${R.h},` : ""}${fmt(recEncoder(c))},${stamp}[vr]` : "";
     const head = R && !only ? `[${scene.last}]split[wsrc][rsrc];` : "";
-    const wide = only ? "" : `[${R ? "wsrc" : scene.last}]${slow(fps)}${fade}${pixfmt},${stamp}[v]`;
-    graph = [scene.parts.join(";"), head + [wide, T ? `[${scene.tlast}]${slow(fps)}${fade}${pixfmt},${stamp}[vv]` : "", recPart].filter(Boolean).join(";")].join(";");
+    const wide = only ? "" : `[${R ? "wsrc" : scene.last}]${slow(fps)}${fade(fps)}${pixfmt},${stamp}[v]`;
+    graph = [scene.parts.join(";"), head + [wide, T ? `[${scene.tlast}]${slow(fps)}${fade(fps)}${pixfmt},${stamp}[vv]` : "", recPart].filter(Boolean).join(";")].join(";");
   }
   const tk = +X("tallKbps") || kbps;
   const feed = ["-hide_banner", "-loglevel", "error", "-nostats", "-nostdin"];
@@ -650,14 +753,20 @@ function specOf(from, sites = [], withRec = recPic, next = false) {
   if (!only) { feed.push("-map", "[v]"); ids.push(PIC.wide); }
   if (T) { feed.push("-map", "[vv]"); ids.push(PIC.tall); }
   if (R) { feed.push("-map", "[vr]"); ids.push(PIC.rec); }
+  // `on_cpu`: what Glint takes in place of these arguments where the graphics card's encoder does not work.
+  const on_cpu = [];
+  const encode = (e, args, pic) => { const from = args(e); feed.push(...from); if (e !== "x264") on_cpu.push({ encoder: e, from, to: args("x264"), ...pic }); };
+  const light = w * h * fps > 1920 * 1080 * 60;
   if (!R) {
-    const rates = T ? [...rateArgs(":v:0", kbps), ...rateArgs(":v:1", tk)] : rateArgs(":v", kbps);
-    feed.push(...streamEncArgs(enc, "", rates));
+    const rates = T ? [...rateArgs(":v:0", kbps, PIC.wide), ...rateArgs(":v:1", tk, PIC.tall)] : rateArgs(":v", kbps, PIC.wide);
+    encode(enc, (e) => streamEncArgs(e, "", rates, light || !!T), { width: w, height: h, fps });
   } else {
-    if (!only) feed.push(...streamEncArgs(enc, ":v:0", rateArgs(":v:0", kbps)));
-    if (T) feed.push(...streamEncArgs(enc, ":v:1", rateArgs(":v:1", tk)));
-    feed.push(...recEncArgs(c, ids.length - 1));
+    if (!only) encode(enc, (e) => streamEncArgs(e, ":v:0", rateArgs(":v:0", kbps, PIC.wide), light || !!T), { width: w, height: h, fps });
+    if (T) encode(enc, (e) => streamEncArgs(e, ":v:1", rateArgs(":v:1", tk, PIC.tall), true), { width: T.w, height: T.h, fps });
+    encode(recEncoder(c), (e) => recEncArgs(c, ids.length - 1, e), { width: R.w, height: R.h, fps: rfps });
   }
+  // As in recorder.rs: NVENC turns the capture's own frames into BT.601 and says so, but no more than that.
+  if (!scene && (bare ? recEncoder(c) : enc) === "nvenc") feed.push("-color_primaries", "bt709", "-color_trc", "bt709");
   ids.forEach((id, i) => feed.push("-streamid", `${i}:${id}`));
   feed.push(...keyframes(fps));
   if (R && rfps !== fps) feed.push(`-g:v:${ids.length - 1}`, String(rfps * 2));
@@ -667,7 +776,9 @@ function specOf(from, sites = [], withRec = recPic, next = false) {
   textSent = JSON.stringify(texts);
   const box = alertBox(c), images = box ? { [ALERT_FILE]: alertNow ? alertPng(c, box) : ALERT_IDLE } : {};
   alertClear = !alertNow;
-  return { feed, stand_in, ...(X("line") || {}), source: sourceSpec(c, !!scene, cap), audio: audioSpec(c), idle: !sites.length, outs: sites.length ? X("outs", sites, { wide: { w, h, kbps }, tall: T && { ...T, kbps: tk }, next }) || [] : [], texts, images, record: [], record_folder: recFolder(c) };
+  const source = { ...sourceSpec(c, !!scene, cap), ...(bare ? { width: R.w, height: R.h, encoder: recEncoder(c) } : {}) };
+  const spare = bare ? specOf(from, sites, withRec, next, true) : null;
+  return { feed, on_cpu, stand_in, spare_feed: spare ? spare.feed : [], spare_source: spare ? spare.source : {}, ...(X("line") || {}), source, audio: audioSpec(c), idle: !sites.length, outs: sites.length ? X("outs", sites, { wide: { w, h, kbps }, tall: T && { ...T, kbps: tk }, next }) || [] : [], texts, images, record: [], record_folder: recFolder(c) };
 }
 let textSent = "";
 function pushTexts(c, texts) {
@@ -792,8 +903,8 @@ function alertSound(c, obj) {
   if (!run.running || typeof c.proc.update !== "function") { el.play().catch(() => {}); return; }
   const shot = { id: rid("alertsnd"), file: obj.sound, gain: obj.vol / 100 };
   alertSounds.push(shot);
-  c.proc.update(PROC, { audio: audioSpec(c) }).catch(() => {});
-  const end = (secs) => setTimeout(() => { const i = alertSounds.indexOf(shot); if (i >= 0) alertSounds.splice(i, 1); if (run.running) c.proc.update(PROC, { audio: audioSpec(c) }).catch(() => {}); }, (Math.min(Number.isFinite(secs) ? secs : 15, 120) + 1) * 1000);
+  pushAudio(c);
+  const end = (secs) => setTimeout(() => { const i = alertSounds.indexOf(shot); if (i >= 0) alertSounds.splice(i, 1); pushAudio(c); }, (Math.min(Number.isFinite(secs) ? secs : 15, 120) + 1) * 1000);
   el.addEventListener("loadedmetadata", () => end(el.duration), { once: true });
   el.addEventListener("error", () => end(15), { once: true });
 }
@@ -806,12 +917,12 @@ function pushLive(c) {
   if (!sites) return;
   if (status.running && !sites.length) { stopStream(c); return; }
   const spec = specOf(c, sites);
-  const change = { audio: spec.audio, source: spec.source, feed: spec.feed };
+  const change = { audio: spec.audio, source: spec.source, feed: spec.feed, on_cpu: spec.on_cpu, spare_feed: spec.spare_feed, spare_source: spec.spare_source };
   if (status.running) {
     Object.assign(change, { stand_in: spec.stand_in, ...(X("line") || {}), outs: spec.outs, idle: false });
     X("added", sites);
   }
-  c.proc.update(PROC, change).catch(() => {});
+  tell(c, change).catch(() => {});
 }
 function stopStream(c) {
   if (!run.running) return;
@@ -843,7 +954,7 @@ function take(st) {
   const rec = (run.live && run.live.record) || {};
   if (rec.state !== recWas) {
     if (["starting", "on"].includes(recWas) && rec.state === "done" && rec.file) ctx.flash(t("Recording saved in {folder}", { folder: recFolder(ctx) }));
-    if (rec.state === "failed") ctx.flash(`${t("The recording stopped:")} ${rec.note || ""}`, true);
+    if (rec.state === "failed") window.recFailed(rec);
     // A page that opens while Glint records: the feeds it sends have to keep the recording's picture.
     if (!recWas && run.running && ["starting", "on"].includes(rec.state)) recPic = ownPic(ctx);
     recWas = rec.state || "";
@@ -890,12 +1001,18 @@ async function recStart(c) {
     if (run.running) {
       await webSync(c);
       const change = { ...recordSpec(c), audio: audioSpec(c) };
-      if (ownPic(c)) { recPic = true; const spec = specOf(c, airSites() || [], true); change.feed = spec.feed; change.stand_in = spec.stand_in; change.source = spec.source; }
-      take(await c.proc.update(PROC, change));
+      if (ownPic(c)) { recPic = true; const spec = specOf(c, airSites() || [], true); change.feed = spec.feed; change.on_cpu = spec.on_cpu; change.stand_in = spec.stand_in; change.source = spec.source; change.spare_feed = spec.spare_feed; change.spare_source = spec.spare_source; }
+      take(await tell(c, change));
     } else {
-      if (liveKind(c) === "window" && !+c.s.window_hwnd && !c.s.window_exe) return c.flash(t("Pick the window to show first, under Video"), true);
+      if (liveKind(c) === "window" && !+c.s.window_hwnd && !c.s.window_exe) {
+        // Its key played the start sound.
+        if (!inSight()) c.invoke("record_refused").catch(() => {});
+        return c.flash(t("Pick the window to show first, under Video"), true);
+      }
+      const encoder = autoEncoder(c) && testEncoder(c);
       await freeCams();
       await webSync(c);
+      await encoder;
       recPic = ownPic(c);
       const shape = shapeNow(c);
       take(await c.proc.live(PROC, { ...specOf(c, [], recPic), ...recordSpec(c), pause_clips }));
@@ -904,6 +1021,7 @@ async function recStart(c) {
     recWas = recOf().state || "starting";
     watch(c);
     c.render();
+    monitorTell(c);
   } catch (e) { c.fail(e); }
 }
 function recMark(c) {
@@ -911,14 +1029,19 @@ function recMark(c) {
   if (lrecOn()) { c.invoke("record_marker").then((n) => { lrec.markers = n; c.flash(t("Marker {n} added", { n })); c.render(); barTell(); }).catch(c.fail); return; }
   c.proc.update(PROC, { marker: true }).then((st) => { take(st); c.flash(t("Marker {n} added", { n: recOf().markers || 1 })); c.render(); }).catch(c.fail);
 }
-function pushAudio(c) {
-  if (run.running && typeof c.proc.update === "function") c.proc.update(PROC, { audio: audioSpec(c) }).catch(() => {});
+let told = Promise.resolve();
+/** Changes of the sound go one after the other: side by side the press of push to talk could arrive after its release. */
+const tell = (c, change) => (told = told.catch(() => {}).then(() => c.proc.update(PROC, change)));
+/** `at`: when the key was pressed. The mixer is behind by a moment, and changes the sound of that time. */
+function pushAudio(c, at) {
+  if (run.running && typeof c.proc.update === "function") tell(c, { audio: audioSpec(c), at }).catch(() => {});
 }
-function muteKey(c, key, label) {
+function muteKey(c, key, label, at) {
   const x = mixOf(c)[key];
-  x.on = !x.on;
-  c.save(); c.render(); pushAudio(c);
-  c.flash(x.on ? t("{name} on", { name: label }) : t("{name} muted", { name: label }));
+  turnMute(x);
+  pushAudio(c, at);
+  c.save(); c.render();
+  c.flash(isMuted(x) ? t("{name} muted", { name: label }) : t("{name} on", { name: label }));
 }
 function recStop(c) {
   if (lrecOn()) { c.invoke("record_toggle").then(lrecTake).catch(c.fail); return; }
@@ -928,7 +1051,7 @@ function recStop(c) {
   if (status.running && ownPic(c)) {
     recPic = false;
     const sites = airSites();
-    if (sites && sites.length) { const spec = specOf(c, sites); change.feed = spec.feed; change.stand_in = spec.stand_in; change.source = spec.source; }
+    if (sites && sites.length) { const spec = specOf(c, sites); change.feed = spec.feed; change.on_cpu = spec.on_cpu; change.stand_in = spec.stand_in; change.source = spec.source; change.spare_feed = spec.spare_feed; change.spare_source = spec.spare_source; }
   }
   (status.running ? c.proc.update(PROC, change) : c.proc.stop(PROC)).then((st) => { take(st); c.render(); }).catch(c.fail);
 }
@@ -1057,7 +1180,8 @@ function audioRows(c) {
   const m = mixOf(c), g = c.glint, split = !m.desktop.on;
   if (split) askWindows(c);
   const at = (key) => key.split(".").reduce((o, k) => o[k], m);
-  const vol = (key, off) => `<input class="range st-vol" type="range" min="0" max="150" step="5" data-set="${c.key(`mix.${key}.vol`)}" data-num value="${at(key).vol}"${off ? " disabled" : ""}><span class="range-val">${at(key).vol}%</span>`;
+  const said = (x, hint = "") => (x.on && x.muted ? t("Muted") : hint);
+  const vol = (key, off) => faderRow(`mix.${key}.vol`, at(key).vol, off);
   const fxb = (key, off) => { const n = fxCount(at(key)); return `<button class="st-ib st-fxb${n ? " on" : ""}${fxOpen === key ? " open" : ""}" data-pact="fx-open" data-k="${esc(key)}" title="${esc(t("Filters"))}${n ? ` (${n})` : ""}"${off ? " disabled" : ""}>${ICON.fx}${n ? `<em>${n}</em>` : ""}</button>`; };
   const sw = (key, off) => `${fxb(key, off)}<label class="switch"><input type="checkbox" data-set="${c.key(`mix.${key}.on`)}" ${at(key).on ? "checked" : ""}${off ? " disabled" : ""}><i></i></label>`;
   const pane = (key) => (fxOpen === key && !studio && (!obsPage || rpPane === "settings") ? fxPanelHtml(c, key) : "");
@@ -1067,22 +1191,22 @@ function audioRows(c) {
   const exes = [...new Set([...(wins || []).map((x) => x.exe), ...m.apps.map((x) => x.exe).filter(Boolean)])].filter((x) => !isDiscord(x)).sort((a, b) => a.localeCompare(b));
   const del = (pact, i) => `<button class="st-ib" data-pact="${pact}" data-i="${i}" title="${esc(t("Remove"))}">${ICON.bin}</button>`;
   const inDesk = deskNote(c);
-  const appRow = (a, i) => `<div class="st-part${split ? "" : " off"}">${c.row(t("Program"), !split ? inDesk(a.exe) : "",
+  const appRow = (a, i) => `<div class="st-part${split ? "" : " off"}">${c.row(t("Program"), !split ? inDesk(a.exe) : said(a),
     `<select class="field st-app" data-set="${c.key(`mix.apps.${i}.exe`)}"${split ? "" : " disabled"}><option value="">${esc(t("Pick a program"))}</option>${exes.map((x) => `<option${x === a.exe ? " selected" : ""}>${esc(x)}</option>`).join("")}</select>${vol(`apps.${i}`, !split || !a.on)}${sw(`apps.${i}`, !split)}${del("mix-app-del", i)}`)}</div>${pane(`apps.${i}`)}`;
   const inRow = (x, i) => { const names = (x.out ? audioDevs.outputs : audioDevs.inputs).map((d) => d.name);
-    return c.row(x.out ? t("Audio output capture") : t("Audio input capture"), x.out ? t("What plays on this output") : "", `<select class="field st-app" data-set="${c.key(`mix.inputs.${i}.device`)}"><option value="">${esc(t("Pick a device"))}</option>${[...new Set([...names, ...(x.device ? [x.device] : [])])].map((n) => `<option value="${esc(n)}"${n === x.device ? " selected" : ""}>${esc(names.includes(n) ? n : `${n} (${t("not connected")})`)}</option>`).join("")}</select>${vol(`inputs.${i}`, !x.on)}${sw(`inputs.${i}`)}${del("mix-in-del", i)}`) + pane(`inputs.${i}`); };
+    return c.row(x.out ? t("Audio output capture") : t("Audio input capture"), said(x, x.out ? t("What plays on this output") : ""), `<select class="field st-app" data-set="${c.key(`mix.inputs.${i}.device`)}"><option value="">${esc(t("Pick a device"))}</option>${[...new Set([...names, ...(x.device ? [x.device] : [])])].map((n) => `<option value="${esc(n)}"${n === x.device ? " selected" : ""}>${esc(names.includes(n) ? n : `${n} (${t("not connected")})`)}</option>`).join("")}</select>${vol(`inputs.${i}`, !x.on)}${sw(`inputs.${i}`)}${del("mix-in-del", i)}`) + pane(`inputs.${i}`); };
   const outNames = audioDevs.outputs.map((d) => d.name), mo = m.monitor.device;
-  return c.row(t("Desktop audio"), "", `${dev("desktop", audioDevs.outputs)}${vol("desktop", !m.desktop.on)}${sw("desktop")}`) + pane("desktop")
-    + c.row(t("Microphone"), "", `${dev("mic", audioDevs.inputs)}${vol("mic", !m.mic.on)}${sw("mic")}`) + pane("mic")
+  return c.row(t("Desktop audio"), said(m.desktop), `${dev("desktop", audioDevs.outputs)}${vol("desktop", !m.desktop.on)}${sw("desktop")}`) + pane("desktop")
+    + c.row(t("Microphone"), said(m.mic), `${dev("mic", audioDevs.inputs)}${vol("mic", !m.mic.on)}${sw("mic")}`) + pane("mic")
     + c.row(t("Push to talk"), m.mic.ptt ? t("Set the key on the Keybinds page") : "", c.toggle("mix.mic.ptt"))
-    + part(t("Game audio"), !split ? inDesk("game") : game ? t("Only the sound of {game}", { game }) : t("Only the sound of the game Glint sees"), "game")
-    + part(t("Discord"), !split ? inDesk("discord") : t("Voice chat and Discord's own sounds"), "discord")
+    + part(t("Game audio"), !split ? inDesk("game") : said(m.game, game ? t("Only the sound of {game}", { game }) : t("Only the sound of the game Glint sees")), "game")
+    + part(t("Discord"), !split ? inDesk("discord") : said(m.discord, t("Voice chat and Discord's own sounds")), "discord")
     + m.apps.map(appRow).join("")
     + c.row(t("Other programs"), split ? "" : separate(c) ? t("Programs from Glint's Audio settings get a track of their own") : t("Switch desktop audio off to add programs one by one"), `<button class="btn sm" data-pact="mix-app-add"${split && m.apps.length < 8 ? "" : " disabled"}>${t("Add a program")}</button>`)
     + m.inputs.map(inRow).join("")
     + c.row(t("More inputs"), "", `<button class="btn sm" data-pact="mix-in-add"${m.inputs.length < MAX_INPUTS ? "" : " disabled"}>${t("Add an input")}</button><button class="btn sm" data-pact="mix-out-add"${m.inputs.length < MAX_INPUTS ? "" : " disabled"}>${t("Add an output")}</button>`)
-    + c.row(t("Monitoring"), t("Sources with the headphones button on in the Studio's mixer are heard here while live or recording"),
-      `${c.select("mix.monitor.device", [["", t("Windows default")], ...(mo && !outNames.includes(mo) ? [[mo, `${mo} (${t("not connected")})`]] : []), ...outNames.map((n) => [n, n])])}<input class="range st-vol" type="range" min="0" max="150" step="5" data-set="${c.key("mix.monitor.vol")}" data-num value="${m.monitor.vol}"><span class="range-val">${m.monitor.vol}%</span>`);
+    + c.row(t("Monitoring"), monitorRecorded(c) ? t("Desktop audio records this device too, so only videos and alerts are heard here. Pick another device to hear the rest.") : t("Sources with the headphones button on in the Studio's mixer are heard here while live or recording"),
+      `${c.select("mix.monitor.device", [["", t("Windows default")], ...(mo && !outNames.includes(mo) ? [[mo, `${mo} (${t("not connected")})`]] : []), ...outNames.map((n) => [n, n])])}${faderRow("mix.monitor.vol", m.monitor.vol)}`);
 }
 
 let sel = "", urlShown = ""; // urlShown: the source whose link the player asked to see
@@ -1139,10 +1263,22 @@ const ICON = {
 const pct = (v) => `${+(v * 100).toFixed(3)}%`;
 const nameOf = (x) => x.label || (x.type === "screen" ? { monitor: t("Screen"), game: t("Game"), window: t("Window") }[x.kind || kindOf(ctx)] : x.type === "blur" ? t("Blur") : x.type === "text" ? x.text || t("Text") : x.type === "image" ? x.name || t("Picture") : x.type === "video" ? x.name || t("Video") : x.type === "color" ? t("Colour") : x.type === "chat" ? t("Chat") : x.type === "alert" ? t("Alerts") : x.type === "web" ? webName(x) || t("Browser") : x.device || t("Camera"));
 const webName = (x) => { try { return new URL(x.url).hostname.replace(/^www\./, ""); } catch { return ""; } };
-const boxStyle = (x) => `left:${pct(x.x)};top:${pct(x.y)};width:${pct(x.w)};height:${pct(x.h)};transform:rotate(${x.rot}deg);opacity:${x.opacity / 100}`;
+const placeStyle = (x) => `left:${pct(x.x)};top:${pct(x.y)};width:${pct(x.w)};height:${pct(x.h)};transform:rotate(${x.rot}deg)`;
+const boxStyle = (x) => `${placeStyle(x)};opacity:${x.opacity / 100}`;
+/** The outline and the handles of the selected source: over all sources, whose order stays what is recorded. */
+function selHtml(x) {
+  const handles = x.locked ? "" : [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]].map(([hx, hy]) => `<i class="st-h" data-h="${hx},${hy}" style="left:${50 + hx * 50}%;top:${50 + hy * 50}%"></i>`).join("");
+  return `<div class="st-sel${x.locked ? " locked" : ""}" data-sel="${esc(x.id)}" style="${placeStyle(x)}">${handles}</div>`;
+}
+function selMove(stage, x) {
+  const box = stage.querySelector(".st-src.sel"), frame = stage.querySelector(".st-sel");
+  if (box) box.style.cssText = boxStyle(x);
+  if (frame) frame.style.cssText = placeStyle(x);
+}
 function picStyle(x) {
+  // The whole picture is mirrored around its middle, and the crop is of the picture as it was before.
   const [l, tp, r, b] = x.crop, kw = 1 - l - r, kh = 1 - tp - b;
-  return `width:${pct(1 / kw)};height:${pct(1 / kh)};left:${pct(-l / kw)};top:${pct(-tp / kh)}`;
+  return `width:${pct(1 / kw)};height:${pct(1 / kh)};left:${pct(-(x.flip ? r : l) / kw)};top:${pct(-(x.vflip ? b : tp) / kh)}`;
 }
 let camAsking = null;
 let camSkipped = false;
@@ -1299,7 +1435,7 @@ function movBind() {
 function movWant(c) {
   const box = movBox();
   // Only `feed`'s timer keeps a preview alive, and it rests while the window is hidden.
-  if (!box || !feedTimer) return;
+  if (!box || !feedTimer || movRests()) return;
   const want = { monitor: monitorOf(c).index, fps: previewFps(c), w: box.inlineSize, h: box.blockSize }, key = JSON.stringify(want);
   if (mov && mov.key === key) return;
   if (mov && mov.failed) {
@@ -1367,6 +1503,7 @@ function showShot(pic, of) {
   if (shot) shot.close();
   shot = pic; shotOf = of;
   paintShot();
+  if (nat && nat.leaving) natStop(feedCtx);
 }
 /** Another monitor is black until its first picture. */
 function dropShot(c) {
@@ -1405,11 +1542,298 @@ function movKeep(c, me) {
     if (me.got) movStop(c); else { me.failed = true; movEnd(me, c); }
   }).catch(() => {});
 }
+/* ---------- the screen drawn by Glint, below the page ----------
+   src-tauri/src/stage draws the screen under a page that is see-through there. `nat` is that picture while Rust has one.
+   Where Rust cannot, or the scene needs what it cannot draw, the pictures above (mov) go on. */
+const NAT_SLOW_MS = 1500, NAT_AGAIN_MS = 1000, NAT_PAINTED_MS = 200;
+/** Farther than any window reaches, in CSS pixels. */
+const NAT_FAR = 9e4;
+let nat = null, natNo = false, natLost = false, natSeq = 0, natOddAt = -Infinity, natQueue = Promise.resolve();
+/** The pictures above rest while Rust draws, or is about to. */
+const movRests = () => !!nat && !nat.leaving && (nat.open > 0 || (!mov && performance.now() - nat.t0 < NAT_SLOW_MS));
+
+/** The colours of vfSvg and the opacity over black as one matrix, in vfSvg's own places after the point. `cut`: gamma is no
+    matrix, and neither is an opacity after what vfSvg cuts off at black and white. */
+function natColour(x) {
+  const own = x.vf && x.vf.cc ? vfMatrix(x.vf).map((row) => row.map((v) => +f4(v))) : [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]], o = x.opacity / 100;
+  const over = own.some(([r, g, b, more]) => more + Math.min(0, r) + Math.min(0, g) + Math.min(0, b) < -0.002 || more + Math.max(0, r) + Math.max(0, g) + Math.max(0, b) > 1.002);
+  return { cut: !!(x.vf && x.vf.cc && x.vf.gamma !== 100) || (o < 1 && over), rows: own.map((row) => { const [r, g, b, more] = row.map((v) => +(v * o).toFixed(6)); return [r, g, b, 0, more]; }) };
+}
+
+/** To whole screen pixels, as the browser does when it paints a box: it counts in parts of 1/64. */
+const natWhole = (v) => Math.round(Math.round(v * 64) / 64);
+function natPx(r) {
+  const k = devicePixelRatio, x = natWhole(r.left * k), y = natWhole(r.top * k);
+  return { x, y, w: Math.max(1, natWhole(r.right * k) - x), h: Math.max(1, natWhole(r.bottom * k) - y), turn: 0 };
+}
+/** The box of a source. `inner`: the stage without its border. The browser puts the corner of a turned box, as it lay unturned, on a whole pixel. */
+function natBox(el, x, inner) {
+  const r = el.getBoundingClientRect(), k = devicePixelRatio;
+  if (!x.rot) return natPx(r);
+  const w = x.w * inner.width * k, h = x.h * inner.height * k;
+  return { x: natWhole(((r.left + r.right) * k - w) / 2), y: natWhole(((r.top + r.bottom) * k - h) / 2), w, h, turn: x.rot };
+}
+/** The same in whole pixels, around the same middle. */
+function natQuad(box) {
+  const w = Math.max(1, Math.round(box.w)), h = Math.max(1, Math.round(box.h));
+  return { x: box.x + (box.w - w) / 2, y: box.y + (box.h - h) / 2, w, h, turn: box.turn };
+}
+const natTurn = ([x, y], degrees, [cx, cy]) => { const a = (degrees * Math.PI) / 180, dx = x - cx, dy = y - cy; return [cx + dx * Math.cos(a) - dy * Math.sin(a), cy + dx * Math.sin(a) + dy * Math.cos(a)]; };
+const natCorners = ({ x, y, w, h, turn }) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map((p) => (turn ? natTurn(p, turn, [x + w / 2, y + h / 2]) : p));
+/** For each edge of `a`, how far inside it the corners of `b` lie, in pixels. */
+const natInside = (a, b) => a.map(([x0, y0], i) => { const [x1, y1] = a[(i + 1) % a.length], long = Math.hypot(x1 - x0, y1 - y0); return b.map(([x, y]) => ((x1 - x0) * (y - y0) - (y1 - y0) * (x - x0)) / long); });
+const natHolds = (a, b) => natInside(a, b).flat().every((d) => d > -0.75);
+const natTouch = (a, b) => ![...natInside(a, b), ...natInside(b, a)].some((edge) => edge.every((d) => d < 0.25));
+/** A stage without its border (`inner`), or `more` screen pixels wider. */
+function natOutline(inner, radius, more = 0) {
+  const { x, y, w, h } = natPx(inner), round = Math.max(0, radius * devicePixelRatio) + more, out = [];
+  const l = x - more + round, t = y - more + round, right = x + w + more - round, bottom = y + h + more - round;
+  for (const [cx, cy, from] of [[l, t, 180], [right, t, 270], [right, bottom, 0], [l, bottom, 90]])
+    for (let i = 0; i <= 6; i++) { const a = ((from + i * 15) * Math.PI) / 180; out.push([cx + round * Math.cos(a), cy + round * Math.sin(a)]); }
+  return out;
+}
+/** What two shapes have in common, both without dents and clockwise. */
+function natCommon(shape, by) {
+  let left = shape;
+  by.forEach((a, i) => {
+    const b = by[(i + 1) % by.length], side = ([x, y]) => (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]), next = [];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-6) return;
+    left.forEach((p, n) => {
+      const last = left[(n + left.length - 1) % left.length], d = side(p), e = side(last);
+      if ((d >= 0) !== (e >= 0)) next.push([last[0] + ((p[0] - last[0]) * e) / (e - d), last[1] + ((p[1] - last[1]) * e) / (e - d)]);
+      if (d >= 0) next.push(p);
+    });
+    left = next;
+  });
+  return left;
+}
+const natBlurOf = (el) => { const m = /blur\(([\d.]+)px\)/.exec(getComputedStyle(el).backdropFilter); return m ? +m[1] : 0; };
+const natPaints = (css) => !/^rgba\(.*, 0\)$|\/ 0\)$/.test(css.backgroundColor) || css.backgroundImage !== "none";
+/** Everything the stages stand in, from the page's body on. */
+function natAround(els) {
+  const all = new Set();
+  for (const el of els) for (let e = el.parentElement; e && e !== document.documentElement; e = e.parentElement) all.add(e);
+  return [...all];
+}
+/** Whether a theme does something to the stage's surroundings that no hole goes through. */
+function natOddLook(els) {
+  if (natPaints(getComputedStyle(document.documentElement))) return true;
+  return natAround(els).some((e) => {
+    const css = getComputedStyle(e);
+    if (css.opacity !== "1" || css.transform !== "none" || css.mixBlendMode !== "normal" || [css.filter, css.backdropFilter, css.maskImage].some((v) => v && v !== "none")) return true;
+    return ["::before", "::after"].some((part) => {
+      const p = getComputedStyle(e, part), z = parseInt(p.zIndex, 10) || 0;
+      return !["none", "normal"].includes(p.content) && p.display !== "none" && natPaints(p) && (z < 0 || (z === 0 && part === "::before"));
+    });
+  });
+}
+
+/** What Rust shall show, how the page opens for it, and `odd`: only the pictures above (mov) show this scene as it is. */
+function natScene(c) {
+  const stages = [], looks = [], veils = [...document.querySelectorAll(".st-modal, #modal:not([hidden]), #confirm:not([hidden])")].map(natBlurOf).filter(Boolean);
+  const on = stagesOn(c).filter((s) => s.el.querySelector("canvas[data-shot]")), k = devicePixelRatio, monitor = monitorOf(c).id || "";
+  let odd = !monitor || natOddLook(on.map((s) => s.el));
+  for (const s of on) {
+    const css = getComputedStyle(s.el), border = parseFloat(css.borderLeftWidth) || 0, box = s.el.getBoundingClientRect();
+    const inner = { left: box.left + border, top: box.top + border, right: box.right - border, bottom: box.bottom - border, width: box.width - 2 * border, height: box.height - 2 * border };
+    const of = new Map(editList(c, s.sc, s.edit).map((x) => [x.id, x]));
+    const all = [...s.el.querySelectorAll(":scope > .st-src")].map((el) => ({ el, x: of.get(el.dataset.src) })).filter((v) => v.x).map((v) => ({ ...v, box: natBox(v.el, v.x, inner) }));
+    const at = all.findIndex((v) => v.x.type === "screen"), { x } = all[at], quad = natQuad(all[at].box), area = natCorners(quad), colour = natColour(x), blurs = [], soft = [];
+    const near = all.map((v, i) => ({ ...v, i, area: natCorners(v.box) })).filter((v) => v.i !== at && natTouch(area, v.area)), under = near.filter((v) => v.i < at);
+    odd ||= colour.cut || (x.opacity < 100 && under.length > 0);
+    for (const v of near) {
+      if (v.i < at || v.x.type !== "blur") continue;
+      const r = v.el.getBoundingClientRect(), part = natPx({ left: Math.max(r.left, inner.left), top: Math.max(r.top, inner.top), right: Math.min(r.right, inner.right), bottom: Math.min(r.bottom, inner.bottom) });
+      if (r.right <= inner.left || r.left >= inner.right || r.bottom <= inner.top || r.top >= inner.bottom) continue;
+      const seen = natCorners(part), whole = natHolds(area, seen) && !near.some((o) => o.i > at && o.i < v.i && o.x.type !== "blur" && natTouch(seen, o.area));
+      blurs.push({ quad: part, sigma: +((sigmaOf(v.x) / canvasOf(c, s.edit).w) * inner.width * k).toFixed(3) });
+      if (whole) soft.push(v.el); else odd = true;
+    }
+    for (const v of veils) blurs.push({ quad, sigma: +(v * k).toFixed(3) });
+    stages.push({ quad, clip: natPx(inner), crop: x.crop.map((v) => +v.toFixed(5)), flip: [x.flip, x.vflip], colour: colour.rows, blurs, seen: box.width > 0 && box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth });
+    const radius = parseFloat(css.borderTopLeftRadius) || 0;
+    // `behind`, the hole in what lies under the stage, is wider: the soft edges of many layers would add up in the corners.
+    looks.push({ el: s.el, box, radius, outline: natOutline(inner, radius - border), behind: natOutline(inner, radius - border, border * k * 0.75), area, under: under.map((v) => ({ el: v.el.querySelector(".st-pic"), box: v.box })), soft });
+  }
+  return { scene: { monitor, fps: previewFps(c), stages }, looks, odd };
+}
+
+/* The hole. What an element of the page paints behind the stage goes to a plate of its own below it, which can be cut
+   without cutting the things that lie over the picture; the element itself is hidden, its children are not. */
+const natPlates = new Map(), natCuts = new Map();
+let natMarks = new Map();
+/** Leaves out `areas` (corners in screen pixels) of what `el` paints. */
+function natCut(el, areas, turned = null) {
+  const k = devicePixelRatio, r = turned ? null : el.getBoundingClientRect();
+  const mid = turned && [turned.x + turned.w / 2, turned.y + turned.h / 2], from = turned ? [turned.x, turned.y] : [r.left * k, r.top * k];
+  const own = (p) => { const [x, y] = turned ? natTurn(p, -turned.turn, mid) : p; return `${+((x - from[0]) / k).toFixed(4)} ${+((y - from[1]) / k).toFixed(4)}`; };
+  const path = `path(evenodd, "M-${NAT_FAR} -${NAT_FAR}H${NAT_FAR}V${NAT_FAR}H-${NAT_FAR}Z${areas.map((a) => (a.length ? `M${a.map(own).join("L")}Z` : "")).join("")}")`;
+  if (natCuts.get(el) === path) return;
+  natCuts.set(el, path);
+  el.style.clipPath = path;
+}
+function natPlate(of, parent, before) {
+  let plate = natPlates.get(of);
+  if (!plate) {
+    plate = document.createElement("i");
+    plate.className = "st-plate";
+    natPlates.set(of, plate);
+  }
+  // A page that is drawn anew leaves #view and empties it.
+  if (plate.parentNode !== parent) parent.insertBefore(plate, before);
+  return plate;
+}
+function natOpenFor(looks) {
+  const cut = new Set(), marks = new Map(), plates = new Set(), mark = (el, name) => marks.set(el, name);
+  const cutOut = (el, areas, turned) => { cut.add(el); natCut(el, areas, turned); };
+  const holes = looks.map((l) => l.behind);
+  if (looks.length) {
+    const around = natAround(looks.map((l) => l.el)), beside = around.some((e) => e.matches(".st-studio")) ? document.querySelectorAll("#app > :not(#view)") : [];
+    for (const e of around) {
+      const css = getComputedStyle(e);
+      if (!natPlates.has(e) && !natPaints(css)) continue;
+      const plate = natPlate(e, e, e.firstChild);
+      if (e !== document.body) plate.style.margin = ["Top", "Right", "Bottom", "Left"].map((side) => `-${css[`border${side}Width`]}`).join(" ");
+      plates.add(e); mark(e, "natHeld");
+    }
+    for (const e of around) if (plates.has(e)) cutOut(natPlates.get(e), holes);
+    for (const e of [document.getElementById("bd-layer"), ...beside]) if (e) cutOut(e, holes);
+  }
+  for (const l of looks) {
+    const plate = natPlate(l.el, l.el.parentNode, l.el), r = plate.getBoundingClientRect(), at = (v) => parseFloat(v) || 0;
+    plate.classList.add("st-plate-stage");
+    Object.assign(plate.style, { left: `${at(plate.style.left) + l.box.left - r.left}px`, top: `${at(plate.style.top) + l.box.top - r.top}px`, width: `${l.box.width}px`, height: `${l.box.height}px`, borderRadius: `${l.radius}px` });
+    plates.add(l.el); mark(l.el, "natOpen");
+    cutOut(plate, [natCommon(l.outline, l.area)]);
+    for (const u of l.under) cutOut(u.el, [l.area], u.box.turn ? u.box : null);
+    for (const el of l.soft) mark(el, "natSoft");
+  }
+  for (const [el, plate] of natPlates) if (!plates.has(el)) { plate.remove(); natPlates.delete(el); }
+  for (const el of natCuts.keys()) if (!cut.has(el)) { el.style.clipPath = ""; natCuts.delete(el); }
+  for (const [el, name] of natMarks) if (marks.get(el) !== name) delete el.dataset[name];
+  for (const [el, name] of marks) el.dataset[name] = "";
+  natMarks = marks;
+}
+
+/* One place looks where everything is, once in a frame at most: after the layout and before the picture of the page is
+   made. Whatever may move the stage only changes the width of `natBeat`, whose observer is called at that moment. */
+let natBeat = null, natDue = false, natSizes = null, natSized = new WeakSet(), natChanges = null, natToldNow = false, natMore = false;
+function natSoon() {
+  if (natDue || !natBeat) return;
+  natDue = true;
+  natBeat.style.width = natBeat.style.width === "1px" ? "2px" : "1px";
+}
+function natWatch() {
+  if (natBeat) return;
+  natBeat = document.createElement("i");
+  natBeat.className = "st-beat";
+  document.body.append(natBeat);
+  natSizes = new ResizeObserver((list) => {
+    // A second call in the same frame, for a stage alone, leaves the width still to be heard of.
+    if (list.some((e) => e.target === natBeat)) natDue = false;
+    natPlace(feedCtx, true);
+  });
+  natSizes.observe(natBeat);
+  natChanges = new MutationObserver(natSoon);
+  const what = { attributes: true, attributeFilter: ["style", "class", "hidden"], childList: true };
+  natChanges.observe(document.head, { subtree: true, childList: true, characterData: true });
+  natChanges.observe(document.documentElement, { attributes: true });
+  for (const el of document.body.children) if (el !== natBeat) natChanges.observe(el, { ...what, subtree: el.id === "app" });
+  natChanges.observe(document.body, what);
+  for (const [name, more] of [["resize", false], ["scroll", true]]) window.addEventListener(name, natSoon, more);
+}
+function natUnwatch() {
+  if (!natBeat) return;
+  natSizes.disconnect(); natChanges.disconnect(); natBeat.remove();
+  for (const [name, more] of [["resize", false], ["scroll", true]]) window.removeEventListener(name, natSoon, more);
+  natBeat = natSizes = natChanges = null; natDue = false; natSized = new WeakSet();
+}
+
+/** `now`: it is the moment to tell Rust. At any other time only the hole follows the page. */
+function natPlace(c, now = false) {
+  if (nat || !(natNo || natLost)) natStep(c, now);
+  if (natChanges) natChanges.takeRecords();
+}
+function natStep(c, now) {
+  if (natLost || document.hidden || c.s.preview === false || !shotCanvases().length || !movBind()) return natStop(c);
+  const { scene, looks, odd } = natScene(c);
+  if (odd) natOddAt = performance.now();
+  if (nat && nat.scene.monitor !== scene.monitor) natStop(c);
+  if (!nat) { if (performance.now() - natOddAt > NAT_AGAIN_MS) natStart(c, scene); return; }
+  if (odd && !nat.leaving) {
+    if (!nat.open) return natStop(c);
+    nat.leaving = true;
+    movWant(c);
+  }
+  if (natSizes) for (const l of looks) if (!natSized.has(l.el)) { natSized.add(l.el); natSizes.observe(l.el, { box: "device-pixel-content-box" }); }
+  if (JSON.stringify(scene) !== nat.key) {
+    if (!now) natSoon();
+    else if (natToldNow) natMore = true;
+    else {
+      // The place where a second stage appears has no picture yet.
+      if (scene.stages.length > nat.scene.stages.length) { nat.open = Math.min(nat.open, nat.scene.stages.length); nat.from = natSeq + 1; }
+      natSet(nat, scene);
+      c.stage.scene({ seq: nat.seq, ...scene }).catch(() => {});
+      natToldNow = true;
+      requestAnimationFrame(() => { natToldNow = false; if (natMore) { natMore = false; natSoon(); } });
+    }
+  }
+  natOpenFor(looks.slice(0, Math.min(nat.open, nat.scene.stages.length)));
+}
+const natSet = (me, scene) => Object.assign(me, { scene, key: JSON.stringify(scene), seq: ++natSeq });
+/** `from`: the picture of this scene, or of one after it, stands behind all its stages. `open`: how many stages Rust said Shown for. */
+function natStart(c, scene) {
+  const me = (nat = natSet({ t0: performance.now(), from: natSeq + 1, open: 0, asked: false, leaving: false }, scene));
+  natQueue = natQueue.then(async () => {
+    if (nat !== me) return;
+    me.asked = true;
+    try { await c.stage.open({ seq: me.seq, ...me.scene }, (say) => natTold(c, me, say)); } catch {
+      if (nat !== me) return;
+      natNo = true;
+      nat = null;
+      return movWant(c);
+    }
+    if (nat !== me) return;
+    natWatch();
+    natPlace(c);
+  });
+}
+function natTold(c, me, say) {
+  if (nat !== me) return;
+  if (say.kind === "lost") {
+    natLost = true;
+    natStop(c);
+    return feed(c);
+  }
+  if (say.kind !== "shown" || say.seq < me.from) return;
+  me.open = 2;
+  natPlace(c);
+  if (nat !== me || me.leaving) return;
+  movStop(c);
+  if (shot) shot.close();
+  shot = null;
+  for (const cv of shotCanvases()) cv.width = cv.width;
+}
+/** Closes the hole. Rust keeps its picture until the page without the hole is on the screen. */
+function natStop(c) {
+  if (!nat) return;
+  const me = nat;
+  nat = null;
+  natUnwatch();
+  natOpenFor([]);
+  natQueue = natQueue.then(async () => { if (me.asked) { await natPainted(); await c.stage.close(); } }).catch(() => {});
+}
+const natPainted = () => new Promise((done) => {
+  setTimeout(done, NAT_PAINTED_MS);
+  requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)));
+});
 function feed(c) {
   const tick = () => {
     if (!document.querySelector(".st-stage") || c.s.preview === false) return stopFeed(c);
+    natPlace(c);
     if (document.hidden || !document.querySelector(".st-stage canvas[data-shot]")) return movStop(c);
     dropShot(c);
+    if (movRests()) return;
     movWant(c);
     if (mov && mov.id && ++mov.keep % 4 === 0) movKeep(c, mov);
     if (mov ? !mov.failed && (mov.got || Date.now() - mov.t0 < 3000) : movBind()) return;
@@ -1430,7 +1854,7 @@ function feed(c) {
     visBound = true;
     document.addEventListener("visibilitychange", () => {
       if (!feedCtx || !document.querySelector(".st-stage")) return;
-      if (document.hidden) { clearInterval(feedTimer); feedTimer = 0; movStop(feedCtx); paintCams(feedCtx); } else feed(feedCtx);
+      if (document.hidden) { clearInterval(feedTimer); feedTimer = 0; movStop(feedCtx); natStop(feedCtx); paintCams(feedCtx); } else feed(feedCtx);
     });
   }
   paintCams(c);
@@ -1445,6 +1869,8 @@ function feed(c) {
 function stopFeed(c) {
   clearInterval(feedTimer); feedTimer = 0;
   movStop(c);
+  natStop(c);
+  if (!document.querySelector(".st-stage")) natLost = false;
   if (c.s.preview === false || !document.querySelector(".st-stage")) for (const id of Object.keys(cams)) closeCam(id);
 }
 
@@ -1459,8 +1885,9 @@ function chatPreview(c) {
 }
 function stageHtml(c, sc = workScene(c), edit = true) {
   const dims = canvasOf(c, edit), { w, h } = dims, on = c.s.preview !== false;
-  const boxes = editList(c, sc, edit).map((x) => {
+  const boxes = editList(c, sc, edit).map((x, i) => {
     if (!x.visible) return "";
+    const vfId = `st-vf-${edit ? "edit" : "live"}-${i}`, vf = vfSvg(x, vfId);
     const pic = x.type === "screen"
       ? (on ? `<canvas data-shot style="${picStyle(x)}"></canvas>` : "")
       : x.type === "blur" ? `<i class="st-blur" style="--blur:${f4((sigmaOf(x) / w) * 100)}cqw"></i>`
@@ -1470,13 +1897,12 @@ function stageHtml(c, sc = workScene(c), edit = true) {
       : x.type === "image" ? `<img alt="" draggable="false" style="${picStyle(x)}" src="${esc(c.fileSrc(x.file))}">`
       : x.type === "video" ? `<video data-vid muted autoplay playsinline${x.loop ? " loop" : ""} style="${picStyle(x)}" src="${esc(c.fileSrc(x.file))}"></video>`
       : x.type === "color" ? `<i class="st-fill" style="background:${x.color}"></i>`
-      : x.type === "web" ? (webOk(x.url) && on ? `<iframe class="st-webpg" data-pw="${x.pw}" data-ph="${x.ph}" style="width:${x.pw}px;height:${x.ph}px" src="${esc(x.url)}" tabindex="-1" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin"${run.running ? "" : ` allow="autoplay"`}></iframe>` : `<span class="st-msg">${esc(webOk(x.url) ? nameOf(x) : t("Type the page's address in Properties"))}</span>`)
+      : x.type === "web" ? (webOk(x.url) && on ? `<iframe class="st-webpg" data-pw="${x.pw}" data-ph="${x.ph}" data-crop="${x.crop.join()}" style="width:${x.pw}px;height:${x.ph}px" src="${esc(x.url)}" tabindex="-1" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin"${run.running ? "" : ` allow="autoplay"`}></iframe>` : `<span class="st-msg">${esc(webOk(x.url) ? nameOf(x) : t("Type the page's address in Properties"))}</span>`)
       : `<video data-cam="${esc(x.id)}" muted autoplay playsinline style="${picStyle(x)}"></video><span class="st-msg">${esc(camMsg(x, c))}</span>`;
-    const handles = edit && !x.locked ? [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]].map(([hx, hy]) => `<i class="st-h" data-h="${hx},${hy}" style="left:${50 + hx * 50}%;top:${50 + hy * 50}%"></i>`).join("") : "";
     const picked = edit && x.id === sel;
-    return `<div class="st-src st-${({ color: "fillbox", chat: "chatsrc", alert: "alertsrc" })[x.type] || x.type}${picked ? " sel" : ""}${x.locked ? " locked" : ""}" data-src="${esc(x.id)}" style="${boxStyle(x)}"><div class="st-pic${x.flip ? " flip" : ""}${x.vflip ? " vflip" : ""}"${vfCss(x) ? ` style="${vfCss(x)}"` : ""}>${pic}${!on && !["image", "video", "color", "blur", "text", "chat", "alert", "web"].includes(x.type) ? `<span class="st-msg">${esc(nameOf(x))}</span>` : ""}</div>${handles}</div>`;
-  }).join("");
-  return `<div class="st-stage${on ? "" : " off"}${edit ? "" : " view"}${edit && tallEdit() ? " tall" : ""}" data-scene="${esc(sc.id)}" data-role="${edit ? "edit" : "live"}" style="aspect-ratio:${w}/${h};--ar:${f4(w / h)}">${boxes}</div>`;
+    return `<div class="st-src st-${({ color: "fillbox", chat: "chatsrc", alert: "alertsrc" })[x.type] || x.type}${picked ? " sel" : ""}${x.locked ? " locked" : ""}" data-src="${esc(x.id)}" style="${boxStyle(x)}"><div class="st-pic${x.flip ? " flip" : ""}${x.vflip ? " vflip" : ""}"${vf ? ` style="filter:url(#${vfId})"` : ""}>${vf}${pic}${!on && !["image", "video", "color", "blur", "text", "chat", "alert", "web"].includes(x.type) ? `<span class="st-msg">${esc(nameOf(x))}</span>` : ""}</div></div>`;
+  }).join(""), chosen = edit && editList(c, sc, edit).find((x) => x.id === sel && x.visible);
+  return `<div class="st-stage${on ? "" : " off"}${edit ? "" : " view"}${edit && tallEdit() ? " tall" : ""}" data-scene="${esc(sc.id)}" data-role="${edit ? "edit" : "live"}" style="aspect-ratio:${w}/${h};--ar:${f4(w / h)}">${boxes}${chosen ? selHtml(chosen) : ""}</div>`;
 }
 const LOCK = '<svg viewBox="0 0 24 24"><rect x="5.500" y="10.500" width="13" height="9.500" rx="1.500"/><path d="M8.500 10.500V8a3.500 3.500 0 0 1 7 0v2.500"/></svg>';
 const UNLOCK = '<svg viewBox="0 0 24 24"><rect x="5.500" y="10.500" width="13" height="9.500" rx="1.500"/><path d="M8.500 10.500V8a3.500 3.500 0 0 1 6.800-1.200"/></svg>';
@@ -1523,7 +1949,7 @@ function propsHtml(c, sc = workScene(c), withVf = true) {
     <div class="st-none">${t("Shows a web page, such as a Streamlabs or StreamElements widget. For a solid background, use Filters, Colour key.")}</div>`;
   if (x.type === "color") return `${name}${locked}${row(t("Colour"), `<input type="color" class="st-color" data-native data-st="color" value="${x.color}" title="${esc(t("Colour"))}">`)}${place}${size}
     ${row(t("Turn"), n("rot", x.rot, -180, 180, "°"))}${row(t("Opacity"), n("opacity", x.opacity, 5, 100, "%"))}`;
-  const media = x.type !== "video" ? "" : row(t("Playback"), `<button class="btn sm${x.loop ? " on" : ""}" data-pact="vid-loop">${t("Loop")}</button>${x.audio === false ? `<span class="st-dim">${t("No sound in this file")}</span>` : `<button class="btn sm${x.sound ? " on" : ""}" data-pact="vid-sound">${t("Sound")}</button>${n("vol", x.vol, 0, 150, "%")}`}`)
+  const media = x.type !== "video" ? "" : row(t("Playback"), `<button class="btn sm${x.loop ? " on" : ""}" data-pact="vid-loop">${t("Loop")}</button>${x.audio === false ? `<span class="st-dim">${t("No sound in this file")}</span>` : `<button class="btn sm${x.sound ? " on" : ""}" data-pact="vid-sound">${t("Sound")}</button>${n("vol", +x.vol.toFixed(2), 0, 150, "%")}`}`)
     + `<div class="st-none">${t("It starts from the beginning when the scene goes live. Its sound is in the mixer.")}</div>`;
   if (x.type === "text") {
     return `${name}${locked}
@@ -1609,10 +2035,12 @@ function setProp(c, el) {
   else { const i = ["cl", "ct", "cr", "cb"].indexOf(key); if (i >= 0) x.crop[i] = clamp(v, 0, 95) / 100; }
   sources(c, sc); c.save();
 }
+/** Of `lines`, the one nearest to `v` within `most`, or null. */
+const snapTo = (lines, v, most) => lines.reduce((best, l) => (Math.abs(l - v) < (best == null ? most : Math.abs(best - v)) ? l : best), null);
 function pointerDown(e, c, stage) {
   if (e.button || stage.dataset.role !== "edit") return;
   const sc = scenesOf(c).find((v) => v.id === stage.dataset.scene);
-  const box = e.target.closest(".st-src");
+  const frame = e.target.closest(".st-sel"), box = frame ? stage.querySelector(".st-src.sel") : e.target.closest(".st-src");
   if (!sc) return;
   if (!box) { if (sel) { sel = ""; c.render(); } return; }
   const x = editList(c, sc).find((v) => v.id === box.dataset.src);
@@ -1621,6 +2049,10 @@ function pointerDown(e, c, stage) {
   const picked = sel !== x.id;
   sel = x.id;
   for (const b of stage.querySelectorAll(".st-src")) b.classList.toggle("sel", b === box);
+  if (!frame) {
+    for (const el of stage.querySelectorAll(".st-sel")) el.remove();
+    stage.insertAdjacentHTML("beforeend", selHtml(x));
+  }
   e.preventDefault();
   if (x.locked) { if (picked) c.render(); return; }
   const r = stage.getBoundingClientRect(), SW = r.width, SH = r.height;
@@ -1628,8 +2060,9 @@ function pointerDown(e, c, stage) {
   const a = (x.rot * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a);
   const w0 = x.w * SW, h0 = x.h * SH, cx0 = x.x * SW + w0 / 2, cy0 = x.y * SH + h0 / 2, x0 = x.x, y0 = x.y, crop0 = [...x.crop], size0 = x.size;
   const fullW = w0 / (1 - crop0[0] - crop0[2]), fullH = h0 / (1 - crop0[1] - crop0[3]);
-  const L = x.flip ? 2 : 0, R = x.flip ? 0 : 2;
-  const fixed = x.type === "text";
+  const L = x.flip ? 2 : 0, R = x.flip ? 0 : 2, T = x.vflip ? 3 : 1, B = x.vflip ? 1 : 3;
+  const fixed = x.type === "text", others = editList(c, sc).filter((o) => o.id !== x.id && o.visible && !o.rot);
+  const linesX = [0, 1, ...others.flatMap((o) => [o.x, o.x + o.w])], linesY = [0, 1, ...others.flatMap((o) => [o.y, o.y + o.h])];
   let moved = false;
   const move = (ev) => {
     if (!ev.buttons) { up(); return; }
@@ -1639,9 +2072,8 @@ function pointerDown(e, c, stage) {
     if (!sizing) {
       let nx = x0 + dx / SW, ny = y0 + dy / SH;
       if (!x.rot && !ev.shiftKey) {
-        const sx = 6 / SW, sy = 6 / SH;
-        for (const g of [0, (1 - x.w) / 2, 1 - x.w]) if (Math.abs(nx - g) < sx) nx = g;
-        for (const g of [0, (1 - x.h) / 2, 1 - x.h]) if (Math.abs(ny - g) < sy) ny = g;
+        nx = snapTo([(1 - x.w) / 2, ...linesX, ...linesX.map((l) => l - x.w)], nx, 6 / SW) ?? nx;
+        ny = snapTo([(1 - x.h) / 2, ...linesY, ...linesY.map((l) => l - x.h)], ny, 6 / SH) ?? ny;
       }
       x.x = nx; x.y = ny;
     } else {
@@ -1650,22 +2082,33 @@ function pointerDown(e, c, stage) {
       if (ev.altKey && x.type !== "blur" && !fixed) {
         const k = [...crop0];
         if (hx) { const side = hx > 0 ? R : L, other = hx > 0 ? L : R; w = Math.min(w, fullW * (1 - crop0[other])); k[side] = clamp(1 - crop0[other] - w / fullW, 0, 0.95); }
-        if (hy) { const side = hy > 0 ? 3 : 1, other = hy > 0 ? 1 : 3; h = Math.min(h, fullH * (1 - crop0[other])); k[side] = clamp(1 - crop0[other] - h / fullH, 0, 0.95); }
+        if (hy) { const side = hy > 0 ? B : T, other = hy > 0 ? T : B; h = Math.min(h, fullH * (1 - crop0[other])); k[side] = clamp(1 - crop0[other] - h / fullH, 0, 0.95); }
         x.crop = k;
-      } else if (fixed || (hx && hy && !ev.shiftKey && x.type !== "blur")) {
-        const s = !hy ? w / w0 : !hx ? h / h0 : Math.abs(w / w0 - 1) > Math.abs(h / h0 - 1) ? w / w0 : h / h0;
-        w = w0 * s; h = h0 * s;
-        if (fixed) x.size = clamp(size0 * s, 0.01, 0.5);
+      } else {
+        const both = fixed || (hx && hy && !ev.shiftKey && x.type !== "blur");
+        if (both) {
+          const s = !hy ? w / w0 : !hx ? h / h0 : Math.abs(w / w0 - 1) > Math.abs(h / h0 - 1) ? w / w0 : h / h0;
+          w = w0 * s; h = h0 * s;
+          if (fixed) x.size = clamp(size0 * s, 0.01, 0.5);
+        }
+        if (!fixed && !x.rot && !ev.ctrlKey) {
+          const l0 = x0 * SW, t0 = y0 * SH, toX = hx && snapTo(linesX.map((l) => l * SW), hx > 0 ? l0 + w : l0 + w0 - w, 6), toY = hy && snapTo(linesY.map((l) => l * SH), hy > 0 ? t0 + h : t0 + h0 - h, 6);
+          const sw = hx && toX != null ? Math.max(8, hx > 0 ? toX - l0 : l0 + w0 - toX) : 0, sh = hy && toY != null ? Math.max(8, hy > 0 ? toY - t0 : t0 + h0 - toY) : 0;
+          if (both && sw) { h *= sw / w; w = sw; } else if (both && sh) { w *= sh / h; h = sh; }
+          else { w = sw || w; h = sh || h; }
+        }
       }
       const ox = (hx * (w - w0)) / 2, oy = (hy * (h - h0)) / 2;
       const cx = cx0 + ox * cos - oy * sin, cy = cy0 + ox * sin + oy * cos;
       x.w = w / SW; x.h = h / SH; x.x = (cx - w / 2) / SW; x.y = (cy - h / 2) / SH;
     }
-    box.style.cssText = boxStyle(x);
+    selMove(stage, x);
     const pic = box.querySelector("img, canvas, video");
     if (pic) pic.style.cssText = picStyle(x);
     const txt = box.querySelector(".st-tval");
     if (txt) txt.style.cssText = textStyle(c, x, dims);
+    const web = box.querySelector("iframe.st-webpg");
+    if (web) web.dataset.crop = x.crop.join();
     webFit(box);
   };
   const up = () => {
@@ -1673,16 +2116,40 @@ function pointerDown(e, c, stage) {
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", up);
     if (moved) { sources(c, sc); c.save(); }
-    if (moved || picked) c.render();
+    // A click, not a drag, on the selected source picks what is seen there.
+    const seen = !moved && frame && !sizing && document.elementsFromPoint(e.clientX, e.clientY).map((el) => el.closest(".st-src:not(.locked)")).find((el) => el && stage.contains(el));
+    if (seen) sel = seen.dataset.src;
+    if (moved || picked || (seen && seen !== box)) c.render();
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
   window.addEventListener("pointercancel", up);
 }
+/** The arrow keys move the selected source by one pixel, with Shift by ten. Saved once they are let go: each save while live starts a new picture. */
+const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+let nudged = 0;
+function nudge(e) {
+  const way = ARROWS[e.key], stage = way && sel && document.querySelector('.st-stage[data-role="edit"]');
+  if (!stage || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || !stage.checkVisibility()) return;
+  if (e.target.closest && e.target.closest("input, textarea, select, [contenteditable], [role=menu], [role=listbox]")) return;
+  if (document.querySelector(".st-modal, .st-srcmenu, #modal:not([hidden]), #confirm:not([hidden]), #menu:not([hidden])")) return;
+  const c = ctx, sc = scenesOf(c).find((v) => v.id === stage.dataset.scene), x = sc && editList(c, sc).find((v) => v.id === sel);
+  if (!x || x.locked) return;
+  const { w, h } = canvasOf(c), by = e.shiftKey ? 10 : 1;
+  e.preventDefault();
+  clearTimeout(nudged); nudged = -1;
+  x.x = clamp(x.x + (way[0] * by) / w, -4, 4); x.y = clamp(x.y + (way[1] * by) / h, -4, 4);
+  selMove(stage, x);
+}
+const nudgeDone = (wait) => { if (!nudged) return; clearTimeout(nudged); nudged = setTimeout(() => { nudged = 0; ctx.save(); ctx.render(); }, wait); };
+document.addEventListener("keydown", nudge);
+document.addEventListener("keyup", (e) => { if (ARROWS[e.key]) nudgeDone(250); });
+window.addEventListener("blur", () => nudgeDone(0));
 function webFit(root) {
   for (const f of root.querySelectorAll("iframe.st-webpg")) {
-    const box = f.parentNode, k = box.clientWidth / +f.dataset.pw;
-    f.style.transform = `scale(${k}, ${box.clientHeight / +f.dataset.ph})`;
+    const box = f.parentNode, [l, tp, r, b] = f.dataset.crop.split(",").map(Number), kx = box.clientWidth / +f.dataset.pw / (1 - l - r), ky = box.clientHeight / +f.dataset.ph / (1 - tp - b);
+    const flip = box.classList.contains("flip"), vflip = box.classList.contains("vflip");
+    f.style.transform = `scale(${flip ? -kx : kx}, ${vflip ? -ky : ky}) translate(${flip ? (r - 1) * 100 : -l * 100}%, ${vflip ? (b - 1) * 100 : -tp * 100}%)`;
   }
 }
 function after(c, root) {
@@ -1744,8 +2211,41 @@ function onDrop(paths, point, c) {
   addImages(c, paths, inside ? { x: (point.x - r.left) / r.width, y: (point.y - r.top) / r.height } : null, sc);
 }
 function dropUnused(c, file) {
-  if (file && ![...scenesOf(c), ...setsOf(c).flatMap((x) => x.scenes), { sources: clipboard.source ? [clipboard.source] : [] }].some((sc) => (sc.sources || []).some((v) => v.file === file || (v.vf && v.vf.lut === file)))) c.files.drop(file).catch(() => {});
+  if (file && ![...scenesOf(c), ...setsOf(c).flatMap((x) => x.scenes), { sources: [clipboard.source, removed && removed.x].filter(Boolean) }].some((sc) => (sc.sources || []).some((v) => v.file === file || (v.vf && v.vf.lut === file)))) c.files.drop(file).catch(() => {});
 }
+
+/** The source that was removed last: it can come back for a minute, and its files stay as long. */
+let removed = null;
+function removeSource(c, inScene, id) {
+  const sc = scenesOf(c).find((v) => v.id === inScene), at = sc ? sources(c, sc).findIndex((v) => v.id === id) : -1;
+  if (at < 0) return;
+  removedGone(c);
+  const [x] = sc.sources.splice(at, 1);
+  closeCam(x.id);
+  if (sel === x.id) sel = "";
+  removed = { x, at, in: sc.id, timer: setTimeout(() => removedGone(c), 60000) };
+  c.save(); c.render();
+}
+function removedGone(c) {
+  if (!removed) return;
+  const { x, timer } = removed;
+  clearTimeout(timer);
+  removed = null;
+  dropUnused(c, x.file);
+  if (x.vf && x.vf.lut) dropUnused(c, x.vf.lut);
+}
+function removedBack(e) {
+  if (!removed || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.code !== "KeyZ" || e.target.closest?.("input:not([type=range], [type=checkbox]), textarea, [contenteditable]")) return;
+  const { x, at, in: inScene, timer } = removed, sc = scenesOf(ctx).find((v) => v.id === inScene);
+  if (!document.querySelector(".st-studio, .st-obs") || !sc || (["screen", "chat", "alert"].includes(x.type) && sources(ctx, sc).some((v) => v.type === x.type))) return;
+  e.preventDefault();
+  clearTimeout(timer);
+  removed = null;
+  sc.sources.splice(at, 0, x);
+  ctx.save(); ctx.render();
+}
+document.addEventListener("keydown", removedBack);
+window.addEventListener("beforeunload", () => removedGone(ctx));
 
 /* ---------- widgets of Streamlabs and StreamElements ----------
    Each is a web page, shown as it is. Its address is as good as a password. */
@@ -1808,19 +2308,27 @@ const colourOf = (n) => `#${[n & 255, (n >> 8) & 255, (n >> 16) & 255].map((v) =
 const pictureSize = (c, path) => new Promise((done) => { const im = new Image(); im.onload = () => done({ w: im.naturalWidth, h: im.naturalHeight }); im.onerror = () => done(null); im.src = c.fileSrc(path); });
 /** Where an item ends up: `at` is its anchor, `size` the picture's own, `k` its scale, all in the pixels of `canvas`. Glint turns a source around its middle, OBS around the anchor. */
 function placeOf(it, size, canvas) {
-  const [l, top, r, b] = it.crop, sw = Math.max(1, size.w - l - r), sh = Math.max(1, size.h - top - b);
-  let w = sw * Math.abs(it.kx), h = sh * Math.abs(it.ky), boxW = w, boxH = h, shiftX = 0, shiftY = 0;
+  const [l, top, r, b] = it.crop, sw = Math.max(1, size.w - l - r), sh = Math.max(1, size.h - top - b), cut = [...it.crop];
+  // Below 0 for a mirrored one: OBS draws it from its anchor to the other side. In a box it stays where it is.
+  let box = [sw * it.kx, sh * it.ky], mid = [box[0] / 2, box[1] / 2], [w, h] = box.map(Math.abs);
   const side = (align, room) => [align & 1 ? 0 : align & 2 ? room[0] : room[0] / 2, align & 4 ? 0 : align & 8 ? room[1] : room[1] / 2];
   if (it.bounds) {
-    [boxW, boxH] = [it.bounds.w, it.bounds.h];
-    const kw = boxW / sw, kh = boxH / sh, k = { 2: Math.min(kw, kh), 3: Math.max(kw, kh), 4: kw, 5: kh, 6: Math.min(kw, kh, Math.max(Math.abs(it.kx), Math.abs(it.ky))) }[it.bounds.type];
-    [w, h] = it.bounds.type === 1 ? [boxW, boxH] : [sw * k, sh * k];
-    [shiftX, shiftY] = side(it.bounds.align, [boxW - w, boxH - h]);
+    const { type, align } = it.bounds;
+    box = [it.bounds.w, it.bounds.h];
+    const kw = box[0] / sw, kh = box[1] / sh, k = { 2: Math.min(kw, kh), 3: Math.max(kw, kh), 4: kw, 5: kh, 6: Math.min(kw, kh, Math.max(Math.abs(it.kx), Math.abs(it.ky))) }[type];
+    [w, h] = type === 1 ? box : [sw * k, sh * k];
+    if (it.bounds.crop && type >= 3 && type <= 5) {
+      const over = [Math.max(0, w - box[0]) / k, Math.max(0, h - box[1]) / k], first = side(align, over);
+      [it.kx, it.ky].forEach((way, i) => { const near = way < 0 ? over[i] - first[i] : first[i]; cut[i] += near; cut[i + 2] += over[i] - near; });
+      w -= over[0] * k; h -= over[1] * k;
+    }
+    const shift = side(align, [box[0] - w, box[1] - h]);
+    mid = [shift[0] + w / 2, shift[1] + h / 2];
   }
-  const [ax, ay] = side(it.align, [boxW, boxH]), a = (it.rot * Math.PI) / 180, dx = shiftX + w / 2 - ax, dy = shiftY + h / 2 - ay;
+  const [ax, ay] = side(it.align, box), a = (it.rot * Math.PI) / 180, dx = mid[0] - ax, dy = mid[1] - ay;
   const mx = it.x + dx * Math.cos(a) - dy * Math.sin(a), my = it.y + dx * Math.sin(a) + dy * Math.cos(a);
   return { x: (mx - w / 2) / canvas.w, y: (my - h / 2) / canvas.h, w: w / canvas.w, h: h / canvas.h, rot: Math.round(((it.rot + 180) % 360 + 360) % 360 - 180), flip: it.kx < 0, vflip: it.ky < 0,
-    crop: [l / size.w, top / size.h, r / size.w, b / size.h], visible: it.visible, locked: it.locked, opacity: 100 };
+    crop: [cut[0] / size.w, cut[1] / size.h, cut[2] / size.w, cut[3] / size.h], visible: it.visible, locked: it.locked, opacity: 100 };
 }
 const ITEM = { x: 0, y: 0, kx: 1, ky: 1, rot: 0, crop: [0, 0, 0, 0], align: 5, bounds: null, visible: true, locked: false };
 
@@ -1831,11 +2339,12 @@ function readObs(cfg, files, say) {
   let room = MOST_ITEMS;
   const all = [...(cfg.sources || []), ...(cfg.groups || [])].filter((x) => x && typeof x === "object"), byId = new Map(all.map((x) => [x.uuid, x])), byName = new Map(all.map((x) => [x.name, x]));
   const res = cfg.resolution || {}, canvas = { w: num(res.x, 1920) || 1920, h: num(res.y, 1080) || 1080 };
+  const sizeIn = (text) => { const m = /^(\d+)x(\d+)$/.exec(text || ""); return m && +m[1] && +m[2] ? { w: +m[1], h: +m[2] } : null; };
   const of = (it) => (it.source_uuid && byId.get(it.source_uuid)) || byName.get(it.name);
   const itemOf = (it) => {
     const p = it.pos || (it.pos_rel ? { x: (it.pos_rel.x * canvas.h + canvas.w) / 2, y: (it.pos_rel.y * canvas.h + canvas.h) / 2 } : {}), k = it.scale || it.scale_rel || {}, type = +it.bounds_type || 0;
     return { ...ITEM, name: String(it.name || ""), x: num(p.x, 0), y: num(p.y, 0), kx: num(k.x, 1), ky: num(k.y, 1), rot: num(it.rot, 0), align: num(it.align, 5), visible: it.visible !== false, locked: !!it.locked,
-      crop: [num(it.crop_left, 0), num(it.crop_top, 0), num(it.crop_right, 0), num(it.crop_bottom, 0)], bounds: type && it.bounds ? { type, w: num(it.bounds.x, 0), h: num(it.bounds.y, 0), align: num(it.bounds_align, 0) } : null };
+      crop: [num(it.crop_left, 0), num(it.crop_top, 0), num(it.crop_right, 0), num(it.crop_bottom, 0)], bounds: type && it.bounds ? { type, w: num(it.bounds.x, 0), h: num(it.bounds.y, 0), align: num(it.bounds_align, 0), crop: !!it.bounds_crop } : null };
   };
   const what = (src, scene, deep) => {
     const s = src.settings || {}, id = String(src.id || ""), name = src.name;
@@ -1847,19 +2356,25 @@ function readObs(cfg, files, say) {
     if (id === "browser_source") return s.is_local_file ? { why: t("It shows a file from the PC. Glint shows web addresses") } : { kind: "web", url: s.url, w: num(s.width, 800), h: num(s.height, 600), css: s.css };
     if (id === "color_source") { const v3 = /_v[23]$/.test(src.versioned_id || ""), n = num(s.color, 0xffffffff); return { kind: "color", color: colourOf(n), opacity: Math.round((((n >>> 24) & 255) / 255) * 100), size: { w: num(s.width, v3 ? 1920 : 400), h: num(s.height, v3 ? 1080 : 400) } }; }
     if (id.startsWith("text_")) { const f = s.font || {}; return s.read_from_file ? { why: t("Its text comes from a file") } : { kind: "text", text: s.text, face: f.face, bold: !!(f.flags & 1) || /bold/i.test(f.style || ""), px: num(f.size, /_v[23]$/.test(src.versioned_id || "") ? 256 : 36), color: colourOf(num(s.color, 0xffffff)), opacity: num(s.opacity, 100), bg: num(s.bk_opacity, 0) > 0 }; }
-    if (["monitor_capture", "game_capture", "window_capture"].includes(id)) return { kind: "screen", shows: { monitor_capture: "monitor", game_capture: "game", window_capture: "window" }[id] };
-    if (id === "dshow_input") return { kind: "camera", device: String(s.video_device_id || "").split(":")[0].replace(/#3A/g, ":").replace(/#22/g, "#") };
+    if (["monitor_capture", "game_capture", "window_capture"].includes(id)) return { kind: "screen", shows: { monitor_capture: "monitor", game_capture: "game", window_capture: "window" }[id], monitor: s.monitor_id };
+    if (id === "dshow_input") return { kind: "camera", size: sizeIn(+s.res_type === 1 ? s.resolution : s.last_resolution), device: String(s.video_device_id || "").split(":")[0].replace(/#3A/g, ":").replace(/#22/g, "#") };
     if (/^wasapi_/.test(id)) return { why: t("Sound devices are set in Glint's mixer") };
     if (id === "vlc_source") return { why: t("Glint has no playlists") };
     return { why: t("Glint has no source of this kind ({kind})", { kind: id || "?" }) };
   };
-  const itemsOf = (src, scene, deep) => (room > 0 ? (src.settings || {}).items || [] : []).filter((it) => it && !it.group_item_backup && room-- > 0).map((it) => { const from = of(it); return { ...itemOf(it), ...(from ? what(from, scene, deep) : { why: t("The file does not say what it is") }) }; });
+  const itemsOf = (src, scene, deep) => (room > 0 ? (src.settings || {}).items || [] : []).filter((it) => it && !it.group_item_backup && room-- > 0).map((it) => {
+    const from = of(it);
+    if (it.blend_type && it.blend_type !== "normal") say(scene, it.name, t("Its blending mode was left out"));
+    if ((it.show_transition || {}).id || (it.hide_transition || {}).id) say(scene, it.name, t("Its show and hide transitions were left out"));
+    return { ...itemOf(it), ...(from ? what(from, scene, deep) : { why: t("The file does not say what it is") }) };
+  });
   const order = (cfg.scene_order || []).map((x) => x.name), scenes = (cfg.sources || []).filter((x) => x && x.id === "scene").sort((a, b) => (order.indexOf(a.name) + 1 || 1e3) - (order.indexOf(b.name) + 1 || 1e3));
   const main = scenes.filter((x) => !x.canvas_uuid || !cfg.canvases || x.canvas_uuid === (scenes[0] || {}).canvas_uuid);
   for (const x of scenes) if (!main.includes(x)) say(x.name, "", t("It belongs to another canvas"));
+  for (const x of main) for (const f of x.filters || []) if (f && f.enabled !== false) say(x.name, x.name, t("The filter \"{filter}\" was left out. Set it again under Filters", { filter: f.name || f.id }));
   for (const k of Object.keys(cfg)) if (/^(Desktop|Aux)AudioDevice\d$/.test(k)) say("", (cfg[k] || {}).name || k, t("Sound devices are set in Glint's mixer"));
   const fades = (cfg.transitions || []).find((x) => x && x.name === cfg.current_transition), tr = fades ? fades.id : /fade/i.test(cfg.current_transition || "") ? "fade_transition" : "cut_transition";
-  return { canvas, scenes: main.map((x) => ({ name: x.name, items: itemsOf(x, x.name, 0) })), transition: tr };
+  return { canvas, scenes: main.map((x) => ({ name: x.name, items: itemsOf(x, x.name, 0) })), transition: tr, ms: num(cfg.transition_duration, 0) };
 }
 function readTheme(cfg, files, say) {
   let room = MOST_ITEMS;
@@ -1891,10 +2406,11 @@ function takeApart(it, scene, say) {
   if (it.rot) { say(scene, it.name, t("A scene inside a scene that is turned cannot be taken apart")); return []; }
   const box = placeOf(it, it.size, { w: 1, h: 1 }), kx = box.w / Math.max(1, it.size.w), ky = box.h / Math.max(1, it.size.h);
   if (it.crop.some(Boolean)) say(scene, it.name, t("Its crop was left out"));
+  if (it.kx < 0 || it.ky < 0) say(scene, it.name, t("Its mirroring was left out"));
   return it.items.map((x) => ({ ...x, x: box.x + x.x * kx, y: box.y + x.y * ky, kx: x.kx * kx, ky: x.ky * ky, bounds: x.bounds ? { ...x.bounds, w: x.bounds.w * kx, h: x.bounds.h * ky } : null, visible: x.visible && it.visible, locked: x.locked || it.locked }));
 }
 async function sceneSources(c, scene, canvas, say, own) {
-  const out = [];
+  const out = [], sizeUnsure = (it) => !it.bounds && (it.kx !== 1 || it.ky !== 1 || it.crop.some(Boolean)) && say(scene.name, it.name, t("The file does not say how large its picture is. Use Fit if its size is wrong"));
   let queue = [...scene.items], screen = false;
   while (queue.length && out.length < 200) {
     const it = queue.shift(), name = it.name.slice(0, 40);
@@ -1903,7 +2419,9 @@ async function sceneSources(c, scene, canvas, say, own) {
     if (it.kind === "screen") {
       if (screen) { say(scene.name, it.name, t("A scene has one screen or game in Glint")); continue; }
       screen = true;
-      out.push({ ...newScreen(), kind: it.shows, label: name, ...placeOf(it, canvas, canvas) });
+      const m = it.shows === "monitor" && ((c.glint.monitors || []).find((v) => v.id && v.id === it.monitor) || monitorOf(c));
+      if (!m && !it.was) sizeUnsure(it);
+      out.push({ ...newScreen(), kind: it.shows, label: name, ...placeOf(it, m ? { w: m.width, h: m.height } : canvas, canvas) });
       if (it.shows === "window") say(scene.name, it.name, t("Pick the window again in Settings, Video"));
       continue;
     }
@@ -1927,7 +2445,8 @@ async function sceneSources(c, scene, canvas, say, own) {
     }
     if (it.kind === "color") { out.push({ id: rid("col"), type: "color", color: it.color, label: name, ...placeOf(it, it.size, canvas), crop: [0, 0, 0, 0], opacity: Math.max(5, it.opacity) }); continue; }
     if (it.kind === "camera") {
-      const size = it.box ? { w: it.box.w * canvas.w, h: it.box.h * canvas.h } : { w: 1920, h: 1080 };
+      const size = it.box ? { w: it.box.w * canvas.w, h: it.box.h * canvas.h } : it.size || { w: 1920, h: 1080 };
+      if (!it.box && !it.size) sizeUnsure(it);
       out.push({ id: rid("cam"), type: "camera", device: it.device, label: name, ...placeOf(it.box ? { ...it, kx: 1, ky: 1, crop: [0, 0, 0, 0] } : it, size, canvas) });
       if (!it.device) say(scene.name, it.name, t("Pick your camera in its Properties"));
       continue;
@@ -1961,7 +2480,7 @@ async function takeScenes(c, got, own) {
   if (!list.length) return c.flash(t("There are no scenes in this file"), true);
   if (!/^(cut|fade)_/.test(read.transition)) say("", read.transition.replace(/_transition$/, "").replace(/_/g, " "), t("Glint has Cut and Fade. Fade is used instead"));
   if (got.kind === "overlay") say("", "", t("Streamlabs leaves browser sources, colour sources, screens and sound devices out of its theme files"));
-  setAdd(c, got.name, list, /^cut_/.test(read.transition) ? "cut" : "fade");
+  setAdd(c, got.name, list, /^cut_/.test(read.transition) ? "cut" : "fade", read.ms);
   imported = { set: got.name, scenes: list.length, left: [...left.values()] };
   rpPane = "imported"; sel = "";
   c.save(); c.render();
@@ -1979,17 +2498,17 @@ const importWinHtml = () => (rpPane === "widgets" ? widgetWinHtml() : rpPane ===
    The scenes of the set in use are c.s.scenes. The others wait in c.s.scene_sets. */
 const setsOf = (c) => (Array.isArray(c.s.scene_sets) ? c.s.scene_sets.filter((x) => x && Array.isArray(x.scenes)) : []);
 const setNow = (c) => (c.s.scene_set && c.s.scene_set.id ? c.s.scene_set : (c.s.scene_set = { id: "set-1", name: t("My scenes") }));
-function setPut(c) { return { ...setNow(c), scenes: scenesOf(c), scene_live: c.s.scene_live, transition: c.s.transition }; }
+function setPut(c) { return { ...setNow(c), scenes: scenesOf(c), scene_live: c.s.scene_live, transition: c.s.transition, fade_ms: c.s.fade_ms }; }
 function setTake(c, x) {
-  Object.assign(c.s, { scene_set: { id: x.id, name: x.name }, scenes: x.scenes, scene_live: x.scene_live || "", scene_edit: "", transition: x.transition || "cut" });
+  Object.assign(c.s, { scene_set: { id: x.id, name: x.name }, scenes: x.scenes, scene_live: x.scene_live || "", scene_edit: "", transition: x.transition || "cut", fade_ms: x.fade_ms || c.s.fade_ms });
   sel = ""; scenesOf(c);
 }
-function setAdd(c, name, scenes, transition) {
+function setAdd(c, name, scenes, transition, fade_ms) {
   const others = setsOf(c), names = new Set([setNow(c).name, ...others.map((x) => x.name)]);
   let own = String(name || t("Import")).slice(0, 40), n = 2;
   while (names.has(own)) own = `${String(name).slice(0, 36)} ${n++}`;
   c.s.scene_sets = [...others, setPut(c)];
-  setTake(c, { id: rid("set"), name: own, scenes, transition });
+  setTake(c, { id: rid("set"), name: own, scenes, transition, fade_ms });
 }
 function setUse(c, id) {
   const others = setsOf(c), x = others.find((v) => v.id === id);
@@ -2089,11 +2608,9 @@ function sceneAct(name, el, c) {
   if (name === "src-up" && i < list.length - 1) { list.splice(i, 1); list.splice(i + 1, 0, x); return done(); }
   if (name === "src-down" && i > 0) { list.splice(i, 1); list.splice(i - 1, 0, x); return done(); }
   if (name === "src-del") {
-    list.splice(i, 1); closeCam(x.id);
-    dropUnused(c, x.file);
-    if (x.vf && x.vf.lut) dropUnused(c, x.vf.lut);
-    if (sel === x.id) sel = "";
-    return done();
+    menuClose();
+    c.confirm({ title: t("Remove {name}?", { name: nameOf(x).slice(0, 60) }), text: t("Ctrl+Z brings it back within a minute."), ok: t("Remove"), cancel: t("Cancel") }).then((a) => { if (a === "yes") removeSource(c, sc.id, x.id); });
+    return true;
   }
   if (name === "flip") { x.flip = !x.flip; return done(); }
   if (name.startsWith("tf-")) { transform(c, x, name.slice(3)); menuClose(); return done(); }
@@ -2102,7 +2619,13 @@ function sceneAct(name, el, c) {
   if (name === "src-dup" && x.type !== "screen") { const copy = { ...JSON.parse(JSON.stringify(x)), id: rid("src"), x: x.x + 0.02, y: x.y + 0.02 }; list.splice(i + 1, 0, copy); sel = copy.id; menuClose(); return done(); }
   if (name === "fx-copy") { clipboard = { ...clipboard, vf: x.vf ? JSON.parse(JSON.stringify(x.vf)) : null }; menuClose(); return true; }
   if (name === "fx-paste" && clipboard.vf && x.vf) { x.vf = JSON.parse(JSON.stringify(clipboard.vf)); menuClose(); return done(); }
-  if ((name === "vf-cc" || name === "vf-key") && x && x.vf) { const k = name.slice(3); x.vf[k] = !x.vf[k]; return done(); }
+  if ((name === "vf-cc" || name === "vf-key") && x && x.vf) {
+    const k = name.slice(3), v = x.vf;
+    v[k] = !v[k];
+    // Up to 2.7.7 every source was saved with these, which hardly remove anything.
+    if (k === "key" && v.key && v.key_sim === 15 && v.key_blend === 5) Object.assign(v, { key_sim: VF_DEF.key_sim, key_blend: VF_DEF.key_blend });
+    return done();
+  }
   if (name === "vf-lut-drop" && x && x.vf) { const f = x.vf.lut; x.vf.lut = ""; x.vf.lut_name = ""; sources(c, sc); dropUnused(c, f); return done(); }
   if (name === "vf-lut-pick" && x && x.vf) {
     c.invoke("pick_lut_file").then(async (path) => {
@@ -2118,7 +2641,7 @@ function sceneAct(name, el, c) {
   if (name === "txt-shadow") { x.shadow = !x.shadow; return done(); }
   if (name === "txt-bg") { x.bg = !x.bg; return done(); }
   if (name === "fit" || name === "fill") { x.rot = 0; fitSource(c, vx, name === "fill"); return done(); }
-  if (name === "reset") { Object.assign(x, { crop: [0, 0, 0, 0], rot: 0, flip: false, opacity: 100 }); fitSource(c, vx, false); return done(); }
+  if (name === "reset") { Object.assign(x, { crop: [0, 0, 0, 0], rot: 0, flip: false, vflip: false, opacity: 100 }); fitSource(c, vx, false); return done(); }
   return false;
 }
 
@@ -2128,8 +2651,10 @@ let keysBound = false;
 
 function switchLive(c, id) {
   if (!scenesOf(c).some((x) => x.id === id) || c.s.scene_live === id) return;
+  const was = c.s.scene_live, swap = studio && c.s.scene_edit === id;
   c.s.scene_live = id;
-  if (!studio) sel = "";
+  if (swap) c.s.scene_edit = was;
+  if (!studio || swap) sel = "";
   c.save(); c.render();
   if (run.running) c.flash(t("Switched to {name}", { name: liveScene(c).name }));
 }
@@ -2176,6 +2701,8 @@ function studioKey(e) {
   const c = ctx;
   const d = /^Digit([1-9])$/.exec(e.code) || /^Numpad([1-9])$/.exec(e.code);
   if (d) { const sc = sceneAt(c, +d[1] - 1); if (sc) { e.preventDefault(); c.s.scene_edit = sc.id; sel = ""; c.save(); c.render(); } return; }
+  const b = e.target.closest && e.target.closest("button, a, summary, [role=button]");
+  if (b && b.dataset.pact !== "sc-switch" && !(b.dataset.pact === "sc-edit" && b.dataset.id === c.s.scene_edit)) return;
   if (e.code === "Enter" || e.code === "NumpadEnter") { e.preventDefault(); switchLive(c, c.s.scene_edit); }
 }
 
@@ -2201,17 +2728,18 @@ function scenesHtml(c, plain = false) {
 }
 function mixerHtml(c) {
   askAudioDevs(c);
-  const m = mixOf(c), split = !m.desktop.on, game = (c.glint.status && c.glint.status.game) || "";
-  const strip = (key, label, note, off, meter = key, x = key.split(".").reduce((o, k) => o[k], m), on = x.on, path = `mix.${key}.vol`) => {
-    const muted = !on, video = key.startsWith("video:"), n = video ? 0 : fxCount(x);
-    const ptt = key === "mic" && m.mic.ptt && on;
-    const state = off ? "" : muted ? t("Muted") : ptt && !pttDown ? t("Push to talk") : `${x.vol}%`;
+  const m = mixOf(c), split = !m.desktop.on, recorded = monitorRecorded(c), game = (c.glint.status && c.glint.status.game) || "";
+  const strip = (key, label, note, off, meter = key, x = key.split(".").reduce((o, k) => o[k], m), muted = isMuted(x), path = `mix.${key}.vol`) => {
+    const video = key.startsWith("video:"), n = video ? 0 : fxCount(x);
+    const ptt = key === "mic" && m.mic.ptt && !muted;
+    const twice = !video && recorded, on = m.monitor.device || t("Windows default");
+    const state = off ? "" : muted ? t("Muted") : ptt && !pttDown ? t("Push to talk") : volDb(x.vol), db = !off && !muted && !(ptt && !pttDown);
     return `<div class="st-strip${off ? " off" : ""}${muted ? " muted" : ""}" title="${esc(note)}">
-      <div class="st-strip-top"><span title="${esc(label)}">${esc(label)}</span><b>${state}</b></div>
+      <div class="st-strip-top"><span title="${esc(label)}">${esc(label)}</span><b${db ? " data-db" : ""}>${state}</b></div>
       ${meterHtml(meter)}
       <div class="st-strip-row"><button class="st-ib" data-pact="mix-mute" data-k="${esc(key)}" title="${esc(muted ? t("Unmute") : t("Mute"))}"${off ? " disabled" : ""}>${muted ? ICON.mute : ICON.vol}</button>
-      <input class="range" type="range" min="0" max="150" step="5" data-set="${c.key(path)}" data-num value="${x.vol}"${off || muted ? " disabled" : ""}>
-      <button class="st-ib st-mon${x.mon ? " on" : ""}" data-pact="mix-mon" data-k="${esc(key)}" title="${esc(x.mon ? t("Monitoring: on (heard on {device})", { device: m.monitor.device || t("Windows default") }) : t("Monitor: hear it on your headphones"))}" aria-pressed="${x.mon ? "true" : "false"}"${off ? " disabled" : ""}>${ICON.phones}</button>
+      ${faderHtml(path, x.vol, off || muted)}
+      <button class="st-ib st-mon${x.mon && !twice ? " on" : ""}" data-pact="mix-mon" data-k="${esc(key)}" title="${esc(twice ? t("Off: Desktop audio records {device} too, so this would be heard twice. Pick another device for Monitoring in Settings, under Audio.", { device: on }) : x.mon ? t("Monitoring: on (heard on {device})", { device: on }) : t("Monitor: hear it on your headphones"))}" aria-pressed="${x.mon && !twice ? "true" : "false"}"${off || twice ? " disabled" : ""}>${ICON.phones}</button>
       ${video ? "" : `<button class="st-ib st-fxb${n ? " on" : ""}${fxOpen === key ? " open" : ""}" data-pact="fx-open" data-k="${esc(key)}" title="${esc(t("Filters"))}${n ? ` (${n})` : ""}"${off ? " disabled" : ""}>${ICON.fx}${n ? `<em>${n}</em>` : ""}</button>`}</div></div>`
       + (fxOpen === key && (studio || !obsPage) ? fxPanelHtml(c, key, label) : "");
   };
@@ -2225,7 +2753,7 @@ function mixerHtml(c) {
     + strip("discord", t("Discord"), split ? "" : inDesk("discord"), !split)
     + m.apps.map((a, i) => (a.exe ? strip(`apps.${i}`, a.exe, split ? "" : inDesk(a.exe), !split, `app:${a.exe.toLowerCase()}`) : "")).join("")
     + m.inputs.map((x, i) => (x.device ? strip(`inputs.${i}`, x.device, "", false, `in:${x.device}`) : "")).join("")
-    + videos.map(([x, j]) => strip(`video:${x.id}`, nameOf(x), t("The sound of this video file"), false, `media:${x.id}`, x, x.sound, `scenes.${si}.sources.${j}.vol`)).join("")
+    + videos.map(([x, j]) => strip(`video:${x.id}`, nameOf(x), t("The sound of this video file"), false, `media:${x.id}`, x, isMuted(x, "sound"), `scenes.${si}.sources.${j}.vol`)).join("")
     + `<div class="st-none st-mix-note">${t("Devices and programs are picked in Settings, under Audio.")}</div>`;
 }
 let fxOpen = "";
@@ -2239,12 +2767,14 @@ function fxPanelHtml(c, key, label = partLabel(c, key)) {
   const f = fxOf(x), at = (k) => `mix.${key}.fx.${k}`;
   const rng = (k, min, max, step, unit, off) => `<input class="range" type="range" min="${min}" max="${max}" step="${step}" data-set="${c.key(at(k))}" data-num value="${f[k]}"${off ? " disabled" : ""}><span class="range-val">${f[k]} ${unit}</span>`;
   return `<div class="st-fx" data-fx="${esc(key)}"><div class="st-fx-head"><b>${esc(t("Filters: {name}", { name: label }))}</b><button class="st-ib" data-pact="fx-close" title="${esc(t("Close"))}">${ICON.close}</button></div>
+    ${key === "mic" || key.startsWith("inputs.") ? c.row(t("Mono"), t("Your voice on both sides, for a microphone that is only heard on one"), c.toggle(at("mono"))) : ""}
     ${c.row(t("Noise suppression"), "", c.toggle(at("denoise")))}
+    ${c.row(t("Gain"), "", rng("gain_db", -30, 30, 0.5, "dB"))}
     ${c.row(t("Noise gate"), "", `${rng("gate_db", -80, 0, 1, "dB", !f.gate)}${c.toggle(at("gate"))}`)}
     ${c.row(t("Compressor"), "", `${rng("comp_db", -60, 0, 1, "dB", !f.comp)}${c.toggle(at("comp"))}`)}
     ${f.comp ? c.row(t("Ratio"), "", c.select(at("comp_ratio"), [2, 3, 4, 6, 10].map((r) => [r, `${r}:1`]), true)) : ""}
     ${c.row(t("Limiter"), "", `${rng("limit_db", -30, 0, 0.5, "dB", !f.limit)}${c.toggle(at("limit"))}`)}
-    ${c.row(t("Sync offset"), "", rng("delay_ms", 0, 2000, 10, "ms"))}
+    ${c.row(t("Sync offset"), "", rng("delay_ms", -150, 2000, 10, "ms"))}
   </div>`;
 }
 const meterHtml = (key) => `<div class="st-meter" data-meter="${esc(key)}"><b></b><i></i></div>`;
@@ -2261,14 +2791,10 @@ function meters(c) {
     (run.running && typeof c.proc.status === "function" ? levelsOf(c) : idleLevels(c)).then((lv) => paintMeters(c, lv)).catch(() => {}).finally(() => { busy = false; });
   }, 60);
 }
-const linear = (db) => (Number.isFinite(db) && db > -100 ? 10 ** (db / 20) : 0);
-const louder = (x) => (x ? linear(Math.max(+x.left, +x.right)) : 0);
+/** Glint listens to the mixer's devices only while this is asked, so only while a meter is to be seen. */
 function idleLevels(c) {
-  return c.invoke("audio_levels").then((lv) => {
-    if (!lv) return {};
-    const apps = lv.apps || {}, desktop = louder(lv.desktop), mic = louder(lv.mic);
-    return { desktop, mic, game: louder(lv.game), discord: louder(apps.discord), master: Math.max(desktop, mic) };
-  });
+  const seen = qsAll(".st-meter").some((el) => el.getClientRects().length && !el.ownerDocument.hidden);
+  return seen ? c.invoke("mixer_levels", { audio: audioSpec(c) }) : Promise.resolve({});
 }
 let leanLevels = true;
 const meterShown = new WeakMap();
@@ -2434,8 +2960,8 @@ function openSrcMenu(c, id, at, host) {
 }
 function srcMenuAfter(c, root) {
   root.addEventListener("contextmenu", (e) => {
-    const box = e.target.closest('.st-stage[data-role="edit"] .st-src'), row = e.target.closest("[data-src-row]");
-    const id = box ? box.dataset.src : row ? row.dataset.srcRow : "";
+    const box = e.target.closest('.st-stage[data-role="edit"] :is(.st-src, .st-sel)'), row = e.target.closest("[data-src-row]");
+    const id = box ? box.dataset.src || box.dataset.sel : row ? row.dataset.srcRow : "";
     if (!id) return;
     e.preventDefault();
     openSrcMenu(c, id, { x: e.clientX, y: e.clientY }, root.closest(".plug-page") || root);
@@ -2504,9 +3030,9 @@ function studioAct(name, el, c) {
   }
   if (name === "mix-mute") {
     const k = el.dataset.k || "";
-    if (k.startsWith("video:")) { const v = sources(c, liveScene(c)).find((s) => s.id === k.slice(6)); if (v) { v.sound = !v.sound; return done(); } return true; }
+    if (k.startsWith("video:")) { const v = sources(c, liveScene(c)).find((s) => s.id === k.slice(6)); if (v) { turnMute(v, "sound"); pushAudio(c); return done(); } return true; }
     const x = k.split(".").reduce((o, p) => (o ? o[p] : null), mixOf(c));
-    if (x) { x.on = !x.on; return done(); }
+    if (x) { turnMute(x); pushAudio(c); return done(); }
     return true;
   }
   return false;
@@ -2583,8 +3109,9 @@ function audioWinHtml(c) {
 function obsStatusHtml(c, mode) {
   if (mode === "stream") return X("statusBar") || "";
   const lv = run.running ? run.live || {} : {};
-  if (!recording() || lv.state !== "recovering") return "";
-  return `<div class="st-obs-status"><div class="note">${t("The screen capture stopped and is starting again. The recording goes on.")}</div></div>`;
+  const why = !recording() ? "" : lv.state === "recovering" ? t("The screen capture stopped and is starting again. The recording goes on.")
+    : lv.on_cpu ? t("{encoder} did not start, so the processor does its work. Games may run slower.", { encoder: lv.on_cpu }) : "";
+  return why ? `<div class="st-obs-status"><div class="note">${esc(why)}</div></div>` : "";
 }
 const DOCK_POP = '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
 const DOCK_IN = '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 14.500h16M12 11V6.500M9.500 9 12 11.500 14.500 9"/></svg>';
@@ -2671,7 +3198,7 @@ function dockDocs() {
   return out;
 }
 const qsAll = (sel) => dockDocs().flatMap((d) => [...d.querySelectorAll(sel)]);
-function popOut(c, mode, id) {
+function popOut(c, mode, id, again = false) {
   const key = `${mode}:${id}`, L = dockLay(c, mode);
   const had = pops.get(key);
   if (had && had.win && !had.win.closed) { had.win.focus(); return; }
@@ -2682,14 +3209,27 @@ function popOut(c, mode, id) {
   const top = Math.round(Number.isFinite(+at.y) && at.y !== undefined ? +at.y : window.screenY + (r ? r.top : 80) - 40);
   let win = null;
   try { win = window.open("", `glint-dock-${mode}-${id}`, `popup,width=${w},height=${h},left=${left},top=${top}`); } catch { win = null; }
-  if (!win) { c.flash(t("The dock's window could not be opened"), true); return; }
+  if (!win) { if (!again) c.flash(t("The dock's window could not be opened"), true); return; }
   const p = { win, mode, id, sig: "" };
   pops.set(key, p);
+  if (!L.out.includes(id)) { L.out.push(id); c.save(); }
   popSetup(c, p);
   docksMenu = "";
   c.render();
   if (!document.querySelector(".st-obs")) popDraw(c);
   if (!popTimer) popTimer = setInterval(() => popWatch(c), 700);
+}
+const poppedBack = new Set();
+/** Opens the windows again that docks had when the page closed: with the first look at their page, never over a game. */
+function popsBack(c, mode, L, defs) {
+  if (poppedBack.has(mode) || !inSight()) return;
+  poppedBack.add(mode);
+  const ids = L.out.filter((id) => defs.some((d) => d.id === id) && !L.off.includes(id) && !pops.has(`${mode}:${id}`));
+  if (ids.length) setTimeout(() => ids.forEach((id) => popOut(c, mode, id, true)), 0);
+}
+/** Where a dock's window is. Windows puts a minimized one far outside. */
+function popPlace(c, p) {
+  if (p.win.screenX > -30000) dockLay(c, p.mode).at[p.id] = { x: p.win.screenX, y: p.win.screenY, w: p.win.innerWidth, h: p.win.innerHeight };
 }
 function popSetup(c, p) {
   const d = p.win.document;
@@ -2698,6 +3238,19 @@ function popSetup(c, p) {
   d.body.innerHTML = `<div class="plug-page st-pop-page" data-plugin="${p.mode === "stream" ? "stream" : "recording"}"><div class="st-obs st-obs-pop" data-mode="${p.mode}"></div></div>`;
   d.addEventListener("change", (e) => { if (e.target.matches("[data-studio]")) studioSet(c, e.target); });
   d.addEventListener("keydown", keepNot, true);
+  d.addEventListener("keydown", (e) => { if (kbPressed(e)) e.stopPropagation(); }, true);
+  d.addEventListener("keyup", (e) => { if (kbBound(e.code)) kbSend(e, false); }, true);
+  p.win.addEventListener("blur", () => { c.invoke("window_left").catch(() => {}); });
+  d.addEventListener("keydown", removedBack);
+  const pressEnd = () => {
+    if (!p.press) return;
+    p.press = null;
+    if (p.owed) { p.owed = false; setTimeout(() => popDraw(c), 0); }
+  };
+  d.addEventListener("pointerdown", (e) => { p.press = e.button === 0 ? e.target.closest?.(PRESSABLE) : null; }, true);
+  d.addEventListener("pointermove", (e) => { if (!(e.buttons & 1)) pressEnd(); }, true);
+  for (const type of ["pointerup", "pointercancel"]) d.addEventListener(type, pressEnd, true);
+  p.win.addEventListener("blur", pressEnd);
   for (const type of ["click", "change", "input", "contextmenu", "dblclick"]) {
     d.addEventListener(type, (e) => {
       if (e.__glintFwd) return;
@@ -2713,8 +3266,7 @@ function popSetup(c, p) {
   d.addEventListener("keydown", (e) => { if (e.key === "Escape" && (docksMenu || rpPane)) { docksMenu = ""; rpPane = ""; paneBack = ""; c.render(); popDraw(c); } });
   p.win.addEventListener("beforeunload", () => {
     if (d.activeElement) d.activeElement.blur();
-    const L = dockLay(c, p.mode);
-    try { L.at[p.id] = { x: p.win.screenX, y: p.win.screenY, w: p.win.innerWidth, h: p.win.innerHeight }; c.save(); } catch {}
+    try { popPlace(c, p); c.save(); } catch {}
   });
 }
 function popStyles(p) {
@@ -2740,15 +3292,17 @@ function popDraw(c) {
     popStyles(p);
     const doc = p.win.document, host = doc.querySelector(".st-obs-pop");
     if (!host) continue;
+    if (p.press && p.press.isConnected) { p.owed = true; continue; }
     const want = `${d.title} - Glint`;
     if (doc.title !== want) doc.title = want;
     const typing = doc.activeElement && /^(INPUT|TEXTAREA)$/.test(doc.activeElement.tagName) && doc.activeElement.type !== "range" && host.contains(doc.activeElement);
     if (typing && (!doc.activeElement.matches(".st-rename") || doc.activeElement.dataset.id === renaming)) continue;
-    const prev = host.querySelector(".st-plist, .st-chat-list"), scroll = prev ? prev.scrollTop : 0;
+    const prev = host.querySelector(".st-plist, .st-chat-list"), scroll = prev ? prev.scrollTop : 0, at = doc.activeElement && doc.activeElement.dataset.fader;
     host.innerHTML = dockHtml(d, p.mode, true);
     popAfter(c, host, d);
     const now = host.querySelector(".st-plist");
     if (now) now.scrollTop = scroll;
+    if (at) host.querySelector(`[data-fader="${at}"]`)?.focus({ preventScroll: true });
   }
 }
 function popAfter(c, host, d) {
@@ -2758,35 +3312,50 @@ function popAfter(c, host, d) {
 }
 function popWatch(c) {
   let gone = false;
-  for (const [key, p] of pops) if (!p.win || p.win.closed) { pops.delete(key); gone = true; }
+  if (leaving) return;
+  for (const [key, p] of pops) {
+    const L = dockLay(c, p.mode);
+    if (!p.win || p.win.closed) { pops.delete(key); L.out = L.out.filter((id) => id !== p.id); c.save(); gone = true; continue; }
+    // A window that ends with Glint has no time to say where it was.
+    const at = `${p.win.screenX},${p.win.screenY},${p.win.innerWidth},${p.win.innerHeight}`, still = at === p.at;
+    p.at = at;
+    if (still && at !== p.kept) { p.kept = at; popPlace(c, p); c.save(); }
+  }
   if (!pops.size) { clearInterval(popTimer); popTimer = 0; }
   if (gone) c.render();
 }
 function popIn(c, mode, id) {
-  const key = `${mode}:${id}`, p = pops.get(key);
+  const key = `${mode}:${id}`, p = pops.get(key), L = dockLay(c, mode);
   pops.delete(key);
-  if (p && p.win && !p.win.closed) { try { const L = dockLay(c, mode); L.at[id] = { x: p.win.screenX, y: p.win.screenY, w: p.win.innerWidth, h: p.win.innerHeight }; } catch {} p.win.close(); }
+  L.out = L.out.filter((v) => v !== id);
+  if (p && p.win && !p.win.closed) { try { popPlace(c, p); } catch {} p.win.close(); }
   c.save(); c.render();
 }
-window.addEventListener("beforeunload", () => { for (const p of pops.values()) try { p.win.close(); } catch {} });
+let leaving = false;
+window.addEventListener("beforeunload", () => { leaving = true; for (const p of pops.values()) try { p.win.close(); } catch {} });
 function statsHtml(c) {
   const st = c.glint.status || {}, live = (run.running && run.live) || {}, outs = live.outs || {};
   const row = (k, v, cls = "") => `<div class="st-stat${cls ? ` ${cls}` : ""}"><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
   const dropped = Math.max(0, ...Object.values(outs).map((o) => +o.dropped || 0)), pct = live.frames ? (dropped / live.frames) * 100 : 0;
+  const own = asBegun(c), want = status.running || !recPic ? streamFps(own) : recFps(own), part = live.fps / want;
+  // A window that draws fewer pictures gives fewer: only a screen always has the wanted rate.
+  const slow = !live.fps || liveKind(c) !== "monitor" ? "" : part < 0.8 ? "bad" : part < 0.95 ? "warn" : "";
   return row(t("Streaming"), status.running ? uptime() : t("Off"), status.running ? "on" : "")
     + row(t("Recording"), recording() ? recTime() : t("Off"), recording() ? "on" : "")
-    + row(t("Frame rate"), live.fps ? `${live.fps} fps` : "–")
-    + row(t("Dropped frames"), run.running ? `${dropped} (${pct.toFixed(1)}%)` : "–", dropped && pct >= 1 ? "bad" : "")
+    + row(t("Frame rate"), live.fps ? t("{fps} of {want} fps", { fps: live.fps, want }) : "–", slow)
+    + (status.running ? row(t("Dropped frames (network)"), `${dropped} (${pct.toFixed(1)}%)`, dropped && pct >= 1 ? "bad" : "") : "")
     + Object.entries(outs).map(([id, o]) => row(X("siteName", id) || id, X("siteWord", id) || "", o.state === "failed" ? "bad" : "")).join("")
+    + (space > 0 ? row(t("Disk space"), fmtSize(space), space < 2 ** 30 ? "bad" : space < 5 * 2 ** 30 ? "warn" : "") : "")
     + row(t("CPU (Glint)"), `${(+st.cpu_pct || 0).toFixed(1)}%`)
     + row(t("Memory (Glint)"), `${Math.round((+(st.ram_total > 0 ? st.ram_total : (st.ram_app || 0) + (st.ram_ffmpeg || 0)) || 0) / 1048576)} MB`);
 }
-let statsTimer = 0;
+let statsTimer = 0, space = 0, spaceAt = 0;
 function statsWatch(c) {
   if (statsTimer) return;
   statsTimer = setInterval(() => {
     const els = qsAll(".st-stats");
     if (!els.length) { clearInterval(statsTimer); statsTimer = 0; return; }
+    if (Math.abs(Date.now() - spaceAt) > 10000) { spaceAt = Date.now(); c.invoke("record_space").then((v) => { space = v || 0; }).catch(() => {}); }
     const html = statsHtml(c);
     for (const el of els) if (el.innerHTML !== html) el.innerHTML = html;
   }, 1000);
@@ -3071,6 +3640,7 @@ function dockBind(c, root, mode) {
     if (sec) try { d.after(sec); } catch (e) { console.error("Glint Recording: a dock's after failed", e); }
   }
   popDraw(c);
+  popsBack(c, mode, L, defs);
 }
 
 /* ---------- what a redraw must not take away ----------
@@ -3160,6 +3730,7 @@ function obsHtml(c, mode) {
   obsPage = true; obsMode = mode;
   const sc = liveScene(c);
   c.s.scene_edit = sc.id;
+  if (!tested && !testing && autoEncoder(c)) testEncoder(c);
   if (devices === null && sources(c, sc).some((x) => x.type === "camera")) askDevices(c);
   const x = editList(c, sc).find((v) => v.id === sel);
   if ((rpPane === "props" || rpPane === "filters") && !x) rpPane = "";
@@ -3171,7 +3742,7 @@ function obsHtml(c, mode) {
   const win = !pane ? "" : pane[0] === "fx" ? `<div class="st-obs-win st-obs-fxwin">${pane[1]}</div>`
     : `<div class="st-obs-win"><div class="st-obs-win-h"><b>${esc(pane[0])}</b><button class="st-ib" data-pact="rp-close" title="${esc(t("Close"))}">${ICON.close}</button></div><div class="st-obs-win-b st-props" ${propsOf(sc)}>${pane[1]}</div></div>`;
   const modal = rpPane === "settings" ? settingsHtml(c, mode) : rpPane === "add" ? addWinHtml(c, sc) : rpPane === "audio" ? audioWinHtml(c) : rpPane.startsWith("x:") ? extWinHtml(rpPane.slice(2)) : importWinHtml();
-  const view = `<div class="st-obs-preview" title="${esc(t("Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop."))}">${mode === "stream" ? X("previewTop") || "" : ""}${stageHtml(c, sc, true)}${camNoteHtml(c, sc)}${win}</div>
+  const view = `<div class="st-obs-preview" title="${esc(t("Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop. The arrow keys move it by 1 pixel, with Shift by 10."))}">${mode === "stream" ? X("previewTop") || "" : ""}${stageHtml(c, sc, true)}${camNoteHtml(c, sc)}${win}</div>
     <div class="st-obs-bar"><span class="st-obs-sel">${x ? esc(nameOf(x)) : t("No source selected")}</span>
       <button class="btn sm${rpPane === "props" ? " on" : ""}" data-pact="rp-props" title="${esc(t("Properties"))}"${x ? "" : " disabled"}>${ICON.gear}<span>${t("Properties")}</span></button>
       <button class="btn sm${rpPane === "filters" ? " on" : ""}" data-pact="rp-filters" title="${esc(t("Filters"))}"${x && x.vf ? "" : " disabled"}>${ICON.fx}<span>${t("Filters")}${x && vfCount(x) ? ` (${vfCount(x)})` : ""}</span></button>
@@ -3307,14 +3878,16 @@ async function startStream(from, sites, back = false) {
   const was = back && from.s.on_air, c = was && was.size ? Object.create(from, { air: { value: was } }) : from;
   if (liveKind(c) === "window" && !+c.s.window_hwnd && !c.s.window_exe) throw new Error(t("Pick the window to show first, under Video"));
   const pause_clips = !run.running && (was ? !!was.pause : await askPauseClips(c, "stream"));
+  const encoder = !run.running && !c.air && autoEncoder(c) && testEncoder(c);
   if (!run.running) await freeCams();
   await webSync(c);
+  await encoder;
   let spec = specOf(c, sites);
   const r = recOpts(c), autoRec = r.auto && !run.running && !clipsMode(c) && !recording();
   if (autoRec) { recPic = ownPic(c); spec = { ...specOf(c, sites, recPic), ...recordSpec(c) }; recWas = "starting"; }
   if (run.running) {
-    const { outs, feed, stand_in, source, audio } = spec;
-    take(await c.proc.update(PROC, { ...(X("line") || {}), outs, idle: false, feed, stand_in, source, audio }));
+    const { outs, feed, on_cpu, stand_in, source, audio } = spec;
+    take(await tell(c, { ...(X("line") || {}), outs, idle: false, feed, on_cpu, stand_in, source, audio }));
   } else {
     const shape = { ...shapeNow(c), pause: pause_clips };
     take(await c.proc.live(PROC, { ...spec, pause_clips }));
@@ -3322,6 +3895,7 @@ async function startStream(from, sites, back = false) {
   }
   watch(c);
   c.render();
+  monitorTell(c);
   if (r.auto && !autoRec && !recording()) recStart(c);
 }
 
@@ -3442,10 +4016,15 @@ const LANG = {
     "Sources with the headphones button on in the Studio's mixer are heard here while live or recording": "스튜디오 믹서에서 헤드폰 버튼을 켠 소스는 방송이나 녹화 중에 여기로 들려요",
     "Monitoring: on (heard on {device})": "모니터링: 켜짐 ({device}에서 들림)",
     "Monitor: hear it on your headphones": "모니터: 헤드폰으로 듣기",
+    "Off: Desktop audio records {device} too, so this would be heard twice. Pick another device for Monitoring in Settings, under Audio.": "꺼짐: 데스크톱 오디오도 {device}을(를) 녹음하기 때문에 켜면 두 번 들려요. 설정의 오디오에서 모니터링에 다른 장치를 골라 주세요.",
+    "Desktop audio records this device too, so only videos and alerts are heard here. Pick another device to hear the rest.": "데스크톱 오디오도 이 장치를 녹음하기 때문에 여기서는 동영상과 알림만 들려요. 나머지도 들으려면 다른 장치를 골라 주세요.",
+    "Mono": "모노",
+    "Your voice on both sides, for a microphone that is only heard on one": "한쪽에서만 들리는 마이크의 목소리를 양쪽에서 들리게 해요",
     "Filters: {name}": "필터: {name}",
     "Close": "닫기",
     "Noise suppression": "노이즈 억제",
     "Removes steady noise such as fans and hum. For voices": "팬 소리나 웅웅거림 같은 일정한 잡음을 없애요. 목소리용",
+    "Gain": "게인",
     "Noise gate": "노이즈 게이트",
     "Silent while quieter than the threshold": "기준값보다 작은 소리는 들리지 않아요",
     "Compressor": "컴프레서",
@@ -3505,7 +4084,6 @@ const LANG = {
     "Another microphone, a capture card's sound or an audio interface": "다른 마이크, 캡처 카드 소리, 오디오 인터페이스",
     "Add an input": "입력 추가",
     "Recording saved in {folder}": "녹화를 {folder}에 저장했어요",
-    "The recording stopped:": "녹화가 멈췄어요:",
     "Recording": "녹화 중",
     "Stop recording": "녹화 종료",
     "REC": "REC",
@@ -3558,6 +4136,9 @@ const LANG = {
     "Switch to another scene before deleting the live one": "방송 중인 장면을 지우려면 먼저 다른 장면으로 전환하세요",
     "Delete {name}?": "{name}을(를) 삭제할까요?",
     "Its sources go with it.": "안에 있는 소스도 함께 사라져요.",
+    "Remove {name}?": "{name}을(를) 제거할까요?",
+    "Monitoring plays only videos and alerts now, because Desktop audio records the same device. Pick another device in Settings, under Audio.": "이제 모니터링에서는 동영상과 알림만 들려요. 데스크톱 오디오가 같은 장치를 녹음하기 때문이에요. 설정의 오디오에서 다른 장치를 골라 주세요.",
+    "Ctrl+Z brings it back within a minute.": "1분 안에 Ctrl+Z를 누르면 되돌릴 수 있어요.",
     "Delete": "삭제",
     "Chat": "채팅",
     "Pick a window": "창 선택",
@@ -3625,7 +4206,7 @@ const LANG = {
     "Reset": "초기화",
     "Preview on": "미리 보기 켜짐",
     "Preview off": "미리 보기 꺼짐",
-    "Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop.": "끌어서 옮겨요. 모서리를 끌면 크기가 바뀌고, Shift를 누르면 늘어나고, Alt를 누르면 잘려요.",
+    "Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop. The arrow keys move it by 1 pixel, with Shift by 10.": "끌어서 옮겨요. 모서리를 끌면 크기가 바뀌고, Shift를 누르면 늘어나고, Alt를 누르면 잘려요. 화살표 키를 누르면 1픽셀씩, Shift와 함께 누르면 10픽셀씩 움직여요.",
     "Blur": "블러",
     "Picture": "사진",
     "Strength": "강도",
@@ -3660,6 +4241,7 @@ const LANG = {
     "The LUT and the chroma key show in the recording and the stream, not on this preview.": "LUT와 크로마 키는 이 미리 보기가 아니라 녹화와 방송에 나타나요.",
     "Not recording": "녹화 중 아님",
     "The screen capture stopped and is starting again. The recording goes on.": "화면 캡처가 멈춰서 다시 시작하는 중이에요. 녹화는 계속돼요.",
+    "{encoder} did not start, so the processor does its work. Games may run slower.": "{encoder} 인코더가 시작되지 않아 CPU가 대신 처리하고 있어요. 게임이 느려질 수 있어요.",
     "Recording: start / stop recording": "녹화: 녹화 시작 / 종료",
     "Recording: add a marker": "녹화: 마커 추가",
     "Push to talk (hold)": "눌러서 말하기 (누르고 있기)",
@@ -3732,7 +4314,9 @@ const LANG = {
     "Stats": "통계",
     "Notes": "메모",
     "Notes for this stream": "이 방송의 메모",
-    "Dropped frames": "드롭된 프레임",
+    "Dropped frames (network)": "드롭된 프레임 (네트워크)",
+    "{fps} of {want} fps": "{fps} / {want} fps",
+    "Disk space": "디스크 여유 공간",
     "Stopped": "중지됨",
     "CPU (Glint)": "CPU (Glint)",
     "Memory (Glint)": "메모리 (Glint)",
@@ -3764,6 +4348,10 @@ const LANG = {
     "It shows a file from the PC. Glint shows web addresses": "PC의 파일을 보여주는 소스예요. Glint는 웹 주소만 보여줘요",
     "Its address cannot be shown": "이 주소는 보여줄 수 없어요",
     "Its crop was left out": "자르기는 빠졌어요",
+    "Its mirroring was left out": "반전은 빠졌어요",
+    "Its blending mode was left out": "혼합 모드는 빠졌어요",
+    "Its show and hide transitions were left out": "표시와 숨김 전환은 빠졌어요",
+    "The file does not say how large its picture is. Use Fit if its size is wrong": "파일에 화면 크기가 없어요. 크기가 다르면 맞추기를 누르세요",
     "Its text comes from a file": "텍스트를 파일에서 읽는 소스예요",
     "Media share": "미디어 공유",
     "My scenes": "내 장면",
@@ -3877,10 +4465,15 @@ const LANG = {
     "Sources with the headphones button on in the Studio's mixer are heard here while live or recording": "Οι πηγές με ενεργό το κουμπί ακουστικών στον μίκτη του Studio ακούγονται εδώ κατά τη μετάδοση ή την εγγραφή",
     "Monitoring: on (heard on {device})": "Παρακολούθηση: ενεργή (ακούγεται στο {device})",
     "Monitor: hear it on your headphones": "Παρακολούθηση: άκουσέ το στα ακουστικά σου",
+    "Off: Desktop audio records {device} too, so this would be heard twice. Pick another device for Monitoring in Settings, under Audio.": "Ανενεργό: ο ήχος επιφάνειας εργασίας γράφει κι αυτός από {device}, οπότε θα ακουγόταν δύο φορές. Διάλεξε άλλη συσκευή για την Παρακολούθηση στις Ρυθμίσεις, στον Ήχο.",
+    "Desktop audio records this device too, so only videos and alerts are heard here. Pick another device to hear the rest.": "Ο ήχος επιφάνειας εργασίας γράφει κι αυτός από αυτή τη συσκευή, οπότε εδώ ακούγονται μόνο βίντεο και ειδοποιήσεις. Διάλεξε άλλη συσκευή για να ακούς και τα υπόλοιπα.",
+    "Mono": "Μονοφωνικό",
+    "Your voice on both sides, for a microphone that is only heard on one": "Η φωνή σου και στις δύο πλευρές, για μικρόφωνο που ακούγεται μόνο στη μία",
     "Filters: {name}": "Φίλτρα: {name}",
     "Close": "Κλείσιμο",
     "Noise suppression": "Καταστολή θορύβου",
     "Removes steady noise such as fans and hum. For voices": "Αφαιρεί σταθερό θόρυβο όπως ανεμιστήρες και βόμβο. Για φωνές",
+    "Gain": "Απολαβή",
     "Noise gate": "Πύλη θορύβου",
     "Silent while quieter than the threshold": "Σιωπή όσο ο ήχος είναι κάτω από το όριο",
     "Compressor": "Συμπιεστής",
@@ -3940,7 +4533,6 @@ const LANG = {
     "Another microphone, a capture card's sound or an audio interface": "Άλλο μικρόφωνο, ο ήχος μιας κάρτας λήψης ή μια κάρτα ήχου",
     "Add an input": "Προσθήκη εισόδου",
     "Recording saved in {folder}": "Η εγγραφή αποθηκεύτηκε στο {folder}",
-    "The recording stopped:": "Η εγγραφή σταμάτησε:",
     "Recording": "Εγγραφή",
     "Stop recording": "Διακοπή εγγραφής",
     "REC": "REC",
@@ -3993,6 +4585,9 @@ const LANG = {
     "Switch to another scene before deleting the live one": "Πέρασε σε άλλη σκηνή πριν διαγράψεις αυτή που είναι στον αέρα",
     "Delete {name}?": "Διαγραφή του {name};",
     "Its sources go with it.": "Φεύγουν και οι πηγές της.",
+    "Remove {name}?": "Αφαίρεση του {name};",
+    "Monitoring plays only videos and alerts now, because Desktop audio records the same device. Pick another device in Settings, under Audio.": "Η Παρακολούθηση παίζει πια μόνο βίντεο και ειδοποιήσεις, γιατί ο ήχος επιφάνειας εργασίας γράφει από την ίδια συσκευή. Διάλεξε άλλη συσκευή στις Ρυθμίσεις, στον Ήχο.",
+    "Ctrl+Z brings it back within a minute.": "Πάτα Ctrl+Z μέσα σε ένα λεπτό για να επιστρέψει.",
     "Delete": "Διαγραφή",
     "Chat": "Συνομιλία",
     "Pick a window": "Διάλεξε παράθυρο",
@@ -4060,7 +4655,7 @@ const LANG = {
     "Reset": "Επαναφορά",
     "Preview on": "Προεπισκόπηση ενεργή",
     "Preview off": "Προεπισκόπηση ανενεργή",
-    "Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop.": "Σύρε για μετακίνηση. Σύρε μια γωνία για αλλαγή μεγέθους, με Shift για τέντωμα, με Alt για περικοπή.",
+    "Drag to move. Drag a corner to size, with Shift to stretch, with Alt to crop. The arrow keys move it by 1 pixel, with Shift by 10.": "Σύρε για μετακίνηση. Σύρε μια γωνία για αλλαγή μεγέθους, με Shift για τέντωμα, με Alt για περικοπή. Τα βέλη το μετακινούν κατά 1 εικονοστοιχείο, με Shift κατά 10.",
     "Blur": "Θόλωμα",
     "Picture": "Εικόνα",
     "Strength": "Ένταση",
@@ -4095,6 +4690,7 @@ const LANG = {
     "The LUT and the chroma key show in the recording and the stream, not on this preview.": "Το LUT και το chroma key φαίνονται στην εγγραφή και στη μετάδοση, όχι σε αυτή την προεπισκόπηση.",
     "Not recording": "Χωρίς εγγραφή",
     "The screen capture stopped and is starting again. The recording goes on.": "Η λήψη οθόνης σταμάτησε και ξεκινά ξανά. Η εγγραφή συνεχίζεται.",
+    "{encoder} did not start, so the processor does its work. Games may run slower.": "Το {encoder} δεν ξεκίνησε, οπότε τη δουλειά του την κάνει ο επεξεργαστής. Τα παιχνίδια ίσως τρέχουν πιο αργά.",
     "Recording: start / stop recording": "Εγγραφή: έναρξη / διακοπή εγγραφής",
     "Recording: add a marker": "Εγγραφή: προσθήκη δείκτη",
     "Push to talk (hold)": "Πατήστε για ομιλία (κρατήστε)",
@@ -4167,7 +4763,9 @@ const LANG = {
     "Stats": "Στατιστικά",
     "Notes": "Σημειώσεις",
     "Notes for this stream": "Σημειώσεις για αυτή τη μετάδοση",
-    "Dropped frames": "Χαμένα καρέ",
+    "Dropped frames (network)": "Χαμένα καρέ (δίκτυο)",
+    "{fps} of {want} fps": "{fps} από {want} fps",
+    "Disk space": "Ελεύθερος χώρος",
     "Stopped": "Σταμάτησε",
     "CPU (Glint)": "CPU (Glint)",
     "Memory (Glint)": "Μνήμη (Glint)",
@@ -4199,6 +4797,10 @@ const LANG = {
     "It shows a file from the PC. Glint shows web addresses": "Δείχνει αρχείο από τον υπολογιστή. Το Glint δείχνει διευθύνσεις ιστού",
     "Its address cannot be shown": "Η διεύθυνσή του δεν μπορεί να εμφανιστεί",
     "Its crop was left out": "Η περικοπή του παραλείφθηκε",
+    "Its mirroring was left out": "Ο καθρεφτισμός του παραλείφθηκε",
+    "Its blending mode was left out": "Η λειτουργία ανάμειξής του παραλείφθηκε",
+    "Its show and hide transitions were left out": "Οι μεταβάσεις εμφάνισης και απόκρυψής του παραλείφθηκαν",
+    "The file does not say how large its picture is. Use Fit if its size is wrong": "Το αρχείο δεν λέει πόσο μεγάλη είναι η εικόνα του. Αν το μέγεθος είναι λάθος, πάτησε Προσαρμογή",
     "Its text comes from a file": "Το κείμενό του προέρχεται από αρχείο",
     "Media share": "Κοινή χρήση πολυμέσων",
     "My scenes": "Οι σκηνές μου",
@@ -4260,9 +4862,9 @@ Glint.register({
   actions: {
     record: (c) => toggleRecord(c),
     marker: (c) => refresh(c).then(() => recMark(c)),
-    "mute-mic": (c) => refresh(c).then(() => muteKey(c, "mic", t("Microphone"))),
-    "mute-desktop": (c) => refresh(c).then(() => muteKey(c, "desktop", t("Desktop audio"))),
-    ptt: (c, e) => { pttDown = !(e && e.up); if (!mixOf(c).mic.ptt) return; if (run.running) pushAudio(c); else refresh(c).then(() => pushAudio(c)); },
+    "mute-mic": (c, e) => refresh(c).then(() => muteKey(c, "mic", t("Microphone"), e && e.at)),
+    "mute-desktop": (c, e) => refresh(c).then(() => muteKey(c, "desktop", t("Desktop audio"), e && e.at)),
+    ptt: (c, e) => { pttDown = !(e && e.up); if (!mixOf(c).mic.ptt) return; const at = e && e.at; if (run.running) pushAudio(c, at); else refresh(c).then(() => pushAudio(c, at)); },
     ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`scene-${n}`, (c) => refresh(c).then(() => { const sc = sceneAt(c, n - 1); if (sc) switchLive(c, sc.id); })])),
   },
   onProc: (st, c) => {

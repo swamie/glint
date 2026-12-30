@@ -1,6 +1,6 @@
 [package]
 name = "glint"
-version = "2.7.7"
+version = "2.7.8"
 edition = "2021"
 description = "Offline instant-replay clipper"
 license = "GPL-3.0-or-later"
@@ -123,6 +123,19 @@ features = [
     "Foundation",
     "Foundation_Collections",
     "Storage_Streams",
+    # The preview on the graphics card (src/stage).
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Security_Authorization_AppCapabilityAccess",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_System_Performance",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
 ]
 
 [features]

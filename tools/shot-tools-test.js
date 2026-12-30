@@ -352,5 +352,29 @@ const TOOLS = [
     if (said >= 0) errors.splice(said, 1);
     await p.close();
   }
+  {
+    // The color picker reads one pixel and makes no canvas as large as the layers.
+    const p = await open(), { E } = p;
+    const got = await E(async () => {
+      SE.set({ ...SE.doc, layers: [
+        { id: "a", type: "rect", x: 100, y: 100, w: 900, h: 500, stroke: "#ff0000", fill: "#336699", sw: 20, shadow: { color: "#000000", blur: 30, dy: 8 } },
+        { id: "b", type: "ellipse", x: 300, y: 200, w: 700, h: 400, rot: 15, stroke: "#00ff00", sw: 12, opacity: 0.5 },
+      ] });
+      const { finished } = await import("./shot/render.js"), whole = finished(SE.doc, SE.env).getContext("2d");
+      const all = HTMLCanvasElement.prototype, real = all.getContext, made = [];
+      all.getContext = function (...r) { made.push(this.width * this.height); return real.apply(this, r); };
+      let far = 0, most = 0;
+      for (const [x, y] of [[100, 95], [105, 300], [500, 300], [1010, 620], [640, 205], [990, 610], [50, 50], [600, 625], [313, 380]]) {
+        const hex = SE.colorAt(x, y), want = whole.getImageData(x, y, 1, 1).data;
+        far = Math.max(far, ...[1, 3, 5].map((i, n) => Math.abs(parseInt(hex.slice(i, i + 2), 16) - want[n])));
+        most = Math.max(most, ...made.splice(0));
+      }
+      all.getContext = real;
+      return { far, most };
+    });
+    check("the color picker makes only small canvases", got.most < 40000, JSON.stringify(got));
+    check("and names the color of the picture", got.far <= 3, JSON.stringify(got));
+    await p.close();
+  }
   await end();
 })().catch((e) => { console.error(e); process.exit(2); });

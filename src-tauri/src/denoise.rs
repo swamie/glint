@@ -1,25 +1,19 @@
 use crate::audio::Pcm;
+use crate::samples::{Mono, RATE};
 use nnnoiseless::DenoiseState;
 use std::sync::Mutex;
 
 const FRAME: usize = DenoiseState::FRAME_SIZE;
-const RATE: u32 = 48_000;
 const CHUNK: usize = FRAME * 1500;
 const PREROLL: usize = FRAME * 100;
 
 pub fn process(pcm: &mut Pcm) {
     let frames = pcm.data.len() / 2;
-    if frames < FRAME || pcm.rate == 0 {
+    if frames < FRAME || pcm.rate != RATE {
         return;
     }
-    let mono: Vec<f32> = pcm.data.chunks_exact(2).map(|s| (s[0] as f32 + s[1] as f32) * 0.5).collect();
-    let input = if pcm.rate == RATE {
-        mono
-    } else {
-        let r = resample(&mono, pcm.rate, RATE);
-        drop(mono);
-        r
-    };
+    let mut mono = Mono::new();
+    let input: Vec<f32> = pcm.data.chunks_exact(2).map(|s| mono.one(s[0] as f32, s[1] as f32)).collect();
     let mut out = vec![0f32; input.len()];
     {
         let jobs: Mutex<Vec<(usize, &mut [f32])>> = Mutex::new(out.chunks_mut(CHUNK).enumerate().map(|(i, c)| (i * CHUNK, c)).collect());
@@ -34,7 +28,6 @@ pub fn process(pcm: &mut Pcm) {
             }
         });
     }
-    let out = if pcm.rate == RATE { out } else { resample(&out, RATE, pcm.rate) };
     for (i, s) in pcm.data.chunks_exact_mut(2).enumerate() {
         let v = out.get(i).copied().unwrap_or(0.0).clamp(-32768.0, 32767.0) as i16;
         s[0] = v;
@@ -69,6 +62,7 @@ fn clean(input: &[f32], start: usize, dst: &mut [f32]) {
 /// The same for sound that is still being recorded, given piece by piece.
 pub struct Stream {
     state: Box<DenoiseState<'static>>,
+    mono: Mono,
     waiting: Vec<f32>,
     done: std::collections::VecDeque<f32>,
 }
@@ -78,14 +72,14 @@ impl Stream {
     pub const LAG: f64 = 2.0 * FRAME as f64 / RATE as f64;
 
     pub fn new() -> Stream {
-        Stream { state: DenoiseState::new(), waiting: Vec::with_capacity(FRAME), done: std::iter::repeat_n(0.0, FRAME).collect() }
+        Stream { state: DenoiseState::new(), mono: Mono::new(), waiting: Vec::with_capacity(FRAME), done: std::iter::repeat_n(0.0, FRAME).collect() }
     }
 
     /// `stereo`: 48 kHz, at the level of 16-bit sound.
     pub fn run(&mut self, stereo: &mut [f32]) {
         let mut cleaned = [0f32; FRAME];
         for s in stereo.chunks_exact(2) {
-            self.waiting.push((s[0] + s[1]) * 0.5);
+            self.waiting.push(self.mono.one(s[0], s[1]));
             if self.waiting.len() == FRAME {
                 self.state.process_frame(&mut cleaned, &self.waiting);
                 self.waiting.clear();
@@ -96,24 +90,6 @@ impl Stream {
             s.fill(self.done.pop_front().unwrap_or(0.0));
         }
     }
-}
-
-fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if x.is_empty() || from == to {
-        return x.to_vec();
-    }
-    let n = (x.len() as u64 * to as u64 / from as u64) as usize;
-    let step = from as f64 / to as f64;
-    (0..n)
-        .map(|i| {
-            let p = i as f64 * step;
-            let a = p.floor() as usize;
-            let frac = (p - a as f64) as f32;
-            let s0 = x[a.min(x.len() - 1)];
-            let s1 = x[(a + 1).min(x.len() - 1)];
-            s0 + (s1 - s0) * frac
-        })
-        .collect()
 }
 
 #[cfg(test)]

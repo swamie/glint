@@ -2,9 +2,13 @@
 //! Shift+F8 are separate bindings, and the most specific match wins. Extra
 //! held modifiers that belong to no binding (Ctrl while crouching) still fall
 //! back to the plain key, and the key press is never swallowed from the game.
+#[cfg(windows)]
+use crate::presses::Buttons;
 use crate::presses::{self, ClipPress, Presses, Timing};
 use crate::settings::Keybind;
 use std::collections::HashMap;
+#[cfg(windows)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -117,22 +121,27 @@ fn bind_for(key: u32, mods: u8) -> Option<presses::Bind> {
     Some(presses::Bind { id: best.id.clone(), clip: best.clip, when_held: best.when_held })
 }
 
+/// How often Windows is asked about a key whose release matters, or a mouse button with a keybind.
+const ASK_EVERY: Duration = Duration::from_millis(15);
+
 fn follow_keys(events: Receiver<KeyEvent>, tx: Sender<String>) {
     let began = Instant::now();
     let ms = |at: Instant| at.saturating_duration_since(began).as_millis() as u64;
     let mut presses = Presses::default();
     let mut down_as: HashMap<u32, (u32, bool)> = HashMap::new();
     let mut one_press = OnePress::default();
+    let mut asked = began;
     loop {
-        let wait = presses.next_hold().map(|at| Duration::from_millis(at.saturating_sub(ms(Instant::now()))));
+        let hold = presses.next_hold().map(|at| Duration::from_millis(at.saturating_sub(ms(Instant::now()))));
+        let wait = hold.into_iter().chain(presses.awaits_up().then_some(ASK_EVERY)).min();
         let event = match wait {
             Some(wait) => events.recv_timeout(wait),
             None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         let timing = *TIMING.lock().unwrap();
-        let fired = match event {
+        let mut fired = match event {
             Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => presses.tick(ms(Instant::now()), |key| down_as.get(&key).is_some_and(|(vk, from_window)| *from_window || held(*vk as i32))),
+            Err(RecvTimeoutError::Timeout) => presses.tick(ms(Instant::now()), |key| still_held(&down_as, key)),
             Ok(e) if e.key == WINDOW_LEFT => {
                 let left: Vec<u32> = down_as.iter().filter(|(_, (_, from_window))| *from_window).map(|(key, _)| *key).collect();
                 left.into_iter().flat_map(|key| {
@@ -150,11 +159,52 @@ fn follow_keys(events: Receiver<KeyEvent>, tx: Sender<String>) {
                 presses.release(e.key, ms(e.at), timing)
             }
         };
+        if asked.elapsed() >= ASK_EVERY {
+            asked = Instant::now();
+            fired.extend(presses.lost(|key| still_held(&down_as, key)));
+        }
         for f in fired {
             if tx.send(f.message()).is_err() {
                 return;
             }
         }
+    }
+}
+
+/// A key that only Glint's own window reported is let go by that window.
+fn still_held(down_as: &HashMap<u32, (u32, bool)>, key: u32) -> bool {
+    down_as.get(&key).is_some_and(|(vk, from_window)| *from_window || held(*vk as i32))
+}
+
+const MOUSE: [(&str, u32); 3] = [("Mouse3", 0x04), ("Mouse4", 0x05), ("Mouse5", 0x06)];
+
+/// Asks for the mouse buttons that have a keybind, as OBS does. A mouse hook would run at every move of the mouse.
+#[cfg(windows)]
+fn watch_mouse() {
+    static ON: AtomicBool = AtomicBool::new(false);
+    if ON.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let look = || {
+        let mut buttons = Buttons::default();
+        loop {
+            let bound: Vec<u32> = {
+                let binds = BINDS.lock().unwrap();
+                let bound: Vec<u32> = MOUSE.iter().map(|(_, vk)| *vk).filter(|vk| binds.iter().any(|b| b.vk == *vk)).collect();
+                if bound.is_empty() {
+                    ON.store(false, Ordering::SeqCst);
+                    return;
+                }
+                bound
+            };
+            for (vk, down) in buttons.look(&bound, |vk| held(vk as i32)) {
+                send_key(vk, vk, down);
+            }
+            std::thread::sleep(ASK_EVERY);
+        }
+    };
+    if std::thread::Builder::new().name("hotkeys-mouse".into()).spawn(look).is_err() {
+        ON.store(false, Ordering::SeqCst);
     }
 }
 
@@ -175,6 +225,9 @@ pub fn vk_from_code(code: &str) -> Option<u32> {
     }
     if let Some(d) = code.strip_prefix("Numpad").and_then(|n| n.parse::<u32>().ok()) {
         return (d <= 9).then(|| 0x60 + d);
+    }
+    if let Some((_, vk)) = MOUSE.iter().find(|(name, _)| *name == code) {
+        return Some(*vk);
     }
     Some(match code {
         "NumpadMultiply" => 0x6A,
@@ -213,13 +266,25 @@ pub fn set_binds(keybinds: &[Keybind]) {
             Some(Bind { vk, mods, id: k.id.clone(), clip: k.action == "clip", when_held: k.held().is_some() })
         })
         .collect();
+    let mouse = binds.iter().any(|b| MOUSE.iter().any(|(_, vk)| *vk == b.vk));
     *BINDS.lock().unwrap() = binds;
+    #[cfg(windows)]
+    if mouse {
+        watch_mouse();
+    }
+    #[cfg(not(windows))]
+    if mouse {
+        crate::util::log("hotkeys: mouse buttons work as keybinds on Windows only");
+    }
     #[cfg(not(windows))]
     linux::binds_changed();
 }
 
+/// The press that chose a mouse button is seen by `watch_mouse` up to two of its looks later.
+const CHOSEN: Duration = Duration::from_millis(80);
+
 pub fn suspend(on: bool) {
-    *SUSPEND_UNTIL.lock().unwrap() = on.then(|| Instant::now() + Duration::from_secs(12));
+    *SUSPEND_UNTIL.lock().unwrap() = Some(Instant::now() + if on { Duration::from_secs(12) } else { CHOSEN });
 }
 
 fn suspended() -> bool {
@@ -383,6 +448,15 @@ pub fn start(tx: Sender<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_press_that_chose_a_mouse_button_does_nothing_else() {
+        suspend(true);
+        suspend(false);
+        assert!(suspended(), "the button is still to be looked at");
+        std::thread::sleep(CHOSEN + Duration::from_millis(20));
+        assert!(!suspended());
+    }
 
     #[test]
     fn a_press_that_the_hook_and_the_window_report_counts_once() {

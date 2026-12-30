@@ -279,7 +279,7 @@ const SET_SECTIONS = {
       ${row(t("Sort existing clips"), t("Moves clips that are not in a folder"), `<button class="btn sm" data-act="sort-games">${t("Sort by game")}</button>`)}
     </div>
     <div class="section"><h2>${t("Screenshots")}</h2>
-      ${row(t("Screenshot format"), "", select("screenshot_format", SHOT_FORMATS()))}
+      ${row(t("Screenshot format"), t("In a game, screenshots have the resolution of your clips."), select("screenshot_format", SHOT_FORMATS()))}
       ${S.monitors.length > 1 ? row(t("Screenshot key takes"), "", select("screenshot_screen", SHOT_SCREENS())) : ""}
     </div>`,
   program: () => `

@@ -10,7 +10,7 @@ use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
 use x11rb::rust_connection::RustConnection;
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Monitor {
     pub index: u32,
     pub name: String,
@@ -215,6 +215,7 @@ pub struct MonitorSource {
     pub hmonitor: u64,
     pub dxgi_output: Option<u32>,
     pub dxgi_adapter: Option<u32>,
+    pub turned: u32,
 }
 
 pub fn monitor_handles() -> Vec<(u64, String)> {
@@ -222,6 +223,10 @@ pub fn monitor_handles() -> Vec<(u64, String)> {
 }
 
 pub fn dxgi_outputs() -> Vec<(u32, u32, String)> {
+    Vec::new()
+}
+
+pub fn card_makers() -> Vec<u32> {
     Vec::new()
 }
 
@@ -235,7 +240,7 @@ pub fn monitor_text(mons: &[Monitor], index: u32) -> String {
 pub fn source_among(name: &str, handles: &[(u64, String)], outputs: &[(u32, u32, String)]) -> MonitorSource {
     let same = |n: &str| n.eq_ignore_ascii_case(name);
     let out = outputs.iter().find(|(_, _, n)| same(n));
-    MonitorSource { name: name.to_string(), hmonitor: handles.iter().find(|(_, n)| same(n)).map_or(0, |(h, _)| *h), dxgi_output: out.map(|(_, o, _)| *o), dxgi_adapter: out.map(|(a, _, _)| *a) }
+    MonitorSource { name: name.to_string(), hmonitor: handles.iter().find(|(_, n)| same(n)).map_or(0, |(h, _)| *h), dxgi_output: out.map(|(_, o, _)| *o), dxgi_adapter: out.map(|(a, _, _)| *a), turned: 0 }
 }
 
 pub fn monitor_source(_index: u32) -> Option<MonitorSource> {
@@ -448,6 +453,7 @@ pub struct TreeMem {
     pub window: u64,
     pub tools: u64,
     pub private: bool,
+    pub tools_cpu: Option<f64>,
 }
 
 impl TreeMem {
@@ -482,7 +488,7 @@ fn tree_memory_now() -> TreeMem {
     let Some(own) = private_bytes(me) else {
         let own = proc_stats(0).map_or(0, |(_, rss)| rss);
         let kids: u64 = descendants_quick(me).iter().filter_map(|&pid| proc_stats(pid)).map(|(_, rss)| rss).sum();
-        return TreeMem { own, window: 0, tools: kids, private: false };
+        return TreeMem { own, window: 0, tools: kids, private: false, tools_cpu: None };
     };
     let mut mem = TreeMem { own, private: true, ..Default::default() };
     for pid in descendants_quick(me) {

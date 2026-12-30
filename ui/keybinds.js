@@ -188,6 +188,15 @@ function kbListen(e) {
   });
 }
 
+/** A bound mouse button is seen by hotkeys.rs, in Glint's own window too. Here it is only chosen. */
+function kbMouse(e) {
+  const code = { 1: "Mouse3", 3: "Mouse4", 4: "Mouse5" }[e.button];
+  if (S.capturing === null || !code) return;
+  e.preventDefault();
+  kbListen({ code, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey, preventDefault() {}, stopPropagation: () => e.stopPropagation() });
+}
+window.addEventListener("mousedown", kbMouse, true);
+
 function kbPressed(e) {
   const typing = e.target.matches?.("input, textarea") && !e.ctrlKey && !e.altKey && !e.metaKey && !/^F\d+$/.test(e.code);
   if (!typing && S.settings) {

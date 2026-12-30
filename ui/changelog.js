@@ -2,6 +2,37 @@
 
 const wnReleases = () => [
   {
+    version: "2.7.8", date: "2026-12-30",
+    new: [
+      { title: t("Move sources exactly"), text: t("Arrow keys move a source, Shift moves it further. Sources catch each other's edges, also while you size them.") },
+      { title: t("Gain and Mono for your microphone"), text: t("In the filters of the mixer. Gain makes a quiet microphone up to 30 dB louder. Mono puts a voice that is only on one side on both.") },
+      { title: t("Mouse buttons as keybinds"), text: t("Buttons 3, 4 and 5 work for every keybind, also for push to talk.") },
+    ],
+    improved: [
+      t("Recordings, streams and clips move more evenly, above all on monitors with a high refresh rate."),
+      t("If the graphics card's encoder fails, a recording or stream goes on with another one."),
+      t("On a slow connection the bitrate drops sooner, and TikTok's picture has its own. Viewers see fewer frozen pictures."),
+      t("You hear a sound when a recording or stream ends by itself, and Glint tells you why."),
+      t("A recording stops in time when the drive is almost full, and the PC stays awake while you record."),
+      t("MP4 recordings are ordinary MP4 files, and their markers are where you set them."),
+      t("The mixer shows dB and is fine down to quiet. You hear a change while you drag."),
+      t("Removing a source asks first, and Ctrl+Z brings it back within a minute."),
+      t("When Glint's YouTube allowance for the day is used up, you can still go live there with your stream key."),
+    ],
+    fixed: [
+      t("The sound no longer crackles or sounds rough, and nothing is heard twice in a stream."),
+      t("Push to talk keeps the first and last word, and mute works the moment you press it."),
+      t("A paused recording no longer holds sound from the pause."),
+      t("With noise suppression, a microphone that is only on one side is no longer half as loud."),
+      t("Colors are right in scenes and in JPG screenshots."),
+      t("Text, chat, color correction and mirrored sources look the same in the preview and in the recording."),
+      t("Scenes from OBS keep the place and size of their sources."),
+      t("A YouTube stream that has ended no longer comes back by itself."),
+      t("Twitch and Kick chat come back after a lost connection."),
+      t("The screenshot editor tells you when it cannot open or save an edit."),
+    ],
+  },
+  {
     version: "2.7.7", date: "2026-12-29",
     new: [
       { title: t("Docks that work like OBS"), text: t("Drag a dock by its title in Record or Stream. Put it beside another one, on it as a tab, or let it float.") },

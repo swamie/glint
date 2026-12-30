@@ -18,6 +18,7 @@ import { START, TOOLS, toolById } from "./tools.js";
 const STYLE_KEY = "glint.shot.style";
 /** The color of a kind of layer that the eyedropper changes. */
 const COLOR_OF = { text: "color", step: "color", hide: "color", pen: "stroke", marker: "stroke", arrow: "stroke", rect: "stroke", ellipse: "stroke", mag: "stroke" };
+const NUDGE_JOIN = 1000;
 /** Layers that were copied, also for another screenshot. */
 let copied = null;
 
@@ -79,8 +80,17 @@ export class Editor {
 
   async load() {
     try {
-      const kept = await this.kept();
+      let kept = null;
+      try { kept = await this.kept(); } catch (e) {
+        console.error("Glint: the layers of this screenshot could not be opened", e);
+        if (this.over) return;
+        if (!this.clip.path) throw e;
+        const plain = await ask(t("The layers of this screenshot could not be opened. They are not deleted. Open the picture without them?"), t("Open without layers"));
+        if (this.over) return;
+        if (!plain) return void this.host.leave();
+      }
       if (this.over) return kept?.src.close();
+      if (kept) this.auto.opened(kept);
       const src = kept?.src || (await loadPicture(this.clip.path));
       if (this.over) return src.close?.();
       this.env.src = src;
@@ -102,16 +112,12 @@ export class Editor {
   }
   /** What Glint kept of an earlier edit of this screenshot: its layers and the picture they lie on. */
   async kept() {
-    try {
-      const had = await invoke("shot_edit_open", { id: this.clip.id });
-      if (!had) return null;
-      const src = await createImageBitmap(new Blob([await T.core.invoke("shot_original", { id: this.clip.id })])), doc = await unpackEdit(had.doc, this.pictures.all);
-      if (doc && (doc.src.w !== src.width || doc.src.h !== src.height)) throw new Error("the original has another size");
-      return { src, doc, draft: had.draft };
-    } catch (e) {
-      console.error("Glint: the layers of this screenshot could not be opened", e);
-      return null;
-    }
+    const had = await invoke("shot_edit_open", { id: this.clip.id });
+    if (!had || this.over) return null;
+    if (had.changed && (await ask(t("Another program has changed this picture since it was edited here. Which one do you want to open?"), t("Changed picture"), t("Earlier edit")))) return null;
+    const src = await createImageBitmap(new Blob([await T.core.invoke("shot_original", { name: had.name })])), doc = await unpackEdit(had.doc, this.pictures.all);
+    if (doc && (doc.src.w !== src.width || doc.src.h !== src.height)) throw new Error("the original has another size");
+    return { ...had, src, doc };
   }
   end() {
     cpClose(false);
@@ -191,7 +197,7 @@ export class Editor {
   undo(redo) {
     this.pickEnd();
     this.writeDone();
-    this.draft = null;
+    this.draft = this.nudged = null;
     const before = this.stage.shown;
     if (!(redo ? this.hist.redo() : this.hist.undo())) return;
     this.changed();
@@ -208,7 +214,18 @@ export class Editor {
     this.set(flipDoc(this.doc, axis));
   }
   align(how) { this.set(alignLayers(this.doc, this.sel.filter((id) => !layerById(this.doc, id).locked), how)); }
-  nudge(dx, dy) { this.set(withLayers(this.doc, this.sel.filter((id) => !layerById(this.doc, id).locked), (l) => shiftLayer(l, dx, dy))); }
+  /** An arrow key that is held or pressed again soon moves in one step of the history. */
+  nudge(dx, dy) {
+    const now = performance.now(), last = this.nudged, sel = this.sel.join();
+    const doc = withLayers(this.doc, this.sel.filter((id) => !layerById(this.doc, id).locked), (l) => shiftLayer(l, dx, dy));
+    if (last && last.doc === this.hist.doc && last.sel === sel && now - last.at < NUDGE_JOIN) {
+      this.pickEnd();
+      this.draft = null;
+      this.hist.extend(doc);
+      this.changed(false);
+    } else this.set(doc);
+    this.nudged = { doc: this.hist.doc, sel, at: now };
+  }
   copyLayers() {
     const layers = this.doc.layers.filter((l) => this.sel.includes(l.id));
     copied = { layers, assets: layers.filter((l) => l.asset).map((l) => [l.asset, this.pictures.all.get(l.asset)?.blob]) };
@@ -345,8 +362,8 @@ export class Editor {
   }
   buttons() {
     const at = (act) => this.root.querySelector(`[data-sx="${act}"]`), ready = !!this.env.src && !this.busy;
-    at("undo").disabled = !this.hist.past.length;
-    at("redo").disabled = !this.hist.future.length;
+    at("undo").disabled = !!this.locked || !this.hist.past.length;
+    at("redo").disabled = !!this.locked || !this.hist.future.length;
     for (const act of ["copy", "more", "compare", "save"]) at(act).disabled = !ready;
     for (const b of this.root.querySelectorAll("[data-tool]")) { const on = b.dataset.tool === (this.picking ? "drop" : this.tool); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); }
     this.stage.root.style.cursor = this.cursor;
@@ -381,7 +398,7 @@ export class Editor {
     on(window, "blur", () => { this.space(false); this.up(); });
   }
   pasted(e) {
-    if (e.target.closest?.("input, textarea") || !this.env.src) return;
+    if (e.target.closest?.("input, textarea") || !this.env.src || this.locked) return;
     const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith("image/"));
     e.preventDefault();
     if (file) this.pictures.add(file); else this.paste();
@@ -474,32 +491,53 @@ export class Editor {
     el.firstElementChild.focus();
   }
 
-  async work(run) {
+  /** `closes`: the editor closes after it, so nothing may be drawn that would not be in the saved picture. */
+  async work(run, closes) {
     if (this.busy || !this.env.src) return;
     this.writeDone();
     this.keep();
     this.busy = true;
+    let free;
+    if (closes) this.lock(new Promise((r) => { free = r; }));
     this.buttons();
-    try { return await run(); } catch (e) { fail(e); } finally { this.busy = false; if (!this.over) this.buttons(); }
+    try { return await run(); } catch (e) { fail(e); } finally {
+      this.busy = false;
+      if (closes) this.lock(null);
+      free?.();
+      if (!this.over) this.buttons();
+    }
+  }
+  lock(until) {
+    this.locked = until;
+    if (until) { this.up(); this.keep(); }
+    for (const el of this.root.querySelectorAll(".sx-tools, .sx-stage, .sx-side")) el.inert = !!until;
   }
   copy() { return this.save("clipboard"); }
   /** `made` is a picture that the export dialog has ready. */
   save(mode, made = null) {
     return this.work(async () => {
-      // The saved picture takes the draft over, and with it the layers.
-      if (mode !== "clipboard" && mode !== "file") await this.auto.now(true).catch((e) => { if (mode === "replace") throw e; console.error("Glint: the layers could not be kept", e); });
-      const meta = await (made ? sendMade(made, mode, this.clip.id, true) : sendPicture(this, mode));
+      // The saved picture takes the draft over, and with it the layers. A draft from before is not the picture that is saved.
+      let layers = "", lost = false;
+      if (mode !== "clipboard" && mode !== "file") {
+        try { await this.auto.now(true); layers = this.auto.own; } catch (e) {
+          if (mode === "replace") throw e;
+          console.error("Glint: the layers could not be kept", e);
+          lost = true;
+        }
+      }
+      const meta = await (made ? sendMade(made, mode, this.clip.id, layers) : sendPicture(this, mode, layers));
       if (mode === "clipboard") return flash(t("Screenshot copied. Paste it anywhere."));
       if (!meta) return;
       if (mode === "file") return flash(t("Saved as “{title}”", { title: meta.title }));
+      if (lost || (layers && !meta.layers && this.doc !== this.plain)) return this.host.savedFlat(meta);
       this.hist.saved = this.hist.doc;
       this.host.saved(this, meta, mode === "replace");
-    });
+    }, mode !== "clipboard" && mode !== "file");
   }
 
   key(e) {
     const typing = e.target.closest?.("input:not([type=range]):not([type=checkbox]), textarea"), ctrl = e.ctrlKey || e.metaKey;
-    if (typing) return true;
+    if (typing || this.locked) return true;
     // Wherever the focus went, the next letter still belongs to the text. It lands in the field that has the focus by then.
     const plain = !ctrl && !e.altKey, shift = e.shiftKey, list = e.target.closest?.("select"), own = e.target.closest?.("button, input[type=checkbox]") && ["Space", "Enter"].includes(e.code);
     if (this.writing && plain && !own && (e.key.length === 1 || ["Process", "Dead"].includes(e.key) || ["Backspace", "Delete", "Enter", "NumpadEnter"].includes(e.code))) {

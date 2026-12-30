@@ -252,6 +252,11 @@ impl StayAwake {
         keep_awake(true, false);
         StayAwake
     }
+    /// A screen that is off gives a capture no picture.
+    pub fn with_the_screen() -> StayAwake {
+        keep_awake(true, true);
+        StayAwake
+    }
 }
 
 impl Drop for StayAwake {

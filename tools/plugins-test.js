@@ -64,6 +64,142 @@ async function open(browser, ids, errors, ua = WIN_UA, viewport = { width: 1400,
   await page.evaluate(() => { (S.settings.plugins.recording ||= {}).pause_clips = "keep"; });
   return page;
 }
+/** The arguments of a feed as they run here: any capture in place of Glint's, and the encoders on the processor as Glint swaps them. */
+function runFeed(spec, capture, frames, ...more) {
+  let args = [...spec.feed];
+  for (const s of spec.on_cpu || []) { const at = args.findIndex((_, i) => s.from.every((x, k) => args[i + k] === x)); if (at >= 0) args.splice(at, s.from.length, ...s.to); }
+  args = liveArgs(args).map((a) => a.replace("{source}", capture).replace(/\{t0\}/g, String(Date.now() * 1000)).replace(/\{kbps(?:@\d+)?:(\d+)\}/g, "$1"));
+  const out = args.findIndex((a, i) => a === "-f" && args[i + 1] === "mpegts");
+  return require("child_process").spawnSync("ffmpeg", ["-y", ...args.slice(0, out), "-frames:v", String(frames), ...more], { encoding: "utf8", timeout: 90000 });
+}
+/** Which encoder a recording and a stream take, what they ask of it, and what is ready for when it fails. */
+async function encoderTest(browser) {
+  const errors = [], page = await open(browser, ["stream"], errors), S_ = (fn, arg) => page.evaluate(fn, arg);
+  const set = (o) => S_((o) => { __stSet({ key: "live_999", service: "twitch", dests: null, source_picked: true, camera_access: "allow", encoder: "auto", transition: "cut", scenes: null, rec: null, ...o }); saveSettings(true); }, o);
+  const spec = (withRec) => S_((r) => { const G = window.GlintStudio; if (!r) return G.spec(); G.ctx.s.rec = { ...(G.ctx.s.rec || {}), auto: true }; return G.spec(); }, withRec);
+  const has = (args, ...pair) => args.some((a, i) => pair.every((p, k) => args[i + k] === p));
+  await S_(() => { window.__mockTested = "amf"; });
+  await set({});
+  await S_(() => goPage("p:recording:record"));
+  await page.waitForFunction(() => window.__mockCalls.some(([c]) => c === "tested_encoder"), null, { timeout: 5000 }).catch(() => {});
+  await sleep(100);
+  check("encoder: Auto takes the one that passed Glint's test, not the one of the card's brand", (await spec()).source.encoder === "amf");
+  await S_(() => { window.__mockTested = "x264"; });
+  await page.click('.st-obs-ctl [data-pact="rec-start"]');
+  await page.waitForFunction(() => window.__mockLiveSpec, null, { timeout: 5000 }).catch(() => {});
+  const cpu = await S_(() => window.__mockLiveSpec);
+  check("encoder: the start of a recording asks once more, and goes with a card that has none", !!cpu && has(cpu.feed, "-c:v:0", "libx264") && !cpu.on_cpu.length, JSON.stringify(cpu && cpu.on_cpu));
+  await page.click('.st-obs-ctl [data-pact="rec-stop"]');
+  await S_(() => { window.__mockTested = "amf"; });
+  await set({ encoder: "nvenc" });
+  const nv = await spec();
+  check("encoder: one picked by hand is never changed", nv.source.encoder === "nvenc" && has(nv.feed, "-c:v", "h264_nvenc"));
+  check("encoder: NVENC spends the bits as in OBS", ["-spatial-aq 1", "-aq-strength 8", "-multipass qres", "-profile high"].every((x) => has(nv.feed, ...x.split(" "))) && has(nv.feed, "-bf", "0"), nv.feed.join(" ").slice(-420));
+  check("encoder: the same arguments on the processor are ready", nv.on_cpu.length === 1 && nv.on_cpu[0].encoder === "nvenc" && nv.on_cpu[0].width === 1920 && nv.on_cpu[0].to.includes("libx264") && nv.on_cpu[0].to.join(" ").includes("scenecut=0"), JSON.stringify(nv.on_cpu));
+  await set({ encoder: "amf" });
+  const amf = await spec();
+  check("encoder: AMF keeps to the bitrate, without what makes it send more", ["-rc cbr", "-profile high", "-quality balanced"].every((x) => has(amf.feed, ...x.split(" "))) && !/vbaq|preencode|enforce_hrd/.test(amf.feed.join(" ")), amf.feed.join(" ").slice(-420));
+  const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "glint-enc-")), at = (n) => path.join(dir, n), cp = require("child_process");
+  const recorded = async (more) => {
+    await set(more);
+    const n = await S_(() => window.__mockCalls.filter(([c]) => c === "plugin_live_start").length);
+    await page.click('.st-obs-ctl [data-pact="rec-start"]');
+    await page.waitForFunction((n) => window.__mockCalls.filter(([c]) => c === "plugin_live_start").length > n, n, { timeout: 5000 }).catch(() => {});
+    const feed = await S_(() => window.__mockLiveSpec.feed);
+    await page.click('.st-obs-ctl [data-pact="rec-stop"]');
+    return feed;
+  };
+  const [byNv, byAmf] = [await recorded({ encoder: "amf", rec: { encoder: "nvenc" } }), await recorded({ encoder: "nvenc", rec: { encoder: "amf" } })];
+  check("encoder: a plain recording is tagged for its own encoder, not for the stream's", has(byNv, "-c:v:0", "h264_nvenc") && has(byNv, "-color_primaries", "bt709") && has(byNv, "-cq:v:0", "22") && has(byNv, "-spatial-aq:v:0", "1") && has(byAmf, "-c:v:0", "h264_amf") && has(byAmf, "-quality:v:0", "balanced") && !byAmf.includes("-color_primaries"), `${byNv.join(" ").slice(-300)} | ${byAmf.join(" ").slice(-300)}`);
+  await set({ encoder: "nvenc", rec: { rc: "cbr", kbps: 50000, codec: "hevc", encoder: "amf" } });
+  await S_(() => { S.settings.plugins.recording.scenes[0].sources.push({ id: "t", type: "text", text: "x", x: 0.4, y: 0.4, w: 0.1, h: 0.1, visible: true }); });
+  await page.click('.st-obs-ctl [data-pact="rec-start"]');
+  await page.waitForFunction((n) => window.__mockCalls.filter(([c]) => c === "plugin_live_start").length > n, 3, { timeout: 5000 }).catch(() => {});
+  const hevc = await S_(() => window.__mockLiveSpec);
+  check("encoder: a recording in HEVC stays one on the processor", hevc.on_cpu.length === 1 && hevc.on_cpu[0].encoder === "amf" && hevc.on_cpu[0].to.includes("libx265"), JSON.stringify(hevc.on_cpu));
+  const ran = runFeed(hevc, "testsrc2=s=1920x1080:r=60,format=bgra", 5, "-f", "mpegts", at("hevc.ts"));
+  const tags = (cp.spawnSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,color_space,color_range", "-of", "csv=p=0", at("hevc.ts")], { encoding: "utf8" }).stdout || "").trim().split(/\r?\n/)[0];
+  check("encoder: ffmpeg runs a scene made for the card on the processor, in the same colours", ran.status === 0 && tags === "hevc,tv,bt709", `${tags} ${(ran.stderr || "").trim().slice(-200)}`);
+  await page.click('.st-obs-ctl [data-pact="rec-stop"]');
+  await S_(() => goPage("p:stream:stream"));
+  await page.waitForSelector('.st-obs[data-mode="stream"]');
+  await page.click('.st-obs-ctl [data-pact="go"]');
+  await page.waitForFunction(() => window.GlintStudio.status().running, null, { timeout: 5000 }).catch(() => {});
+  await sleep(900);
+  await S_(() => { const G = window.GlintStudio; G.run().live.on_cpu = "NVIDIA NVENC"; G.ctx.render(); });
+  check("encoder: the page says when the processor stands in for the card", /NVIDIA NVENC did not start, so the processor does its work/.test(await page.textContent(".st-obs-status")), await page.textContent(".st-obs-status"));
+  check("encoder: no errors", errors.length === 0, errors.join(" | "));
+  fs.rmSync(dir, { recursive: true, force: true });
+  await page.context().close();
+}
+
+/** What a player of 2.7.7 is told once, and a plugin's own words before the app's. */
+async function toldTest(browser) {
+  const errors = [], page = await open(browser, ["stream"], errors), S_ = (fn, arg) => page.evaluate(fn, arg);
+  const note = /Monitoring plays only videos and alerts now/, flash = () => page.textContent("#flash").catch(() => "");
+  const recorded = async (mix) => {
+    await S_((mix) => { const r = S.settings.plugins.recording; Object.assign(r, { source_picked: true, encoder: "x264" }); Object.assign((r.mix ||= {}), mix); saveSettings(true); goPage("p:recording:record"); document.querySelector("#flash").textContent = ""; }, mix);
+    await page.waitForSelector('.st-obs-ctl [data-pact="rec-start"]');
+    await sleep(200);
+    await page.click('.st-obs-ctl [data-pact="rec-start"]');
+    await page.waitForSelector('.st-obs-ctl [data-pact="rec-stop"]', { timeout: 5000 }).catch(() => {});
+    await sleep(200);
+    const said = await flash();
+    await page.click('.st-obs-ctl [data-pact="rec-stop"]');
+    await sleep(200);
+    return said;
+  };
+  const mic = (mon) => ({ desktop: { on: true, vol: 100 }, mic: { on: true, vol: 100, mon }, monitor: { device: "", vol: 100 } });
+  check("told: nobody who monitors nothing is told", !note.test(await recorded(mic(false))));
+  const first = await recorded(mic(true));
+  check("told: who listened to a microphone on the recorded output is told that it is silent there now", note.test(first), first);
+  check("told: once", !note.test(await recorded(mic(true))));
+  await page.click('.st-obs-ctl [data-pact="studio"]').catch(() => {});
+  await S_(() => { glintLang = "ko"; glintAddLanguage("ko", "한국어", { Mono: "흑백" }); S.settings.plugins.recording.mix.mic.on = true; render(); });
+  await page.click('.st-strip [data-pact="fx-open"][data-k="mic"]');
+  const words = await page.textContent(".st-fx");
+  check("told: a plugin's own word goes before the app's, which means another thing", words.includes("모노") && !words.includes("흑백"), words.slice(0, 80));
+  check("told: no errors", !errors.length, errors.join(" | "));
+  await page.context().close();
+}
+
+async function stillTest(browser) {
+  const errors = [], page = await open(browser, ["stream"], errors), S_ = (fn, arg) => page.evaluate(fn, arg), cp = require("child_process");
+  const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "glint-still-")), at = (n) => path.join(dir, n);
+  cp.spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=640x360,format=rgba,geq=r=255:g=X/3:b=0:a=255*lt(X\\,320)", "-frames:v", "1", at("frame.png")]);
+  await S_(() => { __stSet({ key: "live_999", service: "twitch", dests: null, source_picked: true, encoder: "x264", scenes: null }); goPage("p:recording:record"); });
+  await S_((file) => { S.settings.plugins.recording.scenes[0].sources = [{ id: "screen", type: "screen", x: 0, y: 0, w: 1, h: 1, visible: true }, { id: "i", type: "image", file, name: "frame", x: 0, y: 0, w: 1, h: 1, visible: true }]; }, at("frame.png"));
+  const still = await S_(() => window.GlintStudio.spec()), graph = still.feed[still.feed.indexOf("-filter_complex") + 1];
+  check("still: a picture is read once", !still.feed.includes("-loop") && !still.feed.includes("-framerate") && /overlay=[^;]*eof_action=repeat/.test(graph), graph.slice(0, 600));
+  const shown = runFeed(still, "color=white:s=1920x1080:r=60,format=bgra", 150, "-f", "mpegts", at("still.ts"));
+  const last = cp.spawnSync("ffmpeg", ["-v", "error", "-i", at("still.ts"), "-vf", "crop=2:2:400:500,format=rgb24", "-fps_mode", "passthrough", "-f", "rawvideo", "-"], { maxBuffer: 1 << 24 }).stdout;
+  check("still: and stays to the end", shown.status === 0 && last.length === 150 * 12 && last[last.length - 12] > 200 && last[last.length - 10] < 60, `${last.length / 12} pictures, the last ${[...last.subarray(-12, -9)]} ${(shown.stderr || "").trim().slice(-200)}`);
+  check("still: the screen under a scene is not turned into a see-through picture first", !graph.includes("yuva420p"), graph.slice(0, 200));
+  check("still: no errors", errors.length === 0, errors.join(" | "));
+  fs.rmSync(dir, { recursive: true, force: true });
+  await page.context().close();
+}
+
+async function bitrateTest(browser) {
+  const errors = [], page = await open(browser, ["stream"], errors), S_ = (fn, arg) => page.evaluate(fn, arg);
+  await S_(() => { __stSet({ key: "", service: "twitch", dests: { twitch: { on: true, key: "live_999" }, kick: { on: true, key: "k" }, youtube: { on: true, key: "y" } }, source_picked: true, bitrate: 15000 }); saveSettings(true); goPage("p:stream:stream"); });
+  await page.waitForSelector(".st-obs");
+  await stSettings(page, "stream");
+  const over = () => S_(() => document.querySelector('[data-pact^="bitrate-"]')?.parentNode.textContent || ""), use = () => page.click('[data-pact^="bitrate-"]', { timeout: 3000 }).catch(() => {});
+  const set = (kbps) => S_((n) => { S.settings.plugins.recording.bitrate = n; window.GlintStudio.ctx.render(); }, kbps);
+  check("bitrate: more than Twitch takes is told where the sites are chosen", /Twitch recommends up to 6000 kbps\. You send 15000/.test(await over()), await over());
+  check("bitrate: the upload that all sites need together counts it", /needs about 45\.5 Mbps/.test(await page.textContent(".st-sites-sum")), await page.textContent(".st-sites-sum"));
+  await use();
+  check("bitrate: one press sets what it takes", (await S_(() => S.settings.plugins.recording.bitrate)) === 6000 && !(await over()));
+  await S_(() => { S.settings.plugins.stream.dests.twitch.on = false; });
+  await set(9000);
+  check("bitrate: Kick has its own limit, YouTube takes it all", /Kick takes up to 8000 kbps\. You send 9000/.test(await over()), await over());
+  await S_(() => { S.settings.plugins.stream.dests.kick.on = false; });
+  await set(9000);
+  check("bitrate: nothing is said where it fits", !(await over()));
+  check("bitrate: no errors", errors.length === 0, errors.join(" | "));
+  await page.context().close();
+}
 /** Runs in the page: whether the popup over the preview hides what is behind it, and all its parts lie in it, none on another. */
 const popupFits = () => {
   const win = document.querySelector(".st-obs-win"), box = win.getBoundingClientRect(), css = getComputedStyle(win), wrong = [];
@@ -255,9 +391,10 @@ async function stream(browser) {
   await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2, { steps: 4 });
   await page.mouse.up();
   check("stream: dragging a box moves it", (await page.evaluate((id) => __stSrc().find((x) => x.id === id).x, blurId)) > x0);
+  await page.click('[data-src-row="screen"]');
   const cropped = await page.evaluate(() => {
     const x = __stSrc().find((x) => x.type === "screen"), was = JSON.parse(JSON.stringify(x));
-    const el = document.querySelector(`.st-stage .st-src[data-src="${x.id}"]`), pic = el.querySelector("[data-shot]"), h = el.querySelector('[data-h="-1,0"]');
+    const el = document.querySelector(`.st-stage .st-src[data-src="${x.id}"]`), pic = el.querySelector("[data-shot]"), h = document.querySelector('.st-stage .st-sel [data-h="-1,0"]');
     const send = (to, type, clientX) => to.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, clientY: 100, altKey: true, buttons: type === "pointerup" ? 0 : 1 }));
     const before = pic && pic.style.cssText;
     send(h, "pointerdown", 100); send(window, "pointermove", 160);
@@ -322,6 +459,7 @@ async function studioTest(browser) {
   await page.dispatchEvent('.st-props input[data-st="text"]', "change");
   const scr = await S_(() => S.settings.plugins.recording.scenes[1].sources.find((x) => x.type === "screen").id);
   await page.click(`.st-studio [data-pact="src-del"][data-id="${scr}"]`);
+  await page.click('#confirm [data-c="yes"]');
   const brb = await S_(() => S.settings.plugins.recording.scenes[1].sources);
   check("studio: the new scene has the text and no screen", brb.length === 1 && brb[0].type === "text" && brb[0].text === "Back in 5: grab a snack, chat" && brb[0].w > 0.05, JSON.stringify(brb.map((x) => [x.type, x.w && +x.w.toFixed(3)])));
   check("studio: the text shows in the Preview", (await page.textContent('.st-stage[data-role="edit"]')).includes("Back in 5"));
@@ -346,18 +484,18 @@ async function studioTest(browser) {
   check("studio: switch sends the new scene to the running stream", feed.includes("drawtext") && !feed.includes("{source}") && (await S_(() => S.settings.plugins.recording.scene_live)) === two.ids[1], feed.slice(0, 120));
   check("studio: the Live picture shows the new scene", (await page.textContent('.st-stage[data-role="live"]')).includes("Back in 5"));
   await page.selectOption('.st-studio select[data-studio="transition"]', "fade");
-  await page.waitForFunction(() => ((window.__mockLiveUpdates || []).slice(-1)[0]?.feed || []).join(" ").includes("fade=t=in"), null, { timeout: 3000 }).catch(() => {});
+  await page.waitForFunction(() => ((window.__mockLiveUpdates || []).slice(-1)[0]?.feed || []).join(" ").includes("{fade:"), null, { timeout: 3000 }).catch(() => {});
   const fadeFeed = await S_(() => ((window.__mockLiveUpdates || []).slice(-1)[0]?.feed || []));
-  check("studio: Fade comes up out of black", fadeFeed.join(" ").includes("fade=t=in:s=0:n=30"));
+  check("studio: Fade is left to Glint, which knows when the scene changes", /\{fade:30:[\w-]+\}format=/.test(fadeFeed.join(" ")) && !fadeFeed.join(" ").includes("fade=t"));
   const font = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"].find((f) => fs.existsSync(f));
   if (font) {
-    const args = fadeFeed.map((a) => a.replace(/C\\\\:\/Windows\/Fonts\/[\w.]+/g, font).replace("{source}", "testsrc2=s=1920x1080:r=60,format=bgra").replace("{t0}", String(Date.now() * 1000)).replace(/\{kbps:(\d+)\}/g, "$1"));
+    const args = fadeFeed.map((a) => a.replace(/\{fade:(\d+):[^}]*\}/, "fade=t=in:s=0:n=$1,").replace(/C\\\\:\/Windows\/Fonts\/[\w.]+/g, font).replace("{source}", "testsrc2=s=1920x1080:r=60,format=bgra").replace("{t0}", String(Date.now() * 1000)).replace(/\{kbps@\d+:(\d+)\}/g, "$1"));
     const out = args.findIndex((a, i) => a === "-f" && args[i + 1] === "mpegts"), run = require("child_process").spawnSync("ffmpeg", [...args.slice(0, out), "-frames:v", "60", "-f", "null", "-"], { encoding: "utf8", timeout: 30000, killSignal: "SIGKILL" });
     if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, "feed.json"), JSON.stringify(args));
     check("studio: ffmpeg runs the scene with text and fade", run.status === 0, (run.stderr || "").split("\n").filter(Boolean).slice(-2).join(" | "));
   }
   await page.click('.st-studio [data-pact="mix-mute"][data-k="mic"]');
-  check("studio: the mixer mutes the microphone", (await S_(() => S.settings.plugins.recording.mix.mic.on)) === false);
+  check("studio: the mixer mutes the microphone", await S_(() => { const m = S.settings.plugins.recording.mix.mic; return m.on && m.muted; }));
   await page.click(".st-bar .st-title");
   await page.keyboard.press("Digit1");
   check("studio: key 1 puts Scene 1 in the Preview", (await S_(() => S.settings.plugins.recording.scene_edit)) === two.ids[0]);
@@ -891,13 +1029,20 @@ async function dockTest(browser) {
   check("pop out: the window's title names the dock", (await pop.title()) === "Audio Mixer - Glint", await pop.title());
   const accent = async (pg) => pg.evaluate(() => getComputedStyle(document.querySelector(".st-dk-h")).getPropertyValue("color") + "|" + getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
   check("pop out: the window has the page's theme", (await accent(pop)).split("|")[1] === (await accent(page)).split("|")[1], `${await accent(pop)} vs ${await accent(page)}`);
-  const was = await S_(() => S.settings.plugins.recording.mix.mic.on);
+  const loud = () => S_(() => { const m = S.settings.plugins.recording.mix.mic; return m.on && !m.muted; });
+  const was = await loud();
   await pop.click('[data-pact="mix-mute"][data-k="mic"]');
   await page.waitForTimeout(300);
-  check("pop out: its buttons work (the microphone muted from the window)", (await S_(() => S.settings.plugins.recording.mix.mic.on)) === !was);
+  check("pop out: its buttons work (the microphone muted from the window)", (await loud()) === !was);
   check("pop out: the window shows it at once", await pop.$eval(".st-strip:has([data-k=\"mic\"])", (e) => e.classList.contains("muted")).catch(() => false) === was);
-  await S_(() => { S.settings.theme = "ember"; window.applyGlintTheme("ember", S.settings.custom_css); S.settings.plugins.recording.mix.mic.on = true; PLUG.defs.get("recording").ctx.render(); });
+  await S_(() => { S.settings.theme = "ember"; window.applyGlintTheme("ember", S.settings.custom_css); Object.assign(S.settings.plugins.recording.mix.mic, { on: true, muted: false }); PLUG.defs.get("recording").ctx.render(); });
   await page.waitForTimeout(300);
+  await S_(() => { S.settings.keybinds.push({ id: "kb-pop", key: "F7", action: "plugin:recording:mute-mic", ctrl: false, shift: false, alt: false, win: false }); window.__mockCalls.length = 0; });
+  await pop.keyboard.press("F7");
+  await pop.evaluate(() => window.dispatchEvent(new Event("blur")));
+  const keysTold = await S_(() => window.__mockCalls.filter(([c]) => c === "window_key" || c === "window_left").map(([c, x]) => (c === "window_key" ? `${x.code} ${x.down}` : "left")).join());
+  check("pop out: a keybind works while the window has the focus", keysTold === "F7 true,F7 false,left", keysTold);
+  await S_(() => { S.settings.keybinds.pop(); Object.assign(S.settings.plugins.recording.mix.mic, { on: true, muted: false }); PLUG.defs.get("recording").ctx.render(); });
   check("pop out: a new theme reaches the window", (await accent(pop)).split("|")[1] === (await accent(page)).split("|")[1] && !(await pop.$(".st-strip.muted:has([data-k=\"mic\"])")), `${await accent(pop)} vs ${await accent(page)}`);
   await pop.close();
   await page.waitForSelector(DOCK("mixer"), { timeout: 3000 }).catch(() => {});
@@ -1073,7 +1218,8 @@ async function dockPage(browser, errors) {
     S.settings.plugins.recording.scenes.push({ id: "other", name: "Other", sources: [] });
     const c = PLUG.defs.get("recording").ctx, save = c.save;
     window.__saves = 0;
-    c.save = (...a) => { window.__saves++; return save(...a); };
+    // A dock's own window saves where it stands a moment after it opened (popWatch), whatever the test does then.
+    c.save = (...a) => { if (!/\bpopWatch\b/.test(new Error().stack)) window.__saves++; return save(...a); };
     c.render();
   });
   /** As something else in Glint does it, whose error nobody but the crash report sees. */
@@ -1589,8 +1735,8 @@ async function vfTest(browser) {
   await page.dispatchEvent('.st-obs [data-st="vf-sat"]', "change");
   await page.fill('.st-obs [data-st="vf-hue"]', "30");
   await page.dispatchEvent('.st-obs [data-st="vf-hue"]', "change");
-  const css = await page.$eval('.st-stage .st-src[data-src="screen"] .st-pic', (e) => e.getAttribute("style") || "");
-  check("vf: the preview shows the color correction", css.includes("saturate(1.5)") && css.includes("hue-rotate(30deg)"), css);
+  const css = await page.$eval('.st-stage .st-src[data-src="screen"] .st-pic', (e) => `${getComputedStyle(e).filter} ${e.querySelector("filter") && e.querySelector("filter").id}`);
+  check("vf: the preview shows the color correction", /url\("#(st-vf-[\w-]+)"\) \1$/.test(css), css);
   let f = (await spec()).feed.join(" ");
   check("vf: color correction goes in the scene's graph", f.includes("eq=brightness=0:contrast=1:saturation=1.5:gamma=1") && f.includes("hue=h=30"), f.slice(0, 400));
   await page.click('.st-obs [data-pact="vf-cc"]');
@@ -1601,9 +1747,9 @@ async function vfTest(browser) {
   check("vf: the LUT file is kept and the key is on", x.vf.lut === lut && x.vf.lut_name === "swap.cube" && x.vf.key && !x.vf.cc, JSON.stringify(x.vf));
   check("vf: the preview says the LUT and key show on the stream only", (await page.textContent(".st-obs-win")).includes("not on this preview"));
   f = (await spec()).feed;
-  check("vf: the LUT and key are in the graph, in that order", /lut3d=.*chromakey=color=0x00ff00:similarity=0\.15:blend=0\.05/.test(f.join(" ")), f.join(" ").slice(0, 500));
+  check("vf: the LUT and key are in the graph, in that order", /lut3d=.*chromakey=color=0x00ff00:similarity=0\.28:blend=0\.06/.test(f.join(" ")), f.join(" ").slice(0, 500));
   const pix = (feed, name) => {
-    const args = feed.map((a) => a.replace("{source}", "color=c=0x00ff00:s=1920x1080:r=30:d=1,drawbox=x=760:y=340:w=400:h=400:color=0xff0000:t=fill,format=bgra").replace(/r=30\[bg\]/, "r=30:d=1[bg]").replace(/setpts='st\(1,\(RTCTIME[^']*'/g, "setpts=PTS").replace(/\{kbps:(\d+)\}/g, "$1"));
+    const args = feed.map((a) => a.replace("{source}", "color=c=0x00ff00:s=1920x1080:r=30:d=1,drawbox=x=760:y=340:w=400:h=400:color=0xff0000:t=fill,format=bgra").replace("r=30,format=yuv420p,setparams=", "r=30:d=1,format=yuv420p,setparams=").replace(/setpts='st\(1,\(RTCTIME[^']*'/g, "setpts=PTS").replace(/\{kbps@\d+:(\d+)\}/g, "$1"));
     const png = path.join(dir, `${name}.rgb`);
     const r = cp.spawnSync("ffmpeg", ["-y", ...args.slice(0, args.indexOf("[v]", args.indexOf("-map")) + 1), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "16x9", png], { encoding: "utf8", timeout: 60000 });
     if (r.status !== 0) return { err: (r.stderr || "").split("\n").filter(Boolean).slice(-2).join(" | ") };
@@ -1651,6 +1797,7 @@ async function webTest(browser) {
   const opened = await S_(() => Object.values(window.__mockWeb || {}));
   check("browser: recording opens the page in its own window at its size", opened.length === 1 && opened[0].width === 1280 && opened[0].height === 600 && opened[0].url === "http://127.0.0.1:4173/src-tauri/icons/128x128.png", JSON.stringify(opened));
   const feed = spec ? spec.feed.join(" ") : "";
+  check("browser: the window is asked for more than it needs, so that a 144 Hz screen gives 60", /max_framerate=126:/.test(feed) && /,select='if\(gte\(t\+1\/240,ld\(0\)\)/.test(feed), feed.slice(0, 400));
   check("browser: the recording captures that window", /-f lavfi -i gfxcapture=hwnd=4242:max_framerate=\d+:capture_cursor=0:width=1280:height=600/.test(feed) && /format=rgba/.test(feed), feed.slice(0, 400));
   await S_(() => { const s = S.settings.plugins.recording, sc = s.scenes.find((x) => x.id === s.scene_live); sc.sources = sc.sources.filter((x) => x.type !== "web"); plugBeforeSave(); render(); });
   await page.waitForFunction(() => !Object.keys(window.__mockWeb || {}).length, null, { timeout: 3000 }).catch(() => {});
@@ -1681,9 +1828,9 @@ async function recFixesTest(browser) {
   const sw = (k) => `.st-fx input[type=checkbox][data-set$="mix.mic.fx.${k}"]`;
   if (process.env.SHOT) { await page.locator(".st-set-dlg").screenshot({ path: "/tmp/shots/audio.png" }); await stSettings(page, "output"); await page.locator(".st-set-dlg").screenshot({ path: "/tmp/shots/output.png" }); await stSettings(page, "audio"); }
   const libTab = await S_(() => S.tab);
-  for (const k of ["denoise", "gate", "comp", "limit"]) await page.click(sw(k));
+  for (const k of ["mono", "denoise", "gate", "comp", "limit"]) await page.click(sw(k));
   const fx = await S_(() => S.settings.plugins.recording.mix.mic.fx);
-  check("fx: noise suppression, gate, compressor and limiter switch on", fx.denoise && fx.gate && fx.comp && fx.limit, JSON.stringify(fx));
+  check("fx: mono, noise suppression, gate, compressor and limiter switch on", fx.mono && fx.denoise && fx.gate && fx.comp && fx.limit, JSON.stringify(fx));
   const shown = await page.$$eval(".st-fx input[type=checkbox]", (els) => els.map((e) => e.checked));
   check("fx: the switches show on", shown.every(Boolean), shown.join());
   check("fx: clicks in Settings leave the library's tab alone", await S_(() => S.tab) === libTab);
@@ -1795,7 +1942,20 @@ async function outOfSightTest(browser) {
   await fire(page, "recording", "record");
   const sp = await spec(page);
   check("out of sight: \"Pause it\" pauses clipping", !!sp && sp.pause_clips === true);
+  await page.evaluate(() => { document.hasFocus = () => false; window.__mockEmit("plugin-proc", { plugin: "recording", name: "live", running: false, started: 1, error: "x", log: [], live: { idle: true, record: { state: "failed", file: "", ended: 5, note: "The drive is almost full" } } }); });
+  await page.waitForTimeout(100);
+  const said = () => page.evaluate(() => { const f = document.querySelector("#flash"), x = f.hidden ? "" : f.textContent; f.hidden = true; return x; });
+  const first = await said();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const back = await said();
+  check("out of sight: why a recording ended by itself is said again when the player is back", first === "The recording stopped: The drive is almost full" && back === first, `${first} | ${back}`);
   await page.context().close();
+  const none = await opened("tray");
+  await set(none, "recording", { source: "window", window_hwnd: 0, window_exe: "" });
+  await fire(none, "recording", "record");
+  await none.waitForFunction(() => window.__mockCalls.some(([c]) => c === "record_refused"), null, { timeout: 3000 }).catch(() => {});
+  check("out of sight: a record key that cannot begin, with no window picked, is heard", await none.evaluate(() => window.__mockCalls.filter(([c]) => c === "record_refused").length === 1 && !window.__mockLiveSpec));
+  await none.context().close();
   const seen = await opened("");
   await fire(seen, "stream", "toggle");
   await seen.waitForSelector("#confirm:not([hidden]) .plug-confirm", { timeout: 3000 }).catch(() => {});
@@ -1838,6 +1998,7 @@ async function signInTest(browser) {
         server.n++; server.renewals++;
         return answer(200, { access_token: `A${server.n}`, refresh_token: `R${server.n}` });
       }
+      if (req.url.endsWith("/oauth2/validate")) return answer(200, { expires_in: 14000 });
       if (!req.headers.includes(`Authorization: Bearer A${server.n}`)) { await wait(100); return answer(401, {}); }
       await wait(300);
       return answer(200, { data: [/streams\/key/.test(req.url) ? { stream_key: "live_new" } : { id: "999", login: "novakay", display_name: "NovaKay" }] });
@@ -2088,6 +2249,443 @@ async function previewTest(browser) {
   check("preview: no errors", !errors.length, errors.slice(0, 3).join(" | "));
   await page.context().close();
 }
+/** The screen drawn by Rust below the page: the mock's canvas #mock-stage stands for it, under everything. */
+function belowTools() {
+  const shots = {}, stages = () => [...document.querySelectorAll(".st-stage")], frame = () => new Promise(requestAnimationFrame);
+  const frames = async (n) => { for (let i = 0; i < n; i++) await frame(); };
+  const until = async (ok, ms = 6000) => { for (const t0 = performance.now(); !ok() && performance.now() - t0 < ms;) await frame(); return ok(); };
+  // Only the pictures that the test paints or sends itself.
+  window.__mockMovHold = window.__mockPreviewFails = true;
+  window.__below = {
+    stages, frame, frames, until,
+    scene: () => window.__mockStage.log.at(-1),
+    names: (from = 0) => window.__mockCalls.slice(from).map(([k]) => k).filter((k) => /^(stage_|live_preview_|monitor_preview)/.test(k)),
+    opened: () => until(() => document.querySelector(".st-stage[data-nat-open]")),
+    /** Nothing on the page moves by itself while two pictures of it are compared. */
+    still() {
+      if (!document.getElementById("below-still")) document.head.insertAdjacentHTML("beforeend", "<style id=below-still>.st-meter, .st-stats, .statusbar, #flash, .topbar { visibility: hidden !important; } *, ::before, ::after { transition: none !important; animation: none !important; caret-color: transparent !important; }</style>");
+      bdOnBlur();
+    },
+    /** The old way with the same picture: what the page looked like before. */
+    old() {
+      window.__mockStage.told({ kind: "lost", why: "for the test" });
+      for (const el of stages()) {
+        const cv = el.querySelector("canvas[data-shot]"), k = devicePixelRatio, w = cv.offsetWidth, r = cv.getBoundingClientRect();
+        if (!w) continue;
+        const turned = /rotate\((?!0deg)/.test(cv.closest(".st-src").style.transform);
+        cv.width = turned ? Math.round(parseFloat(getComputedStyle(cv).width) * k) : Math.round(r.right * k) - Math.round(r.left * k);
+        cv.height = turned ? Math.round(parseFloat(getComputedStyle(cv).height) * k) : Math.round(r.bottom * k) - Math.round(r.top * k);
+        window.__mockStage.paint(cv.getContext("2d"), cv.width, cv.height, window.__mockStage.n);
+      }
+    },
+    async keep(name, png) {
+      const pic = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), c = new OffscreenCanvas(pic.width, pic.height), g = c.getContext("2d");
+      g.drawImage(pic, 0, 0);
+      shots[name] = g.getImageData(0, 0, pic.width, pic.height);
+    },
+    /** `corners`: pixels that differ near the round corners of a stage, where soft edges meet. `else`: anywhere else. */
+    differ(a, b, most = 3) {
+      const [p, q] = [shots[a], shots[b]], k = devicePixelRatio, out = { corners: 0, worst: 0, else: 0, elseWorst: 0, box: null };
+      const round = stages().flatMap((el) => { const r = el.getBoundingClientRect(); return [[r.left, r.top], [r.right, r.top], [r.left, r.bottom], [r.right, r.bottom]].map(([x, y]) => [x * k, y * k]); });
+      for (let i = 0; i < p.data.length; i += 4) {
+        const d = Math.max(Math.abs(p.data[i] - q.data[i]), Math.abs(p.data[i + 1] - q.data[i + 1]), Math.abs(p.data[i + 2] - q.data[i + 2]));
+        if (d <= most) continue;
+        const x = (i / 4) % p.width, y = Math.floor(i / 4 / p.width);
+        if (round.some(([cx, cy]) => Math.abs(x - cx) < 8 * k && Math.abs(y - cy) < 8 * k)) { out.corners++; out.worst = Math.max(out.worst, d); continue; }
+        out.else++; out.elseWorst = Math.max(out.elseWorst, d);
+        const b = out.box || [x, y, x, y];
+        out.box = [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)];
+      }
+      return out;
+    },
+    /** Counts what lets the window through: `clear` with alpha 0, `half` with an alpha between. */
+    through(name) {
+      const { data, width } = shots[name];
+      let clear = 0, half = 0, box = [1e9, 1e9, -1, -1];
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] === 255) continue;
+        if (data[i]) { half++; continue; }
+        const x = ((i - 3) / 4) % width, y = Math.floor((i - 3) / 4 / width);
+        clear++; box = [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x + 1), Math.max(box[3], y + 1)];
+      }
+      return { clear, half, box };
+    },
+  };
+}
+const PIC_CSS = `:root { --bg: rgba(12, 16, 28, .55); --panel: rgba(20, 24, 40, .6); } body { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='70'%3E%3Crect width='90' height='70' fill='%23246'/%3E%3Ccircle cx='45' cy='35' r='28' fill='%23c63'/%3E%3C/svg%3E") 10px 6px / 90px 70px #135; } #view { background: rgba(255, 255, 255, .06); }`;
+const BELOW_LOOKS = { plain: ["glint", "", ""], blend: ["tidepool", "", ""], light: ["sorbet", "", ""], moving: ["nord", "", "aurora"], picture: ["glint", PIC_CSS, ""] };
+/** At most 25 pixels a corner that are a little darker. Elsewhere the edge of a letter or an icon may be rounded the other way. */
+const sameLook = (d, most = 12) => d.corners <= 100 && d.worst < 90 && d.elseWorst <= most && d.else <= 10000;
+async function belowPage(browser, errors, native = { still: 3 }, viewport = undefined) {
+  const page = await open(browser, ["stream"], errors, WIN_UA, viewport);
+  await page.evaluate(belowTools);
+  await page.evaluate((native) => { window.__mockNative = native; __stSet({ key: "live_999", service: "twitch", dests: null, source_picked: true, encoder: "x264", fps: 60 }); goPage("p:stream:stream"); }, native);
+  return page;
+}
+const belowShot = async (page, name, clear = false) => {
+  if (clear) await page.evaluate(() => { document.getElementById("mock-stage").style.visibility = "hidden"; });
+  await page.evaluate(([name, png]) => __below.keep(name, png), [name, (await page.screenshot({ omitBackground: clear })).toString("base64")]);
+  if (clear) await page.evaluate(() => { document.getElementById("mock-stage").style.visibility = ""; });
+};
+const belowLook = (page, [theme, css, backdrop]) => page.evaluate(async ([theme, css, backdrop]) => {
+  await __below.frame();
+  Object.assign(S.settings, { theme, custom_css: css, backdrop });
+  applyGlintTheme(theme, css);
+  __below.still();
+  await __below.frames(3);
+}, [theme, css, backdrop]);
+/** The selected source stays in its layer; its outline and handles lie over all of them. */
+async function selectedTest(browser) {
+  const errors = [], page = await belowPage(browser, errors);
+  const S_ = (fn, arg) => page.evaluate(fn, arg);
+  const scene = async (locked = false) => {
+    await S_(async (locked) => {
+      const own = { crop: [0, 0, 0, 0], rot: 0, opacity: 100, visible: true };
+      S.settings.plugins.recording.scenes[0].sources = [{ ...own, id: "screen", type: "screen", x: 0, y: 0, w: 1, h: 1, locked }, { ...own, id: "cam", type: "color", color: "#cc0000", x: -0.1, y: -0.1, w: 0.5, h: 0.5 }];
+      goPage("p:stream:stream");
+      await __below.frames(3);
+    }, locked);
+    await page.click('[data-src-row="screen"]');
+    await S_(async () => { __below.still(); await __below.frames(5); });
+  };
+  const at = async (x, y) => {
+    const png = (await page.screenshot()).toString("base64");
+    return S_(async ([png, x, y]) => {
+      const pic = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob()), g = new OffscreenCanvas(pic.width, pic.height).getContext("2d"), r = __below.stages()[0].getBoundingClientRect();
+      g.drawImage(pic, 0, 0);
+      return [...g.getImageData(r.left + r.width * x, r.top + r.height * y, 1, 1).data].slice(0, 3).join();
+    }, [png, x, y]);
+  };
+  const corner = () => S_(() => { const r = __below.stages()[0].getBoundingClientRect(), el = document.elementFromPoint(r.left + 3, r.top + 3); return el.dataset.h || el.className; });
+  const accent = () => S_(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().match(/\w\w/g).map((v) => parseInt(v, 16)).join());
+  const drag = async (x, y, dx) => {
+    const r = await S_(() => { const b = __below.stages()[0].getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; }), px = r[0] + r[2] * x, py = r[1] + r[3] * y;
+    await page.mouse.move(px, py); await page.mouse.down();
+    for (let i = 1; dx && i <= 6; i++) await page.mouse.move(px + (dx * i) / 6, py, { steps: 1 });
+    await page.mouse.up();
+    return S_(() => ({ picked: document.querySelector(".st-item.sel [data-src-row]").dataset.srcRow, x: Object.fromEntries(__stSrc().map((s) => [s.id, +s.x.toFixed(2)])) }));
+  };
+
+  await S_(() => __below.opened());
+  await scene();
+  const ways = {};
+  for (const way of ["below", "old"]) {
+    if (way === "old") await S_(async () => { __below.old(); await __below.frames(3); });
+    ways[way] = { open: await S_(() => !!document.querySelector(".st-stage[data-nat-open]")), source: await at(0.2, 0.25), edge: await at(0.25, 0.0025), corner: await corner() };
+  }
+  const colour = await accent(), right = (w) => w.source === "204,0,0" && w.edge === colour && w.corner === "-1,-1";
+  check("selected: a source over the selected one stays visible, with the picture below the page and without", ways.below.open && !ways.old.open && right(ways.below) && right(ways.old), `${JSON.stringify(ways)}, the outline is ${colour}`);
+  const moved = await drag(0.2, 0.25, 60);
+  check("selected: a drag that begins on it moves the selected one, also under another", moved.picked === "screen" && moved.x.screen > 0.05 && moved.x.cam === -0.1, JSON.stringify(moved));
+  await scene();
+  const clicked = await drag(0.2, 0.25, 0);
+  check("selected: a click picks the source that is seen there", clicked.picked === "cam" && clicked.x.screen === 0, JSON.stringify(clicked));
+  await scene(true);
+  const locked = await drag(0.2, 0.25, 60);
+  check("selected: a locked one lets the drag through to the source above it", locked.picked === "cam" && locked.x.cam > -0.1 && locked.x.screen === 0, JSON.stringify(locked));
+  check("selected: no errors", !errors.length, errors.slice(0, 3).join(" | "));
+  await page.context().close();
+}
+/** Scenes with things under, over and in the picture: today's page and the one with the picture below it, pixel by pixel. */
+async function belowScenes(errors) {
+  const scr = (o = {}) => ({ id: "screen", type: "screen", x: 0, y: 0, w: 1, h: 1, crop: [0, 0, 0, 0], rot: 0, flip: false, opacity: 100, visible: true, ...o });
+  const box = (id, color, x, y, w, h, o = {}) => ({ id, type: "color", color, x, y, w, h, crop: [0, 0, 0, 0], rot: 0, opacity: 100, visible: true, ...o });
+  const text = { id: "t1", type: "text", text: "Over the picture", x: 0.3, y: 0.4, size: 0.1, color: "#ffffff", font: "segoeb", bg: true, visible: true };
+  const vf = (o) => ({ cc: true, bright: 0, contrast: 100, sat: 100, gamma: 100, hue: 0, ...o });
+  // `most`: the soft edge of a turned box, and the edge of a blur, are a little different.
+  const SCENES = {
+    "sources above and below": { list: [box("c1", "#aa2200", -0.1, 0.1, 0.5, 0.5, { rot: 20 }), box("c2", "#00aa22", 0.7, 0.7, 0.3, 0.3), scr({ x: 0.2, y: 0.15, w: 0.7, h: 0.7 }), text, box("c3", "#2200aa", 0.6, 0.1, 0.35, 0.3, { opacity: 60, rot: -15 })], most: 60 },
+    "the picture selected, with handles": { list: [scr({ x: 0.1, y: 0.1, w: 0.7, h: 0.7 }), text], sel: "screen" },
+    "the picture selected under other sources": { list: [scr(), text, box("c3", "#2200aa", -0.1, -0.1, 0.35, 0.3), { id: "b1", type: "blur", x: 0.6, y: 0.6, w: 0.2, h: 0.2, strength: 40, visible: true }], sel: "screen", smooth: true, most: 90 },
+    "a picture larger than the stage": { list: [scr({ x: -0.25, y: -0.35, w: 1.6, h: 1.6 }), text] },
+    "a turned picture": { list: [box("c1", "#aa2200", 0, 0, 0.6, 0.6), scr({ x: 0.2, y: 0.2, w: 0.5, h: 0.5, rot: 27 }), text], smooth: true, most: 185 },
+    "a cropped picture": { list: [scr({ x: 0.1, y: 0.1, w: 0.6, h: 0.7, crop: [0.25, 0.1, 0.125, 0.3] })], smooth: true, most: 60 },
+    "a mirrored picture at half opacity": { list: [scr({ x: 0.1, y: 0.1, w: 0.8, h: 0.8, flip: true, opacity: 50 }), text], smooth: true, most: 70 },
+    "a mirrored picture with uneven crop": { list: [scr({ x: 0.1, y: 0.1, w: 0.6, h: 0.7, flip: true, vflip: true, crop: [0.4, 0.05, 0.1, 0.3] })], smooth: true, most: 60 },
+    "a brighter picture": { list: [scr({ vf: vf({ bright: -40 }) })] },
+    "a picture in other colours": { list: [scr({ vf: vf({ bright: -60, contrast: 60, sat: 80, hue: 35 }) }), text] },
+    "a popup over the picture": { list: [scr(), text], sel: "t1", act: "rp-props" },
+    "a dialog over the picture": { list: [scr(), text], act: "rp-add", most: 40 },
+    "blur over the picture": { list: [scr(), { id: "b1", type: "blur", x: 0.3, y: 0.3, w: 0.4, h: 0.35, strength: 40, visible: true }], smooth: true, most: 90 },
+  };
+  for (const scale of [1, 1.25, 1.5]) {
+    const own = await chromium.launch({ args: [`--force-device-scale-factor=${scale}`, "--window-size=1380,860", "--disable-lcd-text"] });
+    const page = await belowPage(own, errors, { still: 3 }, null);
+    for (const [name, { list, sel, act: does, most = 12, smooth }] of Object.entries(SCENES)) {
+      await page.evaluate(async ([list, smooth]) => {
+        window.__mockNative.smooth = smooth;
+        goPage("library");
+        await new Promise((r) => setTimeout(r, 700));
+        S.settings.plugins.recording.scenes[0].sources = list;
+        goPage("p:stream:stream");
+        await __below.opened();
+      }, [list, !!smooth]);
+      if (sel) await page.evaluate((sel) => document.querySelector(`[data-src-row="${sel}"]`).click(), sel);
+      if (does) await page.evaluate((does) => document.querySelector(`[data-pact="${does}"]`).click(), does);
+      await page.evaluate(async () => { __below.still(); await __below.frames(4); });
+      const open = await page.evaluate(() => !!document.querySelector(".st-stage[data-nat-open]"));
+      await belowShot(page, "below");
+      await page.evaluate(async () => { __below.old(); await __below.frames(4); });
+      await belowShot(page, "old");
+      const d = await page.evaluate(() => __below.differ("below", "old"));
+      check(`below at ${scale}: ${name} looks as before`, open && sameLook(d, most), JSON.stringify(d));
+      await page.evaluate((sel) => { const b = document.querySelector('.st-modal [data-pact="rp-close"], .st-obs-win [data-pact="rp-close"]'); if (b) b.click(); if (sel) document.querySelector(".st-stage").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 })); }, sel);
+    }
+    await own.close();
+  }
+}
+/** In every frame the hole is where the stage is, whatever moves it, and Rust hears of it once in a frame at most. */
+async function belowMoves(errors) {
+  for (const scale of [1, 1.25, 1.5]) {
+    const own = await chromium.launch({ args: [`--force-device-scale-factor=${scale}`, "--window-size=1400,900"] });
+    const page = await belowPage(own, errors, { still: 3 }, null), cdp = await page.context().newCDPSession(page), { windowId } = await cdp.send("Browser.getWindowForTarget");
+    await page.evaluate(async () => {
+      await __below.opened();
+      // Looked at after each frame was painted.
+      const w = (window.__watch = { frames: 0, away: [], bare: [], places: new Set(), told: 0, most: 0, on: true }), box = (path) => {
+        const at = path.split("Z")[1].match(/-?[\d.]+/g).map(Number), x = at.filter((_, i) => i % 2 === 0), y = at.filter((_, i) => i % 2);
+        return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)];
+      };
+      // What a timer of the page changed after the frame was made is not on the screen yet.
+      let fresh = false;
+      new MutationObserver(() => { fresh = true; }).observe(document.head, { subtree: true, childList: true, characterData: true });
+      const beat = document.body.appendChild(document.createElement("i"));
+      beat.style.cssText = "position:fixed;visibility:hidden;width:1px";
+      new ResizeObserver(() => { fresh = false; }).observe(beat);
+      const look = () => {
+        if (fresh) return;
+        const el = __below.stages()[0], plate = document.querySelector("body > .st-plate");
+        const r = el.getBoundingClientRect(), hole = plate ? box(plate.style.clipPath) : [];
+        for (let e = el.parentElement; e !== document.documentElement; e = e.parentElement) {
+          const css = getComputedStyle(e);
+          if ((!/^rgba\(.*, 0\)$/.test(css.backgroundColor) || css.backgroundImage !== "none") && !e.querySelector(":scope[data-nat-held] > .st-plate")) w.bare.push(e.id || e.className || e.tagName);
+        }
+        w.frames++; w.places.add(hole.join());
+        if (!plate || [r.left, r.top, r.right, r.bottom].some((v, i) => Math.abs(v - hole[i]) > 1.5)) w.away.push([w.frames, r.left, r.top, r.right, r.bottom, ...hole].map(Math.round).join());
+      };
+      const port = new MessageChannel();
+      port.port1.onmessage = look;
+      const tell = window.__mockStage.log.push.bind(window.__mockStage.log);
+      window.__mockStage.log.push = (scene) => { w.most = Math.max(w.most, ++w.told); return tell(scene); };
+      const step = () => { if (!w.on) return; w.told = 0; beat.style.width = beat.style.width === "1px" ? "2px" : "1px"; port.port2.postMessage(0); requestAnimationFrame(step); };
+      step();
+    });
+    const watched = async (what, least) => {
+      const w = await page.evaluate(async () => { await __below.frames(4); const w = window.__watch, out = { frames: w.frames, places: w.places.size, most: w.most, away: w.away.splice(0).slice(0, 3), bare: w.bare.splice(0).slice(0, 3) }; Object.assign(w, { frames: 0, most: 0 }); w.places.clear(); return out; });
+      check(`below at ${scale}: ${what}, the hole is on the stage in every frame`, w.places >= least && !w.away.length && !w.bare.length, JSON.stringify(w));
+      check(`below at ${scale}: ${what}, Rust is told once in a frame at most`, w.most <= 1, String(w.most));
+    };
+    const drag = async (sel, dx, dy) => {
+      const b = await (await page.$(sel)).boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2;
+      await page.mouse.move(x, y); await page.mouse.down();
+      for (let i = 1; i <= 25; i++) await page.mouse.move(x + (dx * i) / 25, y + (dy * i) / 25);
+      return () => page.mouse.up();
+    };
+    const drop = await drag(".st-dk-hsplit", 0, -140);
+    await belowShot(page, "mid", true);
+    const mid = await page.evaluate(() => { const r = __below.stages()[0].getBoundingClientRect(), k = devicePixelRatio, b = Math.round(parseFloat(getComputedStyle(__below.stages()[0]).borderLeftWidth) * k), at = [r.left, r.top, r.right, r.bottom].map((v) => Math.round(Math.round(v * k * 64) / 64)); return { got: __below.through("mid"), want: [at[0] + b, at[1] + b, at[2] - b, at[3] - b], quad: __below.scene().stages[0].quad }; });
+    check(`below at ${scale}: in the middle of pulling a dock's edge the hole and the picture are the stage's own place`, Math.max(...mid.want.map((v, i) => Math.abs(v - mid.got.box[i]))) === 0 && String([mid.quad.x, mid.quad.y, mid.quad.x + mid.quad.w, mid.quad.y + mid.quad.h]) === String(mid.got.box), JSON.stringify(mid));
+    await drop();
+    await watched("pulling a dock's edge", 8);
+    await (await drag('[data-dock="sources"] .st-dk-name', 500, -300))();
+    await watched("carrying a dock over the page", 1);
+    for (let i = 0; i < 20; i++) await cdp.send("Browser.setWindowBounds", { windowId, bounds: { width: 1400 - i * 12, height: 900 - i * 6 } }).then(() => page.evaluate(() => __below.frame()));
+    await watched("sizing the window", 5);
+    await page.click("#side-toggle");
+    await page.waitForTimeout(400);
+    await watched("folding the sidebar", 2);
+    for (const look of Object.values(BELOW_LOOKS)) await belowLook(page, look);
+    await watched("changing the theme", 1);
+    await belowLook(page, BELOW_LOOKS.picture);
+    await page.evaluate(async () => { await __below.frame(); __stSrc()[0].w = 0.6; __stSrc()[0].h = 0.6; goPage("p:stream:stream"); });
+    const quads = await page.evaluate(() => window.__mockStage.log.length);
+    await (await drag('.st-src[data-src="screen"]', 60, 40))();
+    await watched("dragging the picture in its scene", 1);
+    const moved = await page.evaluate((n) => { const log = window.__mockStage.log.slice(n).map((s) => s.stages[0].quad); return { told: log.length, dx: log.at(-1).x - log[0].x }; }, quads);
+    check(`below at ${scale}: Rust hears of each step of it`, moved.told >= 10 && moved.dx > 40 * scale, JSON.stringify(moved));
+    await page.evaluate(() => { window.__watch.on = false; });
+    const idle = await page.evaluate(async () => { const n = window.__mockCalls.filter(([k]) => k === "stage_scene").length; await new Promise((r) => setTimeout(r, 1500)); return window.__mockCalls.filter(([k]) => k === "stage_scene").length - n; });
+    check(`below at ${scale}: nothing is told while nothing moves`, idle === 0, String(idle));
+    await own.close();
+  }
+}
+async function belowOrder(browser, errors) {
+  const marks = () => ({ plates: document.querySelectorAll(".st-plate").length, marks: document.querySelectorAll("[data-nat-held], [data-nat-open], [data-nat-soft], .st-beat").length, cut: [...document.querySelectorAll("*")].filter((el) => /path\(/.test(el.style.clipPath)).length });
+  const none = (m) => !m.plates && !m.marks && !m.cut;
+
+  const off = await belowPage(browser, errors, null);
+  await off.waitForFunction(() => window.__mockMov);
+  await off.waitForTimeout(1200);
+  const html = await off.evaluate(() => document.querySelector(".plug-page").innerHTML);
+  const refused = { ...(await off.evaluate(marks)), names: await off.evaluate(() => __below.names()) };
+  check("below, refused: the page has nothing of a hole, and after the one question asks for the same as before", none(refused) && refused.names.slice(0, 2).join() === "stage_open,live_preview_start" && refused.names.slice(2).every((k) => k === "live_preview_want" || k === "live_preview_keep"), JSON.stringify(refused));
+  const again = await off.evaluate(async () => {
+    goPage("library"); await new Promise((r) => setTimeout(r, 700));
+    const n = window.__mockCalls.length;
+    goPage("p:stream:stream"); await new Promise((r) => setTimeout(r, 700));
+    return __below.names(n);
+  });
+  check("below, refused: it does not ask again", again[0] === "live_preview_start" && !again.some((k) => k.startsWith("stage_")), again.join());
+  await off.context().close();
+
+  const page = await belowPage(browser, errors, { still: 3, shows: false });
+  const S_ = (fn, arg) => page.evaluate(fn, arg);
+  await page.waitForTimeout(1200);
+  const same = await S_(() => document.querySelector(".plug-page").innerHTML);
+  check("below, not shown yet: the page is the one without it", same.replace(/style="[^"]*"/g, "") === html.replace(/style="[^"]*"/g, ""), `${same.length} and ${html.length} characters`);
+  const early = await S_(() => __below.names());
+  await page.waitForFunction(() => __below.names().includes("live_preview_start"), null, { timeout: 5000 }).catch(() => {});
+  const late = { ...(await S_(marks)), names: await S_(() => __below.names()) };
+  check("below, never shown: no hole, and after a moment the old way starts", early.join() === "stage_open" && !late.plates && late.names.includes("live_preview_start"), JSON.stringify(late));
+  await S_(async () => { window.__mockStage.told({ kind: "shown", seq: __below.scene().seq }); await __below.frames(5); });
+  const then = { open: await S_(() => !!document.querySelector(".st-stage[data-nat-open]")), last: (await S_(() => __below.names())).at(-1) };
+  check("below, shown after all: the hole opens and the old way ends", then.open && then.last === "live_preview_stop", JSON.stringify(then));
+
+  const lost = await S_(async () => {
+    const n = window.__mockCalls.length;
+    window.__mockStage.told({ kind: "lost", why: "the graphics driver" });
+    const at = document.querySelectorAll(".st-plate").length;
+    await __below.frames(30);
+    PLUG.defs.get("stream").ctx.render();
+    await new Promise((r) => setTimeout(r, 900));
+    return { at, names: __below.names(n) };
+  });
+  check("below, lost: the hole closes at once, the old way starts, and it is not tried again on this visit", lost.at === 0 && lost.names.includes("live_preview_start") && !lost.names.includes("stage_open") && lost.names.includes("stage_close"), JSON.stringify(lost));
+  const next = await S_(async () => {
+    window.__mockNative = { still: 3 };
+    goPage("library"); await new Promise((r) => setTimeout(r, 700));
+    const n = window.__mockCalls.length;
+    goPage("p:stream:stream");
+    return { open: await __below.opened(), names: __below.names(n) };
+  });
+  check("below: the next visit tries again, and the old way is not started", next.open && next.names.join() === "stage_open", JSON.stringify(next));
+
+  const left = await S_(async () => {
+    const n = window.__mockCalls.length, closed = () => window.__mockCalls.slice(n).some(([k]) => k === "stage_close");
+    goPage("library");
+    await __below.frame(); await __below.frame();
+    const out = { plates: document.querySelectorAll(".st-plate").length, early: closed() };
+    await __below.until(closed);
+    return { ...out, closed: closed() };
+  });
+  check("below, leaving the page: the hole is gone with the next frame, and only then Rust's picture", !left.plates && !left.early && left.closed && none(await S_(marks)), JSON.stringify(left));
+
+  await S_(async () => { goPage("p:stream:stream"); await __below.opened(); });
+  const monitor = await S_(async () => {
+    const n = window.__mockCalls.length, was = __below.scene().monitor;
+    window.__mockNative.lag = 12;
+    __stSet({ monitor: 1 }); goPage("p:stream:stream");
+    await __below.frames(3);
+    const black = !document.querySelector(".st-plate");
+    await __below.opened();
+    window.__mockNative.lag = 0;
+    return { black, names: __below.names(n), other: __below.scene().monitor !== was };
+  });
+  check("below, another monitor: no hole until its own picture is there", monitor.black && monitor.other && monitor.names.join() === "stage_close,stage_open", JSON.stringify(monitor));
+  await S_(async () => { __stSet({ monitor: 0 }); goPage("p:stream:stream"); await __below.frames(20); await __below.opened(); });
+
+  await S_(() => { window.__mockNative.lag = 12; });
+  await page.click('.st-obs-ctl [data-pact="studio"]');
+  await page.waitForSelector(".st-studio", { state: "attached" });
+  const studio = await S_(async () => {
+    const open = () => __below.stages().map((el) => "natOpen" in el.dataset), first = (await __below.frames(3), open());
+    await __below.until(() => open()[1]);
+    return { first, then: open(), stages: __below.scene().stages.length, quads: __below.scene().stages.map((s) => [s.quad.x, s.quad.w]) };
+  });
+  check("below, Studio mode: the first stage goes on, the second opens when its picture is there", studio.first.join() === "true,false" && studio.then.join() === "true,true" && studio.stages === 2 && studio.quads[0][0] < studio.quads[1][0], JSON.stringify(studio));
+  await belowShot(page, "two", true);
+  const two = await S_(() => ({ ...__below.through("two"), want: __below.scene().stages.reduce((n, s) => n + s.quad.w * s.quad.h, 0) }));
+  check("below, Studio mode: both let the window through, and nothing else does", Math.abs(two.clear - two.want) < 120 && two.half < 120, JSON.stringify(two));
+  await page.click('.st-studio [data-pact="studio-close"]');
+  await page.waitForSelector(".st-studio", { state: "detached" });
+  check("below, back from Studio mode: one stage", await S_(async () => { window.__mockNative.lag = 0; await __below.frames(3); return __below.scene().stages.length === 1 && !!document.querySelector(".st-stage[data-nat-open]"); }));
+
+  const odd = await S_(async () => {
+    const n = window.__mockCalls.length;
+    __stSrc().push({ id: "t1", type: "text", text: "Hidden", x: 0.3, y: 0.4, size: 0.1, color: "#ffffff", visible: true }, { id: "b1", type: "blur", x: 0.2, y: 0.3, w: 0.5, h: 0.4, strength: 40, visible: true });
+    goPage("p:stream:stream");
+    await __below.until(() => __below.names(n).includes("live_preview_start"));
+    await __below.frames(5);
+    const out = { stays: !!document.querySelector(".st-stage[data-nat-open]"), blurs: __below.scene().stages[0].blurs.length };
+    const c = document.createElement("canvas"); c.width = 640; c.height = 360; c.getContext("2d").fillStyle = "#0f0"; c.getContext("2d").fillRect(0, 0, 640, 360);
+    window.__mockMov.put(new Uint8Array(await (await new Promise((ok) => c.toBlob(ok, "image/jpeg"))).arrayBuffer()));
+    await __below.until(() => !document.querySelector(".st-plate"));
+    const cv = document.querySelector("canvas[data-shot]");
+    out.drawn = cv.getContext("2d").getImageData(9, 9, 1, 1).data[1] > 200;
+    await __below.until(() => __below.names(n).includes("stage_close"));
+    out.closed = __below.names(n).includes("stage_close") && !document.querySelector(".st-plate");
+    __stSrc().splice(-2);
+    goPage("p:stream:stream");
+    out.back = await __below.opened();
+    await __below.frames(5);
+    out.last = __below.names(n).at(-1);
+    return out;
+  });
+  check("below, a blur over a text: the picture stays until the old way has one, and comes back when the scene allows it", odd.stays && odd.blurs === 1 && odd.drawn && odd.closed && odd.back && odd.last === "live_preview_stop", JSON.stringify(odd));
+
+  const gone = await S_(async () => {
+    const n = window.__mockCalls.length, hide = (on) => { for (const [k, v] of [["hidden", on], ["visibilityState", on ? "hidden" : "visible"]]) Object.defineProperty(document, k, { configurable: true, get: () => v }); document.dispatchEvent(new Event("visibilitychange")); };
+    hide(true);
+    const at = document.querySelectorAll(".st-plate").length;
+    await new Promise((r) => setTimeout(r, 900));
+    const names = __below.names(n);
+    hide(false);
+    return { at, names, back: await __below.opened() };
+  });
+  check("below, the window hidden: the hole closes and Rust stops, and both come back", gone.at === 0 && gone.names.join() === "stage_close" && gone.back, JSON.stringify(gone));
+
+  const colours = {};
+  for (const [name, o] of Object.entries({ gamma: { gamma: 150 }, "brighter at half opacity": { bright: 60, opacity: 50 }, brighter: { bright: 60 } })) colours[name] = await S_(async ({ opacity = 100, ...vf }) => {
+    goPage("library"); await new Promise((r) => setTimeout(r, 1200));
+    Object.assign(__stSrc()[0], { opacity, vf: { cc: true, ...vf } });
+    const n = window.__mockCalls.length;
+    goPage("p:stream:stream"); await __below.until(() => __below.names(n).some((k) => /start|open/.test(k)));
+    return __below.names(n).find((k) => /start|open/.test(k));
+  }, o);
+  check("below, colours that are no matrix: the old way draws them", Object.values(colours).join() === "live_preview_start,live_preview_start,stage_open", JSON.stringify(colours));
+  await page.context().close();
+}
+async function stageBelowTest(browser) {
+  const errors = [];
+  for (const scale of [1, 1.25, 1.5]) {
+    // Letters are drawn with coloured edges only where nothing shows through.
+    const own = await chromium.launch({ args: [`--force-device-scale-factor=${scale}`, "--window-size=1380,860", "--disable-lcd-text"] });
+    const page = await belowPage(own, errors, { still: 3 }, null);
+    await page.evaluate(() => __below.opened());
+    for (const [name, look] of Object.entries(BELOW_LOOKS)) {
+      await belowLook(page, look);
+      await belowShot(page, `${name} below`);
+      await belowShot(page, `${name} clear`, true);
+    }
+    const quad = await page.evaluate(async () => { const s = __below.scene().stages[0].quad, cv = __below.stages()[0].querySelector("canvas[data-shot]"); return { quad: s, canvas: await new Promise((ok) => new ResizeObserver((e, o) => { o.disconnect(); ok([e[0].devicePixelContentBoxSize[0].inlineSize, e[0].devicePixelContentBoxSize[0].blockSize]); }).observe(cv, { box: "device-pixel-content-box" })) }; });
+    check(`below at ${scale}: the size told to Rust is the canvas's own in screen pixels`, String([quad.quad.w, quad.quad.h]) === String(quad.canvas), JSON.stringify(quad));
+    await page.evaluate(() => __below.old());
+    for (const [name, look] of Object.entries(BELOW_LOOKS)) {
+      await belowLook(page, look);
+      await belowShot(page, `${name} old`);
+      const got = await page.evaluate((name) => ({ same: __below.differ(`${name} below`, `${name} old`), clear: __below.through(`${name} clear`) }), name), { x, y, w, h } = quad.quad;
+      check(`below at ${scale}, ${name}: the whole page looks the same with the picture below it`, sameLook(got.same), JSON.stringify(got.same));
+      check(`below at ${scale}, ${name}: only the picture's place lets the window through`, String(got.clear.box) === String([x, y, x + w, y + h]) && got.clear.clear > w * h - 45 * scale ** 2 && got.clear.half < 100, JSON.stringify(got.clear));
+    }
+    await own.close();
+  }
+  check("below: no errors", !errors.length, errors.slice(0, 3).join(" | "));
+}
+async function stageScenesTest() {
+  const errors = [];
+  await belowScenes(errors);
+  check("below, scenes: no errors", !errors.length, errors.slice(0, 3).join(" | "));
+}
+async function stageMovesTest() {
+  const errors = [];
+  await belowMoves(errors);
+  check("below, moving: no errors", !errors.length, errors.slice(0, 3).join(" | "));
+}
+async function stageOrderTest(browser) {
+  const errors = [];
+  await belowOrder(browser, errors);
+  check("below, in order: no errors", !errors.length, errors.slice(0, 3).join(" | "));
+}
 async function obsTest(browser) {
   const errors = [];
   const cp = require("child_process");
@@ -2158,7 +2756,7 @@ async function obsTest(browser) {
   const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "glint-obs-"));
   const ts = path.join(dir, "feed.ts");
   // A 2 s test picture with plain times (the real feed's wall-clock times would run as fast as ffmpeg can).
-  const fargs = liveArgs(feed).map((a) => a.replace("{source}", "testsrc2=s=640x360:r=144:d=2,format=bgra").replace(/r=144\[bg\]/, "r=144:d=2[bg]").replace(/setpts='st\(1,\(RTCTIME[^']*'/g, "setpts=PTS").replace(/\{kbps:(\d+)\}/g, "$1"));
+  const fargs = liveArgs(feed).map((a) => a.replace("{source}", "testsrc2=s=640x360:r=144:d=2,format=bgra").replace(/r=144\[bg\]/, "r=144:d=2[bg]").replace(/setpts='st\(1,\(RTCTIME[^']*'/g, "setpts=PTS").replace(/\{kbps@\d+:(\d+)\}/g, "$1"));
   const at = fargs.findIndex((a, i) => a === "-f" && fargs[i + 1] === "mpegts");
   const f = cp.spawnSync("ffmpeg", ["-y", ...fargs.slice(0, at), "-t", "2", "-f", "mpegts", ts], { encoding: "utf8", timeout: 120000 });
   const count = (sel) => +(cp.spawnSync("ffprobe", ["-v", "error", "-select_streams", sel, "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", ts], { encoding: "utf8" }).stdout || "0").trim().split(/\s+/)[0];
@@ -2170,28 +2768,53 @@ async function obsTest(browser) {
   await page.waitForSelector(".st-studio .st-fx");
   const fxText = await page.textContent(".st-studio .st-fx");
   check("mixfx: the filters have their full height in Studio Mode", await page.$eval(".st-studio .st-fx", (el) => el.clientHeight > 150 && el.clientHeight >= el.scrollHeight - 1));
+  check("filters: a microphone can be made mono, and its sync offset can bring it forward", await page.$eval(".st-studio .st-fx", (el) => !!el.querySelector('[data-set$="mix.mic.fx.mono"]') && el.querySelector('[data-set$="mix.mic.fx.delay_ms"]').min === "-150"));
   check("filters: the panel has noise suppression, gate, compressor, limiter, sync offset", ["Noise suppression", "Noise gate", "Compressor", "Limiter", "Sync offset"].every((x) => fxText.includes(x)));
   if (process.env.SHOTS) { fs.mkdirSync(process.env.SHOTS, { recursive: true }); await page.locator(".st-studio .st-mixer").screenshot({ path: path.join(process.env.SHOTS, "obs-filters.png") }); }
   const n0 = await S_(() => (window.__mockLiveUpdates || []).length);
+  await S_(() => { S.settings.mic_mono = true; });
   await page.locator(`.st-studio .st-fx input[type=checkbox][data-set$="mix.mic.fx.gate"]`).evaluate((i) => i.click());
   await page.waitForFunction((n) => (window.__mockLiveUpdates || []).slice(n).some((u) => u.audio && u.audio.mic.fx.gate), n0, { timeout: 3000 }).catch(() => {});
   check("filters: a filter switched on reaches the mixer at once", await S_((n) => (window.__mockLiveUpdates || []).slice(n).some((u) => u.audio && u.audio.mic.fx.gate === true && u.audio.mic.fx.gate_db === -45), n0));
-  await page.click('.st-studio .st-strip [data-pact="mix-mon"][data-k="mic"]');
+  check("filters: the mono microphone of the Audio settings is mono here too, and nothing else is", await S_((n) => { const a = (window.__mockLiveUpdates || []).slice(n).find((u) => u.audio).audio; return a.mic.fx.mono === true && !a.desktop.fx.mono; }, n0));
+  const phones = '.st-studio .st-strip [data-pact="mix-mon"][data-k="mic"]';
+  const mon = await page.$eval(phones, (b) => ({ off: b.disabled, why: b.title }));
+  check("monitor: on the output that Desktop records, the microphone is not to be heard, and the button says why", mon.off && mon.why.includes("heard twice"), JSON.stringify(mon));
+  await S_(() => { S.settings.plugins.recording.mix.desktop.muted = true; saveSettings(); render(); });
+  check("monitor: with Desktop muted it is", !(await page.$eval(phones, (b) => b.disabled)));
+  await S_(() => { const m = S.settings.plugins.recording.mix; m.desktop.muted = false; m.monitor.device = "Other headphones"; saveSettings(); render(); });
+  check("monitor: a device that is not there is Windows' default", await page.$eval(phones, (b) => b.disabled));
+  await S_(async () => { S.settings.plugins.recording.mix.monitor.device = (await T.core.invoke("audio_devices")).outputs.find((o) => !o.default).name; saveSettings(); render(); });
+  await page.click(phones);
   await page.waitForTimeout(300);
   check("monitor: the headphones button puts the microphone on the monitor", await S_(() => { const u = (window.__mockLiveUpdates || []).filter((x) => x.audio).slice(-1)[0]; return !!u && u.audio.monitor.parts.includes("mic") && !u.audio.monitor.parts.includes("desktop"); }));
   await S_(() => { S.settings.plugins.recording.mix.mic.ptt = true; saveSettings(); });
   await page.waitForTimeout(300);
-  const micOn = () => S_(() => (window.__mockLiveUpdates || []).filter((x) => x.audio).slice(-1)[0].audio.mic.on);
-  check("ptt: with push to talk the microphone is off", (await micOn()) === false);
-  await S_(() => window.__mockEmit("plugin-action", { plugin: "recording", action: "ptt" }));
-  await page.waitForTimeout(200);
-  const held = await micOn();
-  await S_(() => window.__mockEmit("plugin-action", { plugin: "recording", action: "ptt", up: true }));
-  await page.waitForTimeout(200);
-  check("ptt: on while the key is held, off when it is let go", held === true && (await micOn()) === false);
-  await S_(() => window.__mockEmit("plugin-action", { plugin: "recording", action: "mute-desktop" }));
+  const sent = () => S_(() => (window.__mockLiveUpdates || []).filter((x) => x.audio).slice(-1)[0]);
+  const act = async (action, more = {}) => { await S_((a) => window.__mockEmit("plugin-action", { plugin: "recording", ...a }), { action, ...more }); await page.waitForTimeout(300); return sent(); };
+  const micNow = (u) => `${u.audio.mic.on ? "open" : "gone"} ${u.audio.mic.closed ? "closed" : "heard"}`;
+  check("ptt: with push to talk the microphone is not heard, and its device stays open", micNow(await sent()) === "open closed", micNow(await sent()));
+  const held = await act("ptt", { at: 12.5 }), let_go = await act("ptt", { up: true, at: 13.25 });
+  check("ptt: heard while the key is held, and not after it", micNow(held) === "open heard" && micNow(let_go) === "open closed", `${micNow(held)}, ${micNow(let_go)}`);
+  check("ptt: the mixer hears when the key went down and up", held.at === 12.5 && let_go.at === 13.25, `${held.at} ${let_go.at}`);
+  const n1 = await S_(() => window.__mockLiveUpdates.length);
+  await S_(() => { for (const up of [false, true]) window.__mockEmit("plugin-action", { plugin: "recording", action: "ptt", up, at: up ? 15 : 14 }); });
   await page.waitForTimeout(300);
-  check("keys: the mute key mutes desktop audio", await S_(() => S.settings.plugins.recording.mix.desktop.on === false && (window.__mockLiveUpdates || []).filter((x) => x.audio).slice(-1)[0].audio.desktop.on === false));
+  const quick = await S_((n) => window.__mockLiveUpdates.slice(n).filter((x) => x.audio).map((x) => `${x.at} ${x.audio.mic.closed}`).join(), n1);
+  check("ptt: a press and a release at once arrive both and in order", quick === "14 false,15 true", quick);
+  await S_(() => { const m = S.settings.plugins.recording.mix; m.apps = [{ exe: "music.exe", on: true, vol: 100 }]; m.desktop.on = true; m.desktop.muted = false; Object.assign(S.settings, { game_audio: true }); saveSettings(); });
+  await page.waitForTimeout(300);
+  const unmuted = (await sent()).audio;
+  const n2 = await S_(() => window.__mockLiveUpdates.length), a = (await act("mute-desktop", { at: 20 })).audio;
+  check("keys: the mixer hears of the mute first, with the time of the key", await S_((n) => { const u = window.__mockLiveUpdates.slice(n).find((x) => x.audio); return u.at === 20 && u.audio.desktop.muted; }, n2));
+  const loud = [a.desktop, a.game, a.web, ...a.apps].filter((x) => x.on && !x.muted);
+  check("keys: muting desktop audio is silence, not the game and Discord on their own", a.desktop.on && a.desktop.muted && !loud.length, JSON.stringify(loud).slice(0, 300));
+  check("keys: a mute opens and closes nothing", [["desktop", a.desktop, unmuted.desktop], ["game", a.game, unmuted.game]].every(([, x, y]) => x.on === y.on) && a.apps.map((x) => x.exe + x.on).join() === unmuted.apps.map((x) => x.exe + x.on).join());
+  check("keys: after the second press all is as before", JSON.stringify((await act("mute-desktop")).audio) === JSON.stringify(unmuted));
+  await S_(() => { S.settings.plugins.recording.mix.mic.on = false; saveSettings(); });
+  await page.waitForTimeout(300);
+  const back = (await act("mute-mic")).audio.mic;
+  check("keys: a microphone that 2.7.7 saved as muted is switched on by the key", back.on && !back.muted, JSON.stringify(back));
   check("keys: the new actions are in the keybind list", await S_(() => { const j = JSON.stringify(plugKbActions()); return ["plugin:recording:mute-mic", "plugin:recording:mute-desktop", "plugin:recording:ptt"].every((a) => j.includes(a)) && !j.includes("plugin:recording:marker"); }));
   check("obs: no errors", errors.length === 0, errors.join(" | "));
   await page.close();
@@ -2224,6 +2847,9 @@ async function recSettingsTest(browser) {
   const spec = await S_(() => window.__mockCalls.filter(([c]) => c === "plugin_live_start").pop()?.[1]?.spec);
   const feed = (spec && spec.feed.join(" ")) || "";
   check("recset: recording alone makes only its own picture", feed.includes("[vr]") && feed.includes("-streamid 0:258") && !feed.includes(":256") && feed.includes("-crf:v:0 20"), feed.slice(-400));
+  const graphIn = (args) => (args || [])[(args || []).indexOf("-filter_complex") + 1] || "";
+  check("recset: a screen with nothing on it goes to the encoder as it is captured", !!spec && graphIn(spec.feed).startsWith("{source},settb=") && spec.source.raw === false && spec.source.encoder === "x264", graphIn(spec && spec.feed).slice(0, 80));
+  check("recset: the way through the memory is in reserve", !!spec && spec.spare_source.raw === true && /^\{source\},scale=/.test(graphIn(spec.spare_feed)) && spec.spare_feed.join(" ").includes("-streamid 0:258"), graphIn(spec && spec.spare_feed).slice(0, 80));
   check("recset: the recorder takes that picture, its sound as tracks", !!spec && spec.record.includes("1:i:258") && spec.record.includes("{audio_channels}") && spec.record_tracks.length >= 2 && spec.record_tracks[0].title === "Mix" && spec.record_ext === "mp4", JSON.stringify(spec && spec.record_tracks));
   const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "glint-rec-"));
   const ts = path.join(dir, "feed.ts"), out = path.join(dir, "rec.mp4");
@@ -2268,6 +2894,7 @@ async function recSettingsTest(browser) {
   const up = await S_(() => (window.__mockLiveUpdates || []).slice(-1)[0]);
   const ufeed = (up && up.feed || []).join(" ");
   check("recset: going live adds the stream's picture beside the recording's", ufeed.includes("-streamid 0:256") && ufeed.includes("-streamid 1:258") && ufeed.includes("-c:v:0 libx264") && ufeed.includes("-crf:v:1 20"), ufeed.slice(-300));
+  check("recset: with two pictures the capture goes through the memory", !!up && up.source.raw === true && !(up.spare_feed || []).length);
   check("recset: the plain picture in reserve has the recording's picture too", !!up && (up.stand_in || []).join(" ").includes("-streamid 0:256 -streamid 1:258"), JSON.stringify(up && up.stand_in));
   check("recset: the site takes the stream's picture", !!up && (up.outs || [])[0] && up.outs[0].args.includes("1:i:256"));
   check("recset: no errors while recording", errors.length === 0, errors.join(" | "));
@@ -2399,12 +3026,13 @@ async function sourcesTest(browser) {
   check("colour: a coloured box in the scene", sp.feed.join(" ").includes("color=c=0x1f6feb:s=16x16") && (await page.$(".st-stage .st-fillbox .st-fill")) !== null, sp.feed.join(" ").match(/color=[^,]*/g) + " " + (await page.$$eval(".st-stage .st-src", (els) => els.map((e) => e.className + ":" + e.innerHTML.slice(0, 60)).join(" | "))));
   await page.click('.st-obs [data-pact="src-sel"][data-id="screen"]');
   await page.click('.st-obs-tools [data-pact="src-del"]');
+  await page.click('#confirm [data-c="yes"]');
   sp = await spec();
-  check("scene: without the screen, the background keeps time", sp.feed.join(" ").includes(",realtime[bg]") && !sp.feed.join(" ").includes("{source}"));
+  check("scene: without the screen, the background keeps time", sp.feed.join(" ").includes(",realtime,format=yuv420p,setparams=") && !sp.feed.join(" ").includes("{source}"));
   const font = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"].find((f) => fs.existsSync(f));
   if (font) {
     const vfile = path.join(__dirname, "player_test.mp4");
-    const args = sp.feed.map((a) => a.replace(/C\\\\:\/Windows\/Fonts\/[\w.]+/g, font).replace("/__test.mp4", vfile).replace("{source}", "testsrc2=s=1920x1080:r=60,format=bgra").replace("{t0}", String(Date.now() * 1000)).replace(/\{kbps:(\d+)\}/g, "$1"));
+    const args = sp.feed.map((a) => a.replace(/C\\\\:\/Windows\/Fonts\/[\w.]+/g, font).replace("/__test.mp4", vfile).replace("{source}", "testsrc2=s=1920x1080:r=60,format=bgra").replace("{t0}", String(Date.now() * 1000)).replace(/\{kbps@\d+:(\d+)\}/g, "$1"));
     const out = args.findIndex((a, i) => a === "-f" && args[i + 1] === "mpegts");
     const t0 = Date.now(), run = require("child_process").spawnSync("ffmpeg", [...args.slice(0, out), "-frames:v", "60", "-f", "null", "-"], { encoding: "utf8", timeout: 30000 });
     check("scene: ffmpeg runs a scene of a video, a colour and text, in real time", run.status === 0 && Date.now() - t0 > 800, `${Date.now() - t0} ms ${(run.stderr || "").split("\n").filter(Boolean).slice(-2).join(" | ")}`);
@@ -2426,7 +3054,7 @@ async function sourcesTest(browser) {
   await page.waitForSelector(".st-studio");
   check("mixer: the studio has strips for the program, the input and the video", !!(await page.$('.st-meter[data-meter="app:chrome.exe"]')) && !!(await page.$('.st-meter[data-meter="in:Microphone (Realtek(R) Audio)"]')) && !!(await page.$(`.st-meter[data-meter="media:${vid.id}"]`)));
   await page.click(`.st-studio [data-pact="mix-mute"][data-k="video:${vid.id}"]`);
-  check("mixer: the video's sound can be muted from the studio", (await S_((id) => window.__stSrc().find((x) => x.id === id).sound, vid.id)) === false);
+  check("mixer: the video's sound can be muted from the studio", await S_((id) => { const v = window.__stSrc().find((x) => x.id === id); return v.sound && v.muted; }, vid.id));
   if (process.env.SHOTS) { await sleep(500); fs.mkdirSync(process.env.SHOTS, { recursive: true }); await page.screenshot({ path: path.join(process.env.SHOTS, "studio-sources.png") }); }
   await page.click('[data-pact="studio-close"]');
   check("sources: no errors", !errors.length, errors.slice(0, 3).join(" | "));
@@ -2495,6 +3123,8 @@ async function multiTest(browser) {
   check("multi: each site gets its own address and key", out("twitch").args.join(" ").includes("rtmps://ingest.global-contribute.live-video.net/app/live_999") && out("kick").args.join(" ").includes("rtmps://fa723fc1b171.global-contribute.live-video.net/app/sk_us-west-2_kick") && out("tiktok").args.join(" ").includes("rtmp://push-rtmp-l11-va01.tiktokcdn.com/game/stream-123?expire=1"));
   check("tiktok: the feed makes a second, tall picture", spec.feed.join(" ").includes("[vv]") && spec.feed.join(" ").includes("-b:v:1"));
   check("tiktok: its sender takes the tall picture, the others the wide one", out("tiktok").args.includes("1:i:257") && out("twitch").args.includes("1:i:256") && out("kick").args.includes("1:i:256") && spec.feed.join(" ").includes("-streamid 1:257"));
+  const rates = (args) => [0, 1].map((i) => ["b", "maxrate", "bufsize"].map((o) => (args[args.indexOf(`-${o}:v:${i}`) + 1])).join());
+  check("tiktok: each picture has a bitrate Glint can lower by itself, and a buffer of one second", [spec.feed, spec.stand_in].every((a) => rates(a).every((r, i) => { const k = `{kbps@${256 + i}:${out(i ? "tiktok" : "twitch").kbps}}k`; return r === [k, k, k].join(); })), JSON.stringify([rates(spec.feed), rates(spec.stand_in)]));
   check("overlay: chat text is read from a file Glint keeps, the alert from a picture it keeps", spec.feed.join(" ").includes("{textdir}/chat.txt") && spec.feed.join(" ").includes("{textpath}/alert.png") && spec.feed.includes("-stream_loop") && "chat" in (spec.texts || {}) && /^data:image\/png;base64,/.test((spec.images || {}).alert || ""));
   const font = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"].find((f) => fs.existsSync(f));
   if (font) {
@@ -2502,7 +3132,7 @@ async function multiTest(browser) {
     fs.writeFileSync(path.join(dir, "chat.txt"), "Viewer1: hello\nMia: gg");
     fs.writeFileSync(path.join(dir, "alert.txt"), "Rexx followed");
     fs.writeFileSync(path.join(dir, "alert.png"), Buffer.from(spec.images.alert.split(",")[1], "base64"));
-    const args = spec.feed.map((a) => a.replace(/C\\\\:\/Windows\/Fonts\/[\w.]+/g, font).replace(/\{textpath\}/g, dir).replace(/\{textdir\}/g, dir).replace("{source}", "testsrc2=s=1920x1080:r=60,format=bgra").replace(/\{t0\}/g, String(Date.now() * 1000)).replace(/\{kbps:(\d+)\}/g, "$1"));
+    const args = spec.feed.map((a) => a.replace(/C\\\\:\/Windows\/Fonts\/[\w.]+/g, font).replace(/\{textpath\}/g, dir).replace(/\{textdir\}/g, dir).replace("{source}", "testsrc2=s=1920x1080:r=60,format=bgra").replace(/\{t0\}/g, String(Date.now() * 1000)).replace(/\{kbps@\d+:(\d+)\}/g, "$1"));
     const at = args.findIndex((a, i) => a === "-f" && args[i + 1] === "mpegts");
     const outFile = path.join(dir, "two.mkv");
     const run = require("child_process").spawnSync("ffmpeg", ["-y", ...args.slice(0, at), "-frames:v", "30", "-f", "matroska", outFile], { encoding: "utf8", timeout: 60000 });
@@ -2616,7 +3246,7 @@ async function lineTest(browser) {
   check("line: YouTube that does not set up its stream does not hold up the others", !!spec && spec.outs.map((o) => o.id).join() === "twitch,kick", JSON.stringify(spec && spec.outs.map((o) => o.id)));
   const tw = spec.outs[0];
   check("line: the server and the key go apart, with the picture's size", tw.server === "rtmps://euw30.contribute.live-video.net/app" && tw.backup === "rtmps://ingest.global-contribute.live-video.net/app" && tw.key === "live_1" && tw.pid === 256 && tw.width === 1920 && tw.kbps === 6000, JSON.stringify({ ...tw, args: 0 }));
-  check("line: the settings for a broken connection go along", spec.retry_secs === 600 && spec.fixed_rate === false && spec.drop_sounds === true && spec.feed.includes("{kbps:6000}k"));
+  check("line: the settings for a broken connection go along", spec.retry_secs === 600 && spec.fixed_rate === false && spec.drop_sounds === true && spec.feed.includes("{kbps@256:6000}k"));
   await page.waitForFunction(() => document.querySelectorAll(".st-live-site.live").length === 2, null, { timeout: 5000 }).catch(() => {});
 
   await S_(() => window.__mockOut("kick", { state: "reconnecting", code: "stalled", lost_at: Date.now(), next_at: Date.now() + 5000, drops: 1 }));
@@ -2642,7 +3272,7 @@ async function lineTest(browser) {
   await sleep(400);
   const u = await S_((n) => (window.__mockLiveUpdates || []).slice(n).pop(), n);
   check("line: what is live is told again without its key", !!u && u.outs.every((o) => o.keep === true && !o.key && !o.args), JSON.stringify(u && u.outs));
-  check("line: size and bitrate stay as they began", !!u && u.source.width === 1920 && u.feed.includes("{kbps:6000}k") && !u.feed.includes("{kbps:9000}k"));
+  check("line: size and bitrate stay as they began", !!u && u.source.width === 1920 && u.feed.includes("{kbps@256:6000}k") && !u.feed.includes("{kbps@256:9000}k"));
 
   await S_(() => window.__mockOut("kick", { state: "failed", code: "refused", note: "no such key", next_at: 0 }));
   await sleep(300);
@@ -2698,7 +3328,7 @@ async function comebackTest(browser) {
     await S_((left) => localStorage.setItem("glint.mockLeft", JSON.stringify(left)), { began: Date.now() - 3600000, seen: Date.now() - left.ago, closed: false, by_itself: false, session: { sites: ["twitch", "youtube"], scene: "", yt: "bc1" }, ...left });
     await page.addInitScript((yt) => { const later = window.__later ||= window.setTimeout; window.setTimeout = (f, ms, ...a) => later(f, yt.hurry && ms === 600000 ? 700 : ms, ...a); window.__mockActs = yt.acts || []; window.__mockYouTube = { polls: 0, key: "yt-key", up: true, refreshOk: true, title: "Mine", viewers: 1, live: true, calls: [], ...yt }; }, yt);
     await S_((change) => {
-      __stSet({ source_picked: true, encoder: "x264", yt_title: "Mine", yt_open: "bc1", dests: { twitch: { on: true, key: "live_1" }, youtube: { on: true, key: "" } }, youtube: { access: "a", refresh: "r", until: Date.now() + 3600000, id: "UC1", name: "Mia", key: "yt-key", stream: "st1", read: Date.now() }, ...change });
+      __stSet({ source_picked: true, encoder: "x264", yt_title: "Mine", yt_open: "bc1", yt_ends: [], dests: { twitch: { on: true, key: "live_1" }, youtube: { on: true, key: "" } }, youtube: { access: "a", refresh: "r", until: Date.now() + 3600000, id: "UC1", name: "Mia", key: "yt-key", stream: "st1", read: Date.now() }, ...change });
       S.settings.plugins.recording.on_air = { size: { w: 1280, h: 720, scaled: true }, fps: 30, enc: "x264", kbps: 4000, pause: false, run: 1 };
       localStorage.setItem("mock.settings", JSON.stringify({ plugins: S.settings.plugins }));
     }, change);
@@ -2729,7 +3359,7 @@ async function comebackTest(browser) {
   await page.waitForFunction(() => window.__mockCalls.some(([c]) => c === "plugin_live_start"), null, { timeout: 5000 }).catch(() => {});
   const spec = (await starts())[0];
   check("comeback: one click goes live on the same sites", !!spec && spec.outs.map((o) => o.id).join() === "twitch,youtube", JSON.stringify(spec && spec.outs.map((o) => o.id)));
-  check("comeback: with the size and bitrate it had", !!spec && spec.source.width === 1280 && spec.source.fps === 30 && spec.feed.includes("{kbps:4000}k"));
+  check("comeback: with the size and bitrate it had", !!spec && spec.source.width === 1280 && spec.source.fps === 30 && spec.feed.includes("{kbps@256:4000}k"));
   check("comeback: YouTube goes on with the same broadcast", await S_(() => !(window.__mockYouTube.inserts || []).length && !(window.__mockYouTube.moves || []).length && S.settings.plugins.stream.yt_open === "bc1"), JSON.stringify(await S_(() => [window.__mockYouTube.inserts, window.__mockYouTube.moves, S.settings.plugins.stream.yt_open, S.settings.plugins.stream.youtube])));
   check("comeback: what is kept of a stream has no key in it", !!spec && spec.session.sites.join() === "twitch,youtube" && spec.session.yt === "bc1" && !/live_1|yt-key/.test(JSON.stringify(spec.session)), JSON.stringify(spec && spec.session));
   await S_(() => { window.__before = true; });
@@ -2770,10 +3400,21 @@ async function comebackTest(browser) {
   await cutOff({ ago: 5000, by_itself: true });
   check("comeback: after a crash it goes on by itself", (await starts()).length === 1 && !/cut off/.test(await note()));
   await cutOff({ ago: 5000, by_itself: true }, { over: true });
-  check("comeback: a broadcast that YouTube has ended is replaced", (await starts()).length === 1 && (await S_(() => (window.__mockYouTube.inserts || []).length)) === 1, JSON.stringify(await S_(() => [window.__mockYouTube.inserts, S.settings.plugins.stream.yt_open, S.settings.plugins.stream.youtube])));
-  await cutOff({ ago: 5000, by_itself: true }, { over: true, bindDies: true });
+  check("comeback: by itself it makes no new broadcast for one that has ended", (await starts()).map((s) => s.outs.map((o) => o.id).join()).join("|") === "twitch" && !(await S_(() => (window.__mockYouTube.inserts || []).length)) && /YouTube has ended this stream/.test(await note()), JSON.stringify([(await starts()).length, await S_(() => window.__mockYouTube.inserts), await note()]));
+  await cutOff({ ago: 5000 }, { over: true });
+  await page.click('[data-pact="left-back"]');
+  await sleep(500);
+  check("comeback: a broadcast that YouTube has ended is replaced when the player resumes", (await starts()).length === 1 && (await S_(() => (window.__mockYouTube.inserts || []).length)) === 1, JSON.stringify(await S_(() => [window.__mockYouTube.inserts, S.settings.plugins.stream.yt_open, S.settings.plugins.stream.youtube])));
+  await cutOff({ ago: 5000 }, { over: true, insertFails: 503 });
+  await page.click('[data-pact="left-back"]');
+  await page.click('#confirm [data-c="yes"]');
+  await page.waitForFunction(() => window.__mockCalls.some(([c]) => c === "plugin_live_start"), null, { timeout: 5000 }).catch(() => {});
+  await sleep(200);
+  check("comeback: a stream that goes on by its stream key does not hold on to the broadcast that has ended", (await starts()).map((s) => s.outs.map((o) => o.id).join()).join("|") === "twitch,youtube" && !(await open_()), JSON.stringify([(await starts()).length, await open_()]));
+  await cutOff({ ago: 5000 }, { over: true, bindDies: true });
+  await page.click('[data-pact="left-back"]');
   await page.waitForFunction(() => (window.__mockYouTube.moves || []).length, null, { timeout: 4000 }).catch(() => {});
-  check("comeback: a broadcast that YouTube made and then did not answer about is not left behind", (await S_(() => (window.__mockYouTube.moves || []).map((m) => m.id).join())) === "dQw4w9WgXcQ" && !(await S_(() => S.settings.plugins.stream.yt_open)), JSON.stringify(await S_(() => [window.__mockYouTube.moves, S.settings.plugins.stream.yt_open])));
+  check("comeback: a broadcast that YouTube made and then did not answer about is not left behind", (await S_(() => (window.__mockYouTube.moves || []).map((m) => m.id).sort().join())) === "bc1,dQw4w9WgXcQ" && !(await S_(() => S.settings.plugins.stream.yt_open)), JSON.stringify(await S_(() => [window.__mockYouTube.moves, S.settings.plugins.stream.yt_open])));
   await cutOff({ ago: 5000 });
   await page.click('[data-pact="left-end"]');
   await page.waitForFunction(() => (window.__mockYouTube.moves || []).length, null, { timeout: 4000 }).catch(() => {});
@@ -3041,6 +3682,8 @@ async function widgetTest(browser) {
   const loop = by(neon, "Loop").id;
   await page.click(`.st-obs [data-pact="src-sel"][data-id="${loop}"]`);
   await page.click('.st-obs-tools [data-pact="src-del"]');
+  await page.click('#confirm [data-c="yes"]');
+  await S_(() => window.dispatchEvent(new Event("beforeunload")));
   check("import: a theme's video goes with its source", (await dropped()).endsWith(",C:/kept/theme-3.mp4"), await dropped());
   await page.click('[data-pact="set-del"]');
   await page.click('#confirm [data-c="yes"]');
@@ -3293,6 +3936,409 @@ async function ytChatTest(browser) {
   await page.context().close();
 }
 
+/** A Stream page with a YouTube account and the platforms' fakes, ready to go live. */
+const streamer = (browser, errors) => async (youtube = {}, more = {}) => {
+  const page = await open(browser, ["stream"], errors), S_ = (f, a) => page.evaluate(f, a);
+  page.setDefaultTimeout(5000);
+  await S_(([youtube, more]) => {
+    window.__mockYouTube = { polls: 0, key: "yt-key", up: true, refreshOk: true, title: "Mine", viewers: 3, live: true, calls: [], ...youtube };
+    __stSet({ source_picked: true, encoder: "x264", camera_access: "allow", yt_title: "Mine", dests: { youtube: { on: true, key: "" } },
+      youtube: { access: "a", refresh: "r", until: Date.now() + 3600000, id: "UC1", name: "Mia", key: "yt-key", stream: "st1", read: Date.now() }, ...more });
+    plugBeforeSave(); goPage("p:stream:stream");
+  }, [youtube, more]);
+  await page.waitForSelector(".st-obs");
+  const st = {
+    page, S_,
+    s: (k) => S_((k) => S.settings.plugins.stream[k], k),
+    yt: (k) => S_((k) => window.__mockYouTube[k] || [], k),
+    calls: (re) => S_((re) => window.__mockYouTube.calls.filter((x) => new RegExp(re).test(x)).length, re),
+    until: (f, a) => page.waitForFunction(f, a).then(() => true, () => false),
+    save: () => S_(() => plugBeforeSave()),
+    note: () => page.textContent(".st-obs-status").catch(() => ""),
+    flash: () => page.textContent("#flash").catch(() => ""),
+    answer: async (a) => { const up = await st.until(() => !document.querySelector("#confirm").hidden); const text = await page.textContent("#confirm"); if (up) await page.click(`#confirm [data-c="${a}"]`); return up ? text : ""; },
+    go: async () => { await page.click('.st-obs-ctl [data-pact="go"]'); },
+    live: () => st.until(() => document.querySelectorAll(".st-live-site.live").length > 0),
+    stop: async () => { await page.click('.st-obs-ctl [data-pact="stop"]'); await st.until(() => !GlintStudio.status().running); },
+    after: async (secs) => { for (let i = 0; i < secs; i += 5) { await page.clock.fastForward(Math.min(5, secs - i) * 1000); await sleep(20); } },
+    sent: () => S_(() => window.__mockCalls.filter(([c]) => c === "plugin_live_start").pop()?.[1].spec.outs.map((o) => o.id).join()),
+    end: () => page.context().close(),
+  };
+  return st;
+};
+
+/** A YouTube broadcast begins, goes on and ends as the player means it. */
+async function platformsTest(browser) {
+  const errors = [], fresh = streamer(browser, errors);
+
+  let p = await fresh();
+  const opened = () => p.S_(() => window.__mockCalls.filter(([c]) => c === "plugin_open").map(([, a]) => a.url));
+  await act(p.page, "stream", "yt-privacy");
+  await p.S_(() => { S.settings.plugins.stream.youtube = null; });
+  await act(p.page, "stream", "yt-on");
+  for (const b of ["yt-terms", "g-privacy", "privacy"]) { await p.page.click(`#st-pop [data-yp="${b}"]`); await sleep(50); }
+  check("platforms: every legal link of the YouTube sign-in may open", (await opened()).length === 4 && !/may not reach/.test(await p.flash()), `${await opened()} | ${await p.flash()}`);
+  await p.end();
+
+  // A broadcast that is over on YouTube does not come back by itself.
+  p = await fresh({ ids: ["bc1", "bc2", "bc3"] });
+  await p.page.clock.install();
+  await p.go(); await p.after(4); await p.live();
+  await p.S_(() => { window.__mockYouTube.empty = 1; });
+  await p.after(70);
+  await p.save(); await p.after(4);
+  check("platforms: one empty answer from YouTube is not the end of the stream", (await p.yt("inserts")).length === 1 && (await p.s("yt_open")) === "bc1" && !/has ended/.test(await p.note()), JSON.stringify([(await p.yt("inserts")).length, await p.s("yt_open"), await p.note()]));
+  await p.S_(() => { window.__mockYouTube.live = false; });
+  await p.after(70);
+  await p.save(); await p.save(); await p.after(130);
+  check("platforms: a stream ended on YouTube makes no new one", (await p.yt("inserts")).length === 1, JSON.stringify(await p.yt("inserts")));
+  check("platforms: and Glint says so", /YouTube has ended this stream/.test(await p.note()) && (await p.page.$$(".st-live-site.bad")).length === 1 && !/kbps/.test(await p.page.textContent(".st-live-site")), await p.note());
+  await p.S_(() => { window.__mockYouTube.live = true; });
+  await jsClick(p.page, '[data-pact="yt-new"]');
+  await sleep(50); await p.after(4);
+  const anew = await p.S_(() => (window.__mockLiveUpdates || []).slice(-1)[0]?.outs?.map((o) => [o.id, o.again]).join());
+  check("platforms: a new one starts when the player says so, and the video starts anew for it", (await p.yt("inserts")).length === 2 && (await p.s("yt_open")) === "bc2" && (await p.s("yt_ends")).join() === "bc1" && anew === "youtube,1" && !/has ended/.test(await p.note()), JSON.stringify([(await p.yt("inserts")).length, await p.s("yt_open"), await p.s("yt_ends"), anew]));
+  await p.end();
+
+  p = await fresh({ waits: true });
+  await p.page.clock.install();
+  await p.go(); await p.after(4); await p.live();
+  await p.after(130);
+  check("platforms: a broadcast that YouTube does not start is told", /has not started this stream yet/.test(await p.note()) && !!(await p.page.$('[data-pact="yt-studio"]')), await p.note());
+  await jsClick(p.page, '[data-pact="yt-studio"]');
+  check("platforms: with a way to it in YouTube Studio", (await p.S_(() => window.__mockCalls.filter(([c]) => c === "plugin_open").pop()?.[1].url)) === "https://studio.youtube.com/video/dQw4w9WgXcQ/livestreaming" && !/may not reach/.test(await p.flash()));
+  await p.S_(() => { window.__mockYouTube.waits = false; });
+  await p.after(70);
+  check("platforms: until it has", !/has not started/.test(await p.note()));
+  await p.end();
+
+  // The plugin starts anew in the middle of a stream, and the next save makes no second broadcast.
+  p = await fresh({ ids: ["bc1", "bc2"] });
+  await p.go(); await p.live();
+  await again(p.page, "stream");
+  await sleep(300); await p.save(); await sleep(300);
+  check("platforms: a page that opens in the middle of a stream goes on with its broadcast", (await p.yt("inserts")).length === 1 && (await p.s("yt_open")) === "bc1", JSON.stringify([await p.yt("inserts"), await p.s("yt_open")]));
+  await p.end();
+
+  // YouTube joins a stream that runs: it gets the video only once the broadcast is made.
+  p = await fresh({}, { yt_privacy: "private", dests: { twitch: { on: true, key: "live_1" }, youtube: { on: false, key: "" } } });
+  await p.go(); await p.live();
+  await p.S_(() => {
+    const own = PLUG.defs.get("stream").ctx, http = own.http;
+    own.http = async (r) => { if (r.method === "POST" && r.url.includes("liveBroadcasts?")) await new Promise((next) => { window.__made = next; }); return http(r); };
+    S.settings.plugins.stream.dests.youtube.on = true; plugBeforeSave();
+  });
+  await sleep(300);
+  const outs = () => p.S_(() => (window.__mockLiveUpdates || []).filter((u) => u.outs).slice(-1)[0].outs.map((o) => o.id).join());
+  const early = await outs();
+  await p.S_(() => window.__made());
+  await sleep(300);
+  check("platforms: YouTube gets no video before its broadcast is made", early === "twitch" && (await outs()) === "twitch,youtube" && (await p.yt("inserts"))[0].status.privacyStatus === "private", `${early} | ${await outs()}`);
+  await p.stop();
+  await p.end();
+
+  // A broadcast that cannot be ended is told, and Glint keeps at it.
+  p = await fresh({ moveFails: 503 });
+  await p.page.clock.install();
+  await p.go(); await p.after(4); await p.live();
+  await p.stop();
+  await p.after(15);
+  check("platforms: a broadcast that stays open is told", /still shows your stream as open/.test(await p.note()) && !!(await p.page.$('[data-pact="yt-studio"]')), await p.note());
+  await p.after(300);
+  const tries = (await p.yt("moves")).length;
+  await p.after(620);
+  check("platforms: and tried again every ten minutes", tries === 8 && (await p.yt("moves")).length === 9, `${tries} ${(await p.yt("moves")).length}`);
+  await p.S_(() => { window.__mockYouTube.moveFails = 0; });
+  await p.after(620);
+  check("platforms: until it is over", !(await p.s("yt_ends")).length && !/still shows/.test(await p.note()), await p.note());
+  await p.end();
+  p = await fresh({}, { yt_ends: ["bc7"], youtube: { expired: true } });
+  await again(p.page, "stream");
+  await sleep(300);
+  const alone = await p.note();
+  if (process.env.SHOTS) await p.page.screenshot({ path: path.join(process.env.SHOTS, "stream-yt-open.png") });
+  await jsClick(p.page, '[data-pact="yt-ended"]');
+  check("platforms: without an account the player ends it on YouTube", /End it in YouTube Studio/.test(alone) && !/still shows/.test(await p.note()) && !(await p.s("yt_ends")).length, alone);
+  await p.end();
+
+  check("platforms: no errors", !errors.length, errors.slice(0, 3).join(" | "));
+}
+
+/** Going live on YouTube when YouTube's API cannot be asked. */
+async function byKeyTest(browser) {
+  const errors = [], fresh = streamer(browser, errors);
+  let p;
+  // Going live does not depend on YouTube's allowance.
+  for (const [why, youtube, more] of [["the allowance is used up", { quota: "all" }], ["YouTube has a fault", { insertFails: 503 }], ["Glint's server does not answer", { up: false }, { youtube: { access: "a", refresh: "r", until: 0, id: "UC1", name: "Mia", key: "yt-key", stream: "st1", read: Date.now() } }]]) {
+    p = await fresh(youtube, more);
+    await p.go();
+    const text = await p.answer("yes");
+    await p.live();
+    const spec = await p.S_(() => window.__mockCalls.filter(([c]) => c === "plugin_live_start").pop()?.[1].spec.outs.map((o) => [o.id, o.key]).join());
+    check(`platforms: when ${why} it asks, and goes live with the stream key`, /ones set on YouTube/.test(text) && spec === "youtube,yt-key" && (await p.S_(() => GlintStudio.status().running)), `${text} | ${spec}`);
+    if (youtube.quota) check("platforms: and says plainly that the allowance is used up", /allowance for today is used up/.test(text) && !/<a|quota/.test(text), text);
+    await p.S_(() => { window.__mockYouTube.quota = ""; window.__mockYouTube.insertFails = 0; window.__mockYouTube.up = true; });
+    await p.save(); await sleep(300);
+    check(`platforms: when ${why} no broadcast is made later on`, (await p.calls("POST .*liveBroadcasts")) <= 1 && !(await p.s("yt_open")), String(await p.calls("POST .*liveBroadcasts")));
+    await p.end();
+  }
+  p = await fresh({ quota: "all" }, { dests: { twitch: { on: true, key: "live_1" }, youtube: { on: true, key: "" } } });
+  await p.go(); await p.answer("no"); await p.live();
+  check("platforms: a no leaves only YouTube out", (await p.sent()) === "twitch" && /allowance for today is used up/.test(await p.flash()), await p.flash());
+  await p.end();
+  // A broadcast that YouTube has ended, while its API cannot make the next one.
+  const over = async (youtube) => {
+    p = await fresh({ ids: ["bc1", "bc2"], ...youtube });
+    await p.page.clock.install();
+    await p.go(); await p.after(4); await p.live();
+    await p.S_(() => { window.__mockYouTube.live = false; });
+    await p.after(130);
+  };
+  await over();
+  await p.S_(() => { window.__mockYouTube.quota = "all"; });
+  await jsClick(p.page, '[data-pact="yt-new"]');
+  await p.answer("yes"); await sleep(50); await p.after(4); await p.save(); await p.after(4);
+  const anew = await p.S_(() => (window.__mockLiveUpdates || []).flatMap((u) => u.outs || []).filter((o) => o.again).map((o) => `${o.id},${o.again}`).join(" "));
+  check("platforms: a new start by the stream key starts the video anew and counts as live", anew === "youtube,1" && !/has ended/.test(await p.note()) && !(await p.page.$(".st-live-site.bad")), `${anew} | ${await p.note()}`);
+  check("platforms: and does not hold on to the broadcast that has ended", !(await p.s("yt_open")), await p.s("yt_open"));
+  await p.end();
+  await over();
+  await p.S_(() => {
+    window.__mockYouTube.live = true;
+    const own = PLUG.defs.get("stream").ctx, http = own.http;
+    own.http = async (r) => { if (r.method === "POST" && r.url.includes("liveBroadcasts?")) await new Promise((next) => { window.__made = next; }); return http(r); };
+  });
+  await jsClick(p.page, '[data-pact="yt-new"]');
+  await p.until(() => !!window.__made);
+  await p.S_(() => { S.settings.plugins.stream.dests.youtube.on = false; plugBeforeSave(); });
+  await p.after(4);
+  await p.S_(() => window.__made());
+  await p.after(8);
+  check("platforms: YouTube switched off while its new broadcast is made ends a stream that has no other place", await p.S_(() => !GlintStudio.status().running));
+  await p.end();
+  // Beside another platform the stream goes on, and YouTube switched on again gets a broadcast of its own.
+  p = await fresh({ ids: ["bc1", "bc2", "bc3"] }, { dests: { twitch: { on: true, key: "live_1" }, youtube: { on: true, key: "" } } });
+  await p.page.clock.install();
+  await p.go(); await p.after(4); await p.live();
+  await p.S_(() => { window.__mockYouTube.live = false; });
+  await p.after(130);
+  await p.S_(() => {
+    window.__mockYouTube.live = true;
+    const own = PLUG.defs.get("stream").ctx, http = own.http;
+    own.http = async (r) => { if (r.method === "POST" && r.url.includes("liveBroadcasts?")) await new Promise((next) => { window.__made = next; }); return http(r); };
+  });
+  await jsClick(p.page, '[data-pact="yt-new"]');
+  await p.until(() => !!window.__made);
+  await p.S_(() => { S.settings.plugins.stream.dests.youtube.on = false; plugBeforeSave(); });
+  await p.after(4);
+  await p.S_(() => { const go = window.__made; window.__made = null; go(); });
+  await p.after(4);
+  await p.S_(() => { S.settings.plugins.stream.dests.youtube.on = true; plugBeforeSave(); });
+  await p.until(() => !!window.__made);
+  await p.after(4);
+  const early = await p.S_(() => (window.__mockLiveUpdates || []).filter((u) => u.outs).slice(-1)[0].outs.map((o) => o.id).join());
+  await p.S_(() => window.__made && window.__made());
+  await p.after(8);
+  const both = await p.S_(() => (window.__mockLiveUpdates || []).filter((u) => u.outs).slice(-1)[0].outs.map((o) => o.id).join());
+  check("platforms: YouTube switched off and on again beside another platform gets no video before its own broadcast", early === "twitch" && both === "twitch,youtube", `${early} | ${both}`);
+  await p.end();
+  p = await fresh({ insertFails: true });
+  await p.go(); await sleep(500);
+  check("platforms: a channel that may not stream is not asked about its key", (await p.S_(() => document.querySelector("#confirm").hidden && !GlintStudio.status().running)) && /not enabled for live streaming/.test(await p.flash()), await p.flash());
+  await p.end();
+  p = await fresh({ quota: "all" });
+  await p.S_(() => { document.hasFocus = () => false; });
+  await p.go(); await sleep(500);
+  check("platforms: with nobody there to ask it does not go live with other settings", await p.S_(() => document.querySelector("#confirm").hidden && !GlintStudio.status().running));
+  await p.end();
+
+  p = await fresh();
+  await p.page.clock.install();
+  await p.go(); await p.after(4); await p.live();
+  const looks = async (secs) => { const n = await p.calls("GET .*/videos"); await p.after(secs); return (await p.calls("GET .*/videos")) - n; };
+  const inSight = await looks(600);
+  await p.S_(() => Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" }));
+  const hidden = await looks(1200);
+  check("platforms: YouTube is asked about the stream once a minute, and every five while nobody sees it", inSight >= 8 && inSight <= 10 && hidden >= 3 && hidden <= 4, `${inSight} ${hidden}`);
+  await p.end();
+  check("platforms: no errors by the key", !errors.length, errors.slice(0, 3).join(" | "));
+}
+
+/** The day's YouTube allowance, which all of Glint's users share. */
+async function allowanceTest(browser) {
+  const errors = [], fresh = streamer(browser, errors);
+  const talk = async (p, text, more = {}) => p.S_(([text, more]) => window.__mockYtChat([{ id: "t" + Math.random(), snippet: { type: "textMessageEvent", textMessageDetails: { messageText: text } }, authorDetails: { channelId: "UCv", displayName: "Viewer", ...more } }]), [text, more]);
+  const polls = async (p, secs) => { const n = (await p.yt("chatPolls")).length; await p.after(secs); return (await p.yt("chatPolls")).length - n; };
+  const box = (p) => p.page.$$eval(".st-chat-list", (els) => els.map((e) => e.textContent).join());
+  let q = await fresh({}, { yt_chat: true });
+  await q.page.clock.install(); await act(q.page, "stream", "chat-retry"); // its timers from before are real ones
+  await q.go(); await q.after(4); await q.live();
+  const first = await polls(q, 100);
+  await q.S_(() => { S.settings.plugins.stream.yt_units.used = 1600; });
+  await q.after(60);
+  const last = await polls(q, 600);
+  check("allowance: the chat is read every 10 seconds at first, and once a minute in the last quarter of the share", first >= 7 && first <= 11 && last >= 8 && last <= 11, `${first} ${last}`);
+  const again_ = (await q.yt("chatPolls")).length;
+  await act(q.page, "stream", "chat-retry"); await act(q.page, "stream", "chat-retry");
+  await q.after(10);
+  check("allowance: a chat that starts again asks no sooner and goes on where it was", (await q.yt("chatPolls")).length === again_ && !(await q.yt("chatPages")).slice(1).includes(""), JSON.stringify((await q.yt("chatPages")).slice(-3)));
+  await q.S_(() => { window.__mockYouTube.chatWait = 120000; S.settings.plugins.stream.yt_units.used = 0; });
+  await q.after(30);
+  check("allowance: never sooner than YouTube says", (await polls(q, 80)) === 0);
+  await q.S_(() => { window.__mockYouTube.chatWait = 0; });
+  await q.after(130);
+  await q.S_(() => { S.settings.plugins.stream.yt_units.used = 2000; });
+  await q.after(30);
+  const end = await polls(q, 300), said = await box(q);
+  check("allowance: at the end of its share the chat stops and says so", end === 0 && /YouTube chat limit for today is reached/.test(said), `${end} ${said}`);
+  await jsClick(q.page, '[data-pact="yt-pop"]');
+  check("allowance: YouTube's own chat is one click away", (await q.S_(() => window.__mockCalls.filter(([c]) => c === "plugin_open").pop()?.[1].url)) === "https://www.youtube.com/live_chat?is_popout=1&v=dQw4w9WgXcQ" && !/may not reach/.test(await q.flash()));
+  check("allowance: the stream goes on without its chat", await q.S_(() => GlintStudio.status().running));
+  await q.S_(() => { S.settings.plugins.stream.yt_units.day = "2020-01-01"; });
+  await act(q.page, "stream", "chat-retry");
+  check("allowance: and the next day it is back", (await polls(q, 30)) >= 2);
+  await q.end();
+
+  q = await fresh({ chatUnits: [500, 0] }, { yt_chat: true });
+  await q.page.clock.install(); await act(q.page, "stream", "chat-retry");
+  await q.go(); await q.after(4); await q.live(); await q.after(20);
+  const asks = (await q.yt("chatAsks")).length, u = await q.s("yt_units");
+  await q.S_(() => { S.settings.plugins.stream.yt_units.used = 500; });
+  await q.after(60);
+  check("allowance: Glint's server hands out the units, and its no stops the chat", asks === 1 && u.got === 500 && (await q.yt("chatAsks")).length === 2 && (await polls(q, 120)) === 0 && /chat limit for today is reached/.test(await box(q)), JSON.stringify([asks, u, await box(q)]));
+  await q.end();
+
+  q = await fresh({ chatOver: true }, { yt_chat: true });
+  await q.page.clock.install(); await act(q.page, "stream", "chat-retry");
+  await q.go(); await q.after(4); await q.live(); await q.after(20);
+  const ended = await box(q);
+  await q.stop();
+  await q.S_(() => { window.__mockYouTube.chatOver = false; });
+  await talk(q, "hello again");
+  await q.go(); await q.after(4); await q.live(); await q.after(20);
+  check("allowance: the next stream reads its own chat after the last one's ended", /YouTube chat has ended/.test(ended) && /hello again/.test(await box(q)), `${ended} | ${await box(q)}`);
+  await q.end();
+
+  // Nobody shows the chat: nothing is asked. What the stream itself needs is read once a minute.
+  q = await fresh({}, { yt_chat: true });
+  await q.page.clock.install(); await act(q.page, "stream", "chat-retry");
+  await q.go(); await q.after(4); await q.live(); await q.after(20);
+  await q.S_(() => goPage("library"));
+  await q.after(10);
+  const away = await polls(q, 600);
+  await talk(q, "!clip", { isChatModerator: true }); await talk(q, "still here");
+  await q.S_(() => goPage("p:stream:stream"));
+  await q.after(15);
+  check("allowance: nobody shows the chat, nobody asks YouTube", away === 0, String(away));
+  check("allowance: shown again it has what was missed, and does nothing for an old command", /still here/.test(await box(q)) && !(await q.S_(() => (window.__mockClipNow || []).length)), await box(q));
+  await q.S_(() => { S.settings.plugins.stream.commands = [{ cmd: "discord", reply: "Join us" }]; goPage("library"); });
+  await q.after(60);
+  const needed = await polls(q, 600);
+  await talk(q, "!discord");
+  await q.after(65);
+  check("allowance: a command is still answered then, with one look a minute", needed >= 8 && needed <= 10 && (await q.yt("chatSent")).includes("Join us"), `${needed} ${await q.yt("chatSent")}`);
+  await q.end();
+
+  check("allowance: no errors", !errors.length, errors.slice(0, 3).join(" | "));
+}
+
+/** Chats and sign-ins when the platforms, or the viewers, do not behave. */
+async function chatFaultsTest(browser) {
+  const errors = [], fresh = streamer(browser, errors);
+  const twitch = { twitch: { access: "acc", refresh: "ref", id: "999", login: "novakay", name: "NovaKay", key: "live_1", scope: "user:read:chat user:write:chat moderator:manage:banned_users moderator:manage:chat_messages channel:manage:moderators channel:manage:broadcast" }, youtube: null, dests: { twitch: { on: true, key: "" }, youtube: { on: false, key: "" } } };
+  const tw = (p, k) => p.S_((k) => (window.__mockTwitch || {})[k] || [], k);
+  const state = (p) => p.page.$$eval(".st-chat-list", (els) => els.map((e) => e.textContent).join());
+
+  let p = await fresh({}, { ...twitch, commands: [] });
+  await p.until(() => (window.__mockTwitch?.subs || []).length >= 11);
+  const says = (text, badges = []) => p.S_(([text, badges]) => window.__mockChat({ message_id: "m" + Math.random(), chatter_user_id: "5", chatter_user_login: "v", chatter_user_name: "V", badges: badges.map((set_id) => ({ set_id })), message: { text } }), [text, badges]);
+  const sent = (re) => p.S_((re) => (window.__mockTwitch.bodies || []).filter(([u, b]) => u.includes("chat/messages") && new RegExp(re).test(b.message)).length, re);
+  for (const w of ["!commands", "!title", "!game"]) for (let i = 0; i < 10; i++) await says(w);
+  await sleep(400);
+  const answers = [await sent("No commands yet"), await sent("^Title:"), await sent("^Category:")];
+  check("chat: a viewer who repeats !commands, !title and !game gets one answer to each", answers.join() === "1,1,1", answers.join());
+  await says("!commands add !one 1", ["moderator"]); await says("!commands add !two 2", ["moderator"]);
+  await sleep(300);
+  check("chat: a moderator is not held up by it", (await p.s("commands")).map((x) => x.cmd).join() === "!one,!two", JSON.stringify(await p.s("commands")));
+  await p.end();
+
+  for (const fail of [503, 429, 400]) {
+    p = await fresh({}, { twitch: null, youtube: null, dests: twitch.dests });
+    await p.S_(([fail, tw]) => { window.__mockTwitch = { polls: 0, key: "live_1", refreshOk: true, subFails: [fail] }; Object.assign(S.settings.plugins.stream, { twitch: tw }); plugBeforeSave(); render(); }, [fail, twitch.twitch]);
+    await p.until(() => (window.__mockTwitch.subs || []).length >= 11);
+    check(`chat: Twitch's chat comes back by itself after a ${fail}`, (await tw(p, "subs")).includes("channel.follow") && !/Try again/.test(await state(p)), `${(await tw(p, "subs")).length} ${await state(p)}`);
+    await p.end();
+  }
+  p = await fresh({}, { twitch: null, youtube: null, dests: twitch.dests });
+  await p.S_((tw) => { window.__mockTwitch = { polls: 0, key: "live_1", refreshOk: true, subFails: [403] }; Object.assign(S.settings.plugins.stream, { twitch: tw }); plugBeforeSave(); render(); }, twitch.twitch);
+  await sleep(600);
+  check("chat: a refusal of the account is told", /Twitch did not open the chat: Not now/.test(await state(p)) && (await tw(p, "chatAsks")).length === 1, await state(p));
+  await p.end();
+  // The answer for a connection that is gone comes after the next one is open.
+  p = await fresh({}, { twitch: null, youtube: null, dests: twitch.dests });
+  await p.S_((tw) => { window.__mockTwitch = { polls: 0, key: "live_1", refreshOk: true, subFails: [403], subSlow: 1800 }; Object.assign(S.settings.plugins.stream, { twitch: tw }); plugBeforeSave(); render(); }, twitch.twitch);
+  await p.until(() => (window.__mockTwitch.chatAsks || []).length === 1);
+  await p.S_(() => window.__mockChatDrop());
+  await p.until(() => (window.__mockTwitch.subs || []).length >= 11);
+  await sleep(1500);
+  check("chat: a late answer for a lost connection does no harm to the new one", (await p.S_(() => window.__mockChatSockets.length)) === 1 && !/Try again/.test(await state(p)), await state(p));
+  await p.end();
+
+  p = await fresh({}, { youtube: null, dests: { youtube: { on: false, key: "" } } });
+  await p.S_(() => { window.__mockKickRoomFails = 1; S.settings.plugins.stream.dests.kick = { on: true, key: "sk_1", channel: "novakay" }; plugBeforeSave(); render(); render(); });
+  await p.until(() => window.__mockKickSockets.some((ws) => ws.subs.length));
+  await sleep(300);
+  check("chat: Kick's chat comes back by itself too, with one connection", (await p.S_(() => window.__mockKickSockets.length)) === 1 && !/Try again/.test(await state(p)) && (await p.S_(() => window.__mockKickRooms)) === 2, `${await p.S_(() => [window.__mockKickSockets.length, window.__mockKickRooms])} ${await state(p)}`);
+  await p.S_(() => { S.settings.plugins.stream.dests.kick.channel = "nobody"; plugBeforeSave(); render(); });
+  await sleep(500);
+  check("chat: a Kick channel that does not exist is told", /Kick has no channel called nobody/.test(await state(p)), await state(p));
+  await p.end();
+
+  // Disconnect in the middle of a renewal.
+  const kick = { access: "a", refresh: "r", until: 0, id: "7001", name: "NovaKay", slug: "novakay" };
+  p = await fresh({}, { kick, dests: { youtube: { on: false, key: "" }, kick: { on: false, key: "" } } });
+  const late = await p.S_(async () => {
+    const own = PLUG.defs.get("stream").ctx, http = own.http, wait = (ms) => new Promise((next) => setTimeout(next, ms)), s = S.settings.plugins.stream;
+    own.http = async (r) => { if (/\/(yt|kick)\/token$/.test(r.url)) await wait(200); return http(r); };
+    s.youtube.until = 0;
+    const press = (name) => PLUG.defs.get("stream").def.onAct(name, document.createElement("button"), own);
+    PLUG.defs.get("stream").def.start(own); // renews YouTube's
+    s.kk_title = "Hi";
+    const el = document.createElement("button"); el.dataset.site = "kick";
+    PLUG.defs.get("stream").def.onAct("info-send", el, own); // and Kick's
+    await wait(50);
+    press("yt-off"); press("kk-off");
+    await wait(600);
+    own.http = http;
+    return { yt: s.youtube, kick: s.kick, revoked: window.__mockKickRevoked };
+  }).catch((e) => ({ error: e.message }));
+  check("sign-in: disconnected during a renewal stays disconnected", late.yt === null && late.kick === null && (late.revoked || []).join() === "a,kacc1", JSON.stringify(late));
+  await p.end();
+  for (const [error, stays] of [["invalid_client", true], ["invalid_grant", false]]) {
+    p = await fresh({}, { kick, kk_title: "Hi", dests: { youtube: { on: false, key: "" }, kick: { on: true, key: "sk_1" } } });
+    await p.S_((error) => { window.__mockKickRefuses = error; }, error);
+    await act(p.page, "stream", "info-send", { site: "kick" });
+    await sleep(300);
+    check(`sign-in: ${error} from Kick ${stays ? "is about Glint's server, and the account stays" : "ends the sign-in"}`, !!(await p.s("kick")).refresh === stays, JSON.stringify(await p.s("kick")));
+    await p.end();
+  }
+
+  p = await fresh({}, { ...twitch, dests: { twitch: { on: true, key: "live_1" }, youtube: { on: false, key: "" } } });
+  await p.S_(() => { S.settings.plugins.recording.bitrate = 15000; render(); });
+  await stSettings(p.page, "stream");
+  const over = await p.page.textContent(".st-set-pane");
+  if (process.env.SHOTS) await p.page.screenshot({ path: path.join(process.env.SHOTS, "stream-bitrate.png") });
+  await jsClick(p.page, '[data-pact="bitrate-twitch"]');
+  const now = await p.page.textContent(".st-set-pane");
+  check("bitrate: more than Twitch recommends is told, with a button that sets it", /Twitch recommends up to 6000 kbps\. You send 15000/.test(over) && !/Twitch recommends/.test(now) && (await p.S_(() => S.settings.plugins.recording.bitrate)) === 6000, now.slice(0, 200));
+  await p.S_(() => { S.settings.plugins.recording.bitrate = 15000; Object.assign(S.settings.plugins.stream.dests, { twitch: { on: false, key: "live_1" }, kick: { on: true, key: "sk_1" }, custom: { on: true, url: "rtmp://a/b", key: "" } }); plugBeforeSave(); render(); });
+  const without = await p.page.textContent(".st-set-pane");
+  check("bitrate: without Twitch it is not, and the upload is counted with the real one", !/Twitch recommends/.test(without) && /about 30\.3 Mbps/.test(without), without.slice(0, 300));
+  await p.end();
+
+  check("chat: no errors with faults", !errors.length, errors.slice(0, 3).join(" | "));
+}
+
 async function keystrokes(browser) {
   const errors = [];
   const page = await open(browser, ["keystrokes"], errors);
@@ -3414,6 +4460,221 @@ async function cost(browser, id, pageId) {
   await page.context().close();
 }
 
+const FADER = (key) => DOCK("mixer", ` input[type="range"][data-set$="mix.${key}"], .st-dk-area > [data-dock="mixer"] input[data-fader$="mix.${key}"]`);
+/** Drags a slider from where its knob is to `to` (0 to 1 of its way); `half` runs on the way, while the button is down. */
+async function dragFader(page, win, sel_, to, half) {
+  const el = win.locator(sel_).first();
+  let b = null;
+  // A redraw can take the slider away between finding and measuring it.
+  for (let i = 0; i < 20 && !b; i++) { b = await el.boundingBox().catch(() => null); if (!b) await page.waitForTimeout(50); }
+  const up = b.height > b.width, at = await el.evaluate((i) => (i.value - i.min) / (i.max - i.min));
+  const go = (f) => win.mouse.move(up ? b.x + b.width / 2 : b.x + 8 + (b.width - 16) * f, up ? b.y + 8 + (b.height - 16) * (1 - f) : b.y + b.height / 2);
+  await go(at); await win.mouse.down(); await go((at + to) / 2);
+  await half();
+  await page.waitForTimeout(120);
+  await go(to); await win.mouse.up();
+  await page.waitForTimeout(120);
+}
+async function faderTest(browser) {
+  const errors = [], { page, S_, redraw } = await dockPage(browser, errors);
+  const vol = () => S_(() => S.settings.plugins.recording.mix.desktop.vol);
+  const reset = () => S_(() => { S.settings.plugins.recording.mix.desktop.vol = 100; PLUG.defs.get("recording").ctx.render(); });
+  await dragFader(page, page, FADER("desktop.vol"), 0, async () => {});
+  check("fader: a drag to the bottom is silence", await vol() === 0, `${await vol()}`);
+  for (const [name, half] of [["the page is drawn again", redraw], ["the docks are drawn again", () => S_(() => GlintStudio.redrawDocks())], ["the stream's state changes", () => S_(() => window.__mockEmit("plugin-proc", { plugin: "recording", name: "live", running: false }))]]) {
+    await reset();
+    await dragFader(page, page, FADER("desktop.vol"), 0, half);
+    check(`fader: it stays in the hand while ${name}`, await vol() === 0, `${await vol()}`);
+  }
+  await reset();
+  await dragFader(page, page, FADER("desktop.vol"), 0, () => S_(() => { S.settings.plugins.recording.mix.mic.on = false; PLUG.defs.get("recording").ctx.render(); }));
+  check("fader: what changed meanwhile shows after the release", /Muted/.test(await page.textContent(DOCK("mixer", ' .st-strip:has([data-k="mic"])'))));
+  await reset();
+  const [pop] = await Promise.all([page.waitForEvent("popup"), page.click(DOCK("mixer", ' [data-pact="dock-pop"]'))]);
+  await pop.waitForSelector(".st-obs-pop .st-strip");
+  const inPop = '.st-obs-pop .st-strip:has([data-k="desktop"]) .st-strip-row input[type="range"]';
+  await dragFader(page, pop, inPop, 0, redraw);
+  check("fader: in a window of its own it stays in the hand too", await vol() === 0, `${await vol()}`);
+  await dragFader(page, pop, inPop, 1, () => S_(() => { S.settings.plugins.recording.mix.mic.on = true; PLUG.defs.get("recording").ctx.render(); }));
+  check("fader: that window shows what changed after the release", await vol() === 150 && !/Muted/.test(await pop.textContent('.st-strip:has([data-k="mic"])')), `${await vol()}`);
+  await pop.close({ runBeforeUnload: true });
+  await page.waitForSelector(FADER("desktop.vol"));
+  const at = (v) => S_(([s, x]) => { const el = document.querySelector(s); el.value = x; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); }, [FADER("desktop.vol"), v]);
+  const label = () => page.textContent(DOCK("mixer", ' .st-strip:has([data-k="desktop"]) .st-strip-top b'));
+  await S_(() => { S.settings.plugins.recording.mix.desktop.vol = 75; const c = PLUG.defs.get("recording").ctx; c.save(); c.render(); });
+  check("fader: a volume saved by 2.7.7 stays as it was, in dB", await vol() === 75 && await label() === "-2.5 dB", `${await vol()} ${await label()}`);
+  await page.click('.st-obs-ctl [data-pact="rec-start"]');
+  await page.waitForFunction(() => window.__mockLiveSpec, null, { timeout: 5000 }).catch(() => {});
+  const gain = () => S_(() => [...window.__mockLiveUpdates || []].reverse().find((u) => u.audio)?.audio.desktop.gain ?? window.__mockLiveSpec?.audio.desktop.gain);
+  check("fader: and is as loud as before in a recording", await gain() === 0.75, `${await gain()}`);
+  const steps = [];
+  for (const v of [200, 62, 63, 20, 0]) { await at(v); steps.push(`${await label()} ${20 * Math.log10(await gain()) > -200 ? (20 * Math.log10(await gain())).toFixed(1) : "off"}`); }
+  check("fader: fine steps down to quiet, 0 dB can be hit", steps.join() === "0.0 dB 0.0,-30.5 dB -30.5,-30.1 dB -30.1,-60.0 dB -60.0,-inf dB off", steps.join());
+  await at(200);
+  let mid = null;
+  await dragFader(page, page, FADER("desktop.vol"), 0, async () => { await page.waitForTimeout(150); mid = [await gain(), await label()]; });
+  check("fader: it is heard and read while it is dragged", mid[0] > 0 && mid[0] < 1 && /^-\d+\.\d dB$/.test(mid[1]), mid.join());
+  await page.locator(FADER("desktop.vol")).first().focus();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowUp");
+  check("fader: the arrow keys move it step by step", await page.locator(FADER("desktop.vol")).first().inputValue() === "3", await page.locator(FADER("desktop.vol")).first().inputValue());
+  await page.click(DOCK("mixer", ' [data-pact="fx-open"][data-k="mic"]'));
+  const boost = '.st-fx [data-set$="mix.mic.fx.gain_db"]';
+  await page.waitForSelector(boost, { timeout: 2000 }).catch(() => {});
+  if (await page.$(boost)) await page.locator(boost).evaluate((el) => { el.value = 20; el.dispatchEvent(new Event("change", { bubbles: true })); });
+  await page.waitForTimeout(120);
+  const fx = await S_(() => [...window.__mockLiveUpdates || []].reverse().find((u) => u.audio)?.audio.mic.fx);
+  check("gain: a quiet microphone gets up to 30 dB more in its filters", fx.gain_db === 20 && !fx.gate && await page.$eval(boost, (el) => `${el.min} ${el.max}`).catch(() => "") === "-30 30", JSON.stringify(fx));
+  check("gain: it counts as a filter", /\(1\)/.test(await page.getAttribute(DOCK("mixer", ' [data-pact="fx-open"][data-k="mic"]'), "title")));
+  check("fader: no errors", errors.length === 0, [...new Set(errors)].join(" | "));
+  await page.context().close();
+}
+
+async function meterTest(browser) {
+  const errors = [], { page, S_ } = await dockPage(browser, errors);
+  const mix = (change) => S_((x) => { const m = S.settings.plugins.recording.mix, c = PLUG.defs.get("recording").ctx; for (const [k, v] of Object.entries(x)) if (Array.isArray(v)) m[k] = v; else Object.assign(m[k], v); c.save(); c.render(); }, change);
+  const shows = async (key) => { await page.waitForTimeout(2600); return S_((k) => 100 - parseFloat(document.querySelector(`.st-meter[data-meter="${k}"]`)?.style.getPropertyValue("--off") || "100"), key); };
+  await mix({ desktop: { on: true, vol: 100 }, mic: { on: true, vol: 100 } });
+  check("meters: before a recording the desktop, the microphone and the output move", await shows("desktop") > 0 && await shows("mic") > 0 && await shows("master") > 0);
+  await mix({ mic: { on: false } });
+  check("meters: a muted microphone shows nothing before a recording", await shows("mic") === 0 && await shows("master") > 0, `${await shows("mic")}`);
+  await mix({ desktop: { vol: 0 } });
+  check("meters: a fader at the bottom too, and the output is quiet then", await shows("desktop") === 0 && await shows("master") === 0, `${await shows("desktop")} ${await shows("master")}`);
+  await mix({ inputs: [{ device: "CABLE Output (VB-Audio Virtual Cable)", on: true, vol: 100 }] });
+  check("meters: an added input has its own level", await shows("in:CABLE Output (VB-Audio Virtual Cable)") > 0 && await shows("master") > 0);
+  const asked = async () => { await page.waitForTimeout(200); await S_(() => { window.__mockCalls.length = 0; }); await page.waitForTimeout(400); return S_(() => window.__mockCalls.filter(([c]) => /_levels$/.test(c)).length); };
+  const open_ = await asked();
+  await page.$eval(DOCK("mixer", ' [data-pact="dock-hide"]'), (el) => el.click());
+  check("meters: no device is listened to while the mixer is not shown", open_ > 2 && await asked() === 0, `${open_} ${await asked()}`);
+  check("meters: no errors", errors.length === 0, [...new Set(errors)].join(" | "));
+  await page.context().close();
+}
+
+async function studioSwapTest(browser) {
+  const errors = [], { page, S_ } = await dockPage(browser, errors);
+  const at = () => S_(() => { const s = S.settings.plugins.recording, n = (id) => s.scenes.find((x) => x.id === id).name; return `${n(s.scene_live)} live, ${n(s.scene_edit)} in the Preview`; });
+  await S_(() => S.settings.plugins.recording.scenes.push({ id: "third", name: "Third", sources: [] }));
+  await page.click('.st-obs-ctl [data-pact="studio"]');
+  await page.waitForSelector(".st-studio");
+  const start = await at();
+  await page.keyboard.press("Digit2");
+  await page.click('[data-pact="sc-switch"]');
+  check("studio: Switch puts the scene that was live into the Preview", start === "Scene 1 live, Scene 1 in the Preview" && await at() === "Other live, Scene 1 in the Preview", `${start} -> ${await at()}`);
+  await page.click(".st-bar .st-title");
+  await page.keyboard.press("Enter");
+  check("studio: Enter swaps them too", await at() === "Scene 1 live, Other in the Preview", await at());
+  await S_(() => { const p = PLUG.defs.get("recording"); p.def.actions["scene-3"](p.ctx); });
+  check("studio: a scene's key leaves the one being prepared in the Preview", await at() === "Third live, Other in the Preview", await at());
+  await S_(() => { const p = PLUG.defs.get("recording"); p.def.actions["scene-2"](p.ctx); });
+  check("studio: unless it is that one", await at() === "Other live, Third in the Preview", await at());
+  await page.focus('.st-studio [data-pact="mix-mute"][data-k="mic"]');
+  const mic = () => S_(() => { const m = S.settings.plugins.recording.mix.mic; return m.on && !m.muted; }), was = await mic(), before = await at();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(60);
+  check("studio: Enter on a focused button presses that button", await mic() === !was && await at() === before, `${was} -> ${await mic()}, ${await at()}`);
+  await page.focus('.st-studio [data-pact="sc-edit"][data-id="third"]');
+  await page.keyboard.press("Enter");
+  check("studio: Enter on the name of the scene in the Preview still switches", await at() === "Third live, Other in the Preview", await at());
+  check("studio swap: no errors", errors.length === 0, [...new Set(errors)].join(" | "));
+  await page.context().close();
+}
+
+async function removeTest(browser) {
+  const errors = [], { page, S_ } = await dockPage(browser, errors);
+  await S_(() => {
+    const at = { y: 0.1, w: 0.3, h: 0.3, crop: [0, 0.1, 0, 0], rot: 5, flip: true, opacity: 80, visible: true };
+    window.__stSrc().splice(1, 0, { id: "img-a", type: "image", file: "C:/kept/a.png", name: "a.png", x: 0.1, vf: { lut: "C:/kept/a.cube" }, ...at }, { id: "img-b", type: "image", file: "C:/kept/b.png", name: "b.png", x: 0.5, ...at });
+    PLUG.defs.get("recording").ctx.render();
+  });
+  const list = () => S_(() => JSON.stringify(window.__stSrc())), ids = () => S_(() => window.__stSrc().map((x) => x.id).join());
+  const dropped = () => S_(() => window.__mockCalls.filter(([c]) => c === "plugin_file_drop").map(([, a]) => a.path).join());
+  const remove = async (id, answer) => {
+    if (!(await page.$(`.st-item.sel [data-pact="src-sel"][data-id="${id}"]`))) await page.click(`.st-obs [data-pact="src-sel"][data-id="${id}"]`);
+    await page.click('.st-obs-tools [data-pact="src-del"]');
+    if (!(await page.waitForSelector("#confirm .plug-confirm", { timeout: 1500 }).catch(() => null))) return "no question";
+    const text = await page.textContent("#confirm");
+    await page.click(`#confirm [data-c="${answer}"]`);
+    await page.waitForTimeout(60);
+    return text;
+  };
+  const before = await list(), all = await ids();
+  const asked = await remove("img-a", "no");
+  check("remove: it asks first, and No keeps the source", /Remove a\.png\?/.test(asked) && await list() === before, asked);
+  await remove("img-a", "yes");
+  check("remove: Yes takes it away, its files stay for now", await ids() === all.replace("img-a,", "") && await dropped() === "", `${await ids()} ${await dropped()}`);
+  await S_(() => { const s = S.settings.plugins.recording; s.scene_live = s.scene_edit = "other"; PLUG.defs.get("recording").ctx.render(); });
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(60);
+  await S_(() => { const s = S.settings.plugins.recording; s.scene_live = s.scene_edit = s.scenes[0].id; PLUG.defs.get("recording").ctx.render(); });
+  check("remove: Ctrl+Z puts it back as it was, at its place, in its scene", await list() === before && await dropped() === "", `${await ids()} ${await dropped()}`);
+  await page.keyboard.press("Control+z");
+  check("remove: Ctrl+Z puts it back once", await list() === before);
+  await remove("img-a", "yes");
+  await remove("img-b", "yes");
+  check("remove: its files go when it cannot come back any more", await dropped() === "C:/kept/a.png,C:/kept/a.cube", await dropped());
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(60);
+  check("remove: the last one comes back", await ids() === all.replace("img-a,", ""), await ids());
+  await remove("img-b", "yes");
+  await S_(() => window.dispatchEvent(new Event("beforeunload")));
+  check("remove: a page that closes leaves no files behind", (await dropped()).endsWith("C:/kept/b.png"), await dropped());
+  check("remove: no errors", errors.length === 0, [...new Set(errors)].join(" | "));
+  await page.context().close();
+}
+
+async function statsTest(browser) {
+  const errors = [], { page, S_ } = await dockPage(browser, errors);
+  await S_(() => { const c = PLUG.defs.get("recording").ctx; Object.assign(c.s, { source_picked: true, encoder: "x264" }); c.s.rec.fps = 60; c.s.mix && c.save(); });
+  await page.click('.st-obs-bar [data-pact="dock-menu"]');
+  await page.click('.st-dk-menu [data-dock="stats"]');
+  await page.keyboard.press("Escape");
+  const row = (name) => page.$$eval(".st-stat", (els, n) => { const e = els.find((x) => x.firstChild.textContent === n); return e ? `${e.lastChild.textContent}|${e.className.replace("st-stat", "").trim()}` : "not there"; }, name);
+  const shows = async (now) => { await S_((v) => window.__mockLive(v), now); await page.waitForTimeout(1300); return row("Frame rate"); };
+  check("stats: nothing runs, no dropped frames to tell", await row("Frame rate") === "–|" && await row("Dropped frames (network)") === "not there", `${await row("Frame rate")} ${await row("Dropped frames (network)")}`);
+  await page.click('.st-obs-ctl [data-pact="rec-start"]');
+  await page.waitForTimeout(900);
+  const seen = [await shows({ fps: 60 }), await shows({ fps: 55 }), await shows({ fps: 41 })];
+  check("stats: the frame rate beside the wanted one, yellow under 95 %, red under 80 %", seen.join() === "60 of 60 fps|,55 of 60 fps|warn,41 of 60 fps|bad", seen.join());
+  check("stats: a recording alone drops nothing on the network", await row("Dropped frames (network)") === "not there");
+  await S_(() => { S.settings.plugins.recording.source = "game"; });
+  check("stats: a game that is slower than that itself is no warning", await shows({ fps: 41 }) === "41 of 60 fps|", await row("Frame rate"));
+  const space = [];
+  for (const gb of [200, 3, 0.5]) { await S_((v) => { window.__mockSpace = v * 2 ** 30; const now = Date.now; Date.now = () => now() + 11000; }, gb); await page.waitForTimeout(2300); space.push((await row("Disk space")).replace(/^[^|]*/, "")); }
+  check("stats: the free space of the recordings' disk, yellow under 5 GB, red under 1 GB", space.join() === "|,|warn,|bad", space.join());
+  check("stats: no errors", errors.length === 0, [...new Set(errors)].join(" | "));
+  await page.context().close();
+}
+
+async function dockOutTest(browser) {
+  const errors = [], { page, S_ } = await dockPage(browser, errors);
+  const [first] = await Promise.all([page.waitForEvent("popup"), page.click(DOCK("mixer", ' [data-pact="dock-pop"]'))]);
+  await first.waitForSelector(".st-obs-pop .st-mixer");
+  const [notes] = await Promise.all([page.waitForEvent("popup"), page.click(DOCK("scenes", ' [data-pact="dock-pop"]'))]);
+  await notes.waitForSelector(".st-obs-pop .st-plist");
+  await Promise.all([notes.waitForEvent("close"), notes.close({ runBeforeUnload: true })]);
+  await page.waitForSelector(DOCK("scenes"));
+  await page.waitForTimeout(400);
+  const kept = await S_(() => S.settings);
+  const came = [];
+  page.on("popup", (p) => came.push(p));
+  await page.reload();
+  await page.waitForFunction(() => typeof PLUG !== "undefined" && PLUG.ready && S.settings);
+  await S_((s) => { S.settings = s; }, kept);
+  check("docks: the one whose window was closed is not kept as out", JSON.stringify(kept.plugins.recording.docks.record.out) === '["mixer"]', JSON.stringify(kept.plugins.recording.docks.record.out));
+  await page.waitForTimeout(400);
+  check("docks: no window comes up before its page is opened", came.length === 0, `${came.length}`);
+  await S_(() => goPage("p:recording:record"));
+  await page.waitForTimeout(800);
+  const back = came.length === 1 && await came[0].waitForSelector(".st-obs-pop .st-mixer", { timeout: 3000 }).catch(() => null);
+  check("docks: after a start the mixer has its own window again, the others are in the page", !!back && !(await page.$(DOCK("mixer"))) && !!(await page.$(DOCK("scenes"))), `${came.length}`);
+  if (back) await came[0].click('[data-pact="dock-in"]');
+  await page.waitForSelector(DOCK("mixer"), { timeout: 3000 }).catch(() => {});
+  await S_(() => { goPage("library"); goPage("p:recording:record"); });
+  await page.waitForTimeout(300);
+  check("docks: docked again, it stays", came.length === 1 && !!(await page.$(DOCK("mixer"))) && (await S_(() => S.settings.plugins.recording.docks.record.out.length)) === 0, `${came.length}`);
+  check("docks out: no errors", errors.length === 0, [...new Set(errors)].join(" | "));
+  await page.context().close();
+}
+
 (async () => {
   const video = path.join(__dirname, "player_test.mp4");
   if (!fs.existsSync(video)) require("child_process").execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=20", "-f", "lavfi", "-i", "sine=f=440:d=20", "-c:v", "libvpx-vp9", "-b:v", "1M", "-deadline", "realtime", "-cpu-used", "8", "-c:a", "libopus", "-shortest", video]);
@@ -3426,7 +4687,7 @@ async function cost(browser, id, pageId) {
       for (const [id, pg] of [...(hasJam ? [["party", ""], ["party", "p:party:party"]] : []), ["stream", ""], ["stream", "p:stream:stream"], ["subtitles", ""], ["vertical", ""]]) await cost(browser, id, pg);
     }
     else if (process.env.ONLY) {
-      for (const name of process.env.ONLY.split(",")) await ({ soundTracksTest, webTest, recFixesTest, vertical, subtitles, party, stream, nativeRecTest, outOfSightTest, heldTest, signInTest, dockTest, dockKeepTest, modTest, alertLayTest, studioTest, recordTest, recSettingsTest, obsTest, previewTest, vfTest, recPageTest, sourcesTest, multiTest, lineTest, comebackTest, infoTest, infoSitesTest, widgetTest, ytChatTest, keystrokes, linux, dockTypeTest, dockPopTest, dockEndTest })[name](browser);
+      for (const name of process.env.ONLY.split(",")) await ({ toldTest, soundTracksTest, webTest, recFixesTest, vertical, subtitles, party, stream, nativeRecTest, outOfSightTest, heldTest, signInTest, dockTest, dockKeepTest, modTest, alertLayTest, studioTest, recordTest, recSettingsTest, obsTest, previewTest, stageBelowTest, stageScenesTest, stageMovesTest, stageOrderTest, selectedTest, vfTest, recPageTest, sourcesTest, multiTest, lineTest, comebackTest, infoTest, infoSitesTest, widgetTest, ytChatTest, keystrokes, linux, dockTypeTest, dockPopTest, dockEndTest, faderTest, meterTest, studioSwapTest, removeTest, statsTest, dockOutTest, platformsTest, byKeyTest, allowanceTest, chatFaultsTest, encoderTest, stillTest, bitrateTest })[name](browser);
     }
     else {
       await vertical(browser);
@@ -3450,6 +4711,11 @@ async function cost(browser, id, pageId) {
       await recSettingsTest(browser);
       await obsTest(browser);
       await previewTest(browser);
+      await stageBelowTest(browser);
+      await stageScenesTest(browser);
+      await stageMovesTest(browser);
+      await stageOrderTest(browser);
+      await selectedTest(browser);
       await vfTest(browser);
       await recPageTest(browser);
       await sourcesTest(browser);
@@ -3460,9 +4726,23 @@ async function cost(browser, id, pageId) {
       await infoSitesTest(browser);
       await widgetTest(browser);
       await ytChatTest(browser);
+      await platformsTest(browser);
+      await byKeyTest(browser);
+      await allowanceTest(browser);
+      await chatFaultsTest(browser);
       await keystrokes(browser);
       await webTest(browser);
       await linux(browser);
+      await encoderTest(browser);
+      await toldTest(browser);
+      await stillTest(browser);
+      await bitrateTest(browser);
+      await faderTest(browser);
+      await meterTest(browser);
+      await studioSwapTest(browser);
+      await removeTest(browser);
+      await statsTest(browser);
+      await dockOutTest(browser);
     }
   } finally {
     await browser.close();

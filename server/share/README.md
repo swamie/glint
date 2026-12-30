@@ -107,12 +107,17 @@ Things to know:
   most) and Google ends each sign-in after 7 days, so they connect again every
   week. Publishing the app and passing Google's verification lifts both.
 - The YouTube Data API allows 10,000 units a day for the whole project, shared
-  by every Glint user. The plugin spends 2 on a sign-in (52 if the channel has
-  no stream key yet and Glint makes one), 1 a day per connected user when Glint
-  opens, 100 on each Go live (it makes the broadcast and ties it to the key),
-  about 1 a minute while live and 51 on a change of title, description or
-  visibility. More is asked for in Google Cloud (YouTube API quota extension
-  form).
+  by every Glint user, until midnight Pacific time. The plugin spends 2 on a
+  sign-in (3 if Glint makes the stream key), 2 a day per connected user when
+  Glint opens, 2 on each Go live (3 with a category, 54 with tags), 1 a minute
+  while live (1 every five minutes while Glint is out of sight), 2 on a change
+  of title, description or visibility and 1 on ending it. A look at the chat is
+  5, a message 20, a timeout or a ban 200. More is asked for in Google Cloud
+  (YouTube API quota extension form).
+- `POST /yt/chat` hands out the units for chat, 500 at a time, so that all
+  chats together leave enough for going live: 6,000 a day, or as many as a
+  variable named `YT_CHAT_UNITS` on the Worker says. Raise it when Google grants
+  more. Until this Worker has the route, each Glint keeps to 2,000 a day.
 
 `node test/yt.test.mjs` checks the route with a fake Google.
 

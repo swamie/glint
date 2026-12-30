@@ -39,7 +39,7 @@
 .plug-top[data-plugin="party"]:not(:has(.top-group)) { display: none; }
 #plugin-slot:not(:has(> .plug-top:not([data-plugin="party"]), .top-group)) { display: none; }
 .plug-top { position: relative; display: inline-flex; animation: plug-in .25s ease-out; }
-.plug-top:has(.top-group.live)::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--live); border-radius: var(--radius); pointer-events: none; animation: plug-live 1.6s ease-in-out infinite; }
+.plug-top:has(.top-group.live)::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--live); border-radius: var(--radius); pointer-events: none; animation: plug-live 1.6s ease-in-out 5; }
 .top-group .top-label { position: relative; top: 1px; }
 @keyframes plug-in { from { opacity: 0; } }
 @keyframes plug-live { 50% { opacity: .2; } }

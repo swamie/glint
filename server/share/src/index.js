@@ -7,6 +7,7 @@
 //                                    -> 204, or { error } with 400 / 413 / 429 / 502 / 503
 // YouTube sign-in for the Stream plugin (no key; see "YouTube sign-in" below)
 //   POST /yt/token                   { device_code } or { refresh_token } -> Google's own answer
+//   POST /yt/chat                    -> { units }: what this Glint may spend on YouTube chat next, 0 when today's are given out
 // Kick sign-in for the Stream plugin (no key; see "Kick sign-in" below)
 //   GET  /kick/back?code=&state=     where Kick's page sends the browser back: keeps the code for a few minutes
 //   POST /kick/token                 { state, code_verifier } or { refresh_token } -> Kick's own answer, 202 while waiting
@@ -547,6 +548,28 @@ async function ytToken(request, env) {
   return say(out, res.status);
 }
 
+// YouTube's 10,000 units a day are for all of Glint's users together. Chat spends the most, so all chats together get no
+// more than this, and going live has the rest. One connection gets a few pieces, so that nobody empties it alone.
+const YT_CHAT_UNITS = 6000;
+const YT_CHAT_PIECE = 500;
+const YT_CHAT_PIECES = 8;
+async function ytChat(request, env) {
+  if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+  const most = Math.max(0, Number(env.YT_CHAT_UNITS ?? YT_CHAT_UNITS) || 0);
+  const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" }), k = `pl/yt-${day}.json`;
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (!(await underLimit(env, "ytchat", ip, `yt-${day}`, YT_CHAT_PIECES, false))) return json({ units: 0 });
+  for (let i = 0; i < 8; i++) {
+    const kept = await env.BUCKET.get(k), given = kept ? Number((await kept.json()).units) || 0 : 0;
+    if (given + YT_CHAT_PIECE > most) return json({ units: 0 });
+    const put = await env.BUCKET.put(k, JSON.stringify({ units: given + YT_CHAT_PIECE }), { httpMetadata: { contentType: "application/json" }, onlyIf: kept ? { etagMatches: kept.etag } : { etagDoesNotMatch: "*" } });
+    if (put === null) continue;
+    await underLimit(env, "ytchat", ip, `yt-${day}`, YT_CHAT_PIECES, true);
+    return json({ units: YT_CHAT_PIECE });
+  }
+  return json({ error: "busy" }, 503);
+}
+
 const KICK_CLIENT_ID_DEFAULT = "01M9PVTK1FW62MRWRND64RSN27";
 const KICK_PER_HOUR = 1500;
 const KICK_KEEP_MS = 10 * 60 * 1000;
@@ -600,6 +623,8 @@ async function kick(request, env, url, parts) {
   try { data = await res.json(); } catch {}
   const out = {};
   for (const k of ["access_token", "refresh_token", "expires_in", "scope", "token_type", "error", "error_description", "message"]) if (k in data) out[k] = data[k];
+  // The secret here is wrong. A Glint from before 2.7.8 would take Kick's own answer for the end of the player's sign-in.
+  if (["invalid_client", "unauthorized_client"].includes(data.error)) return say(out, 503);
   return say(out, res.status);
 }
 
@@ -740,6 +765,7 @@ export default {
       if (parts[0] === "api") return await api(request, env, url, parts);
       if (parts.length === 1 && parts[0] === "report") return await report(request, env, url);
       if (parts.length === 2 && parts[0] === "yt" && parts[1] === "token") return await ytToken(request, env);
+      if (parts.length === 2 && parts[0] === "yt" && parts[1] === "chat") return await ytChat(request, env);
       if (parts.length === 2 && parts[0] === "kick") return await kick(request, env, url, parts);
       if (request.method === "GET" && url.pathname === "/stream/categories") return await streamCats(env);
       if (parts[0] === "plugin") return await lockedPlugin(request, env, parts);

@@ -8,6 +8,7 @@ pub mod rtmp;
 pub mod site;
 pub mod sound;
 pub mod ts;
+pub mod ways;
 
 #[cfg(test)]
 pub mod server;

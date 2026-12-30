@@ -9,7 +9,7 @@
 //   onDrop(paths, point, ctx)   files were dropped on Glint's window while one of its pages is open
 //                          (.plug-dropping is on the page while they hover).
 //   settings   [{ title, cat, render(ctx) }]: sections in Settings (cat: a page of SET_SECTIONS in settings.js; without one they are on the page Plugins).
-//   actions    { <action id>(ctx, { up }) }: run when a keybind with that action fires. The actions themselves
+//   actions    { <action id>(ctx, { up, at }) }: run when a keybind with that action fires (at: when, for `at` in ctx.proc.update). The actions themselves
 //              (id, label, the process they start) are listed in plugin.json, so a keybind also works while
 //              the window is closed: one with a process starts it there; one without opens the window out
 //              of sight (2.3, `ctx.woken` is then true until it is shown) and runs here once the page has
@@ -166,6 +166,16 @@ function plugCtx(info) {
       },
       keep: () => invoke("plugin_audio_keep", { plugin: id }),
       stop: () => invoke("plugin_audio_stop", { plugin: id }),
+    },
+    /** The live preview that Glint draws below the page (src-tauri/src/stage). open(scene, onEvent) is refused where that does not work. */
+    stage: {
+      open(scene, onEvent) {
+        const ch = new T.core.Channel();
+        ch.onmessage = (say) => plugSafe(id, "stage", () => onEvent(say || {}));
+        return invoke("stage_open", { scene, onEvent: ch });
+      },
+      scene: (scene) => invoke("stage_scene", { scene }),
+      close: () => invoke("stage_close"),
     },
     /** While on, the X button hides the window instead of closing the page, so live connections in it carry on in the
      *  tray, and the plugin's onTick runs every second (0.1.60). Switch it off as soon as nothing needs the page. */
@@ -325,7 +335,7 @@ function plugEnsureSettings() {
 function plugLoad(info) {
   const ctx = plugCtx(info);
   let def = null;
-  const api = { register: (d) => { def = d || {}; }, ctx, version: S.version || "", t, esc, invoke, keyText: comboText, hostDownloads: true };
+  const api = { register: (d) => { def = d || {}; }, ctx, version: S.version || "", t: (text, vars) => t(text, vars, def?.lang?.[glintLang]), esc, invoke, keyText: comboText, hostDownloads: true };
   if (info.css) {
     const st = document.createElement("style");
     st.dataset.plugin = info.id;
@@ -776,7 +786,7 @@ document.addEventListener("change", async (e) => {
   const runAction = (a) => {
     const p = a && PLUG.defs.get(a.plugin);
     const fn = p?.def.actions?.[a.action];
-    if (fn) plugSafe(a.plugin, "action", () => fn(p.ctx, { up: !!a.up }));
+    if (fn) plugSafe(a.plugin, "action", () => fn(p.ctx, { up: !!a.up, at: a.at }));
   };
   T.event.listen("plugin-action", ({ payload: a }) => runAction(a));
   invoke("plugin_take_actions").then((list) => {

@@ -356,6 +356,33 @@ const same = (out, src) => { if (out.w !== src.w || out.h !== src.h) return `${o
     check("but not in the middle of saving", await E(async () => { SE.busy = true; const no = unsavedEdit() && !(await closeEditOk()) && !!SE; SE.busy = false; return no; }));
     await p.close();
   }
+  {
+    // An arrow key that is held moves the layer in one step.
+    const p = await open(), { page, E } = p;
+    for (const y of [100, 220, 340]) await p.drag([100, y], [300, y + 80], { key: "r" });
+    await page.keyboard.press("v");
+    const before = await E(() => { SE.select([SE.doc.layers[2].id]); return { past: SE.hist.past.length, x: SE.doc.layers[2].x }; });
+    await page.keyboard.down("ArrowRight");
+    for (let i = 0; i < 219; i++) await page.keyboard.down("ArrowRight");
+    await page.keyboard.up("ArrowRight");
+    check("a held arrow key moves by each repeat", (await p.layers())[2].x === before.x + 220);
+    check("in one step of the history", (await E(() => SE.hist.past.length)) === before.past + 1, String(await E(() => SE.hist.past.length)));
+    await page.keyboard.press("Control+z");
+    check("one undo brings the layer back", (await p.layers())[2].x === before.x);
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Control+z");
+    check("and the steps before are all there", (await p.layers()).length === 0);
+    for (let i = 0; i < 4; i++) await page.keyboard.press("Control+Shift+z");
+    await E(() => { SE.select([SE.doc.layers[2].id]); });
+    await page.keyboard.press("ArrowRight");
+    check("after an undo or redo a new step begins", (await E(() => SE.hist.past.length)) === before.past + 2);
+    await E(() => { SE.select([SE.doc.layers[0].id]); });
+    await page.keyboard.press("ArrowDown");
+    check("and for another layer too", (await E(() => SE.hist.past.length)) === before.past + 3);
+    await page.waitForTimeout(1100);
+    await page.keyboard.press("ArrowDown");
+    check("and after a pause", (await E(() => SE.hist.past.length)) === before.past + 4);
+    await p.close();
+  }
   for (const [name, w, h, theme] of [["a small window", 980, 620, ""], ["1280 x 720", 1280, 720, ""], ["a light theme", 1280, 720, "morning"]]) {
     const p = await open({ w, h, theme });
     if (theme) check("the light theme is on", await p.E(() => parseInt(getComputedStyle(document.querySelector(".sx-side")).color.match(/\d+/)[0], 10) < 100));

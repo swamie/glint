@@ -27,6 +27,7 @@ mod e2e;
 mod edcache;
 mod encerr;
 mod editor;
+mod exclusive;
 mod expout;
 mod fonts;
 mod ffrun;
@@ -34,6 +35,7 @@ mod gamedetect;
 mod games;
 mod gametray;
 mod gif;
+mod heard;
 mod hotkeys;
 #[cfg(windows)]
 mod iconlinks;
@@ -76,6 +78,7 @@ mod keys;
 mod lang;
 mod live;
 mod longrec;
+mod mp4end;
 mod dupes;
 mod library;
 #[cfg(not(windows))]
@@ -102,6 +105,7 @@ mod musicnames;
 mod naming;
 mod onair;
 mod ovcrop;
+mod pace;
 mod presses;
 mod preview;
 #[cfg(not(windows))]
@@ -125,6 +129,7 @@ mod quit;
 mod pulse;
 mod projects;
 mod projexport;
+mod recend;
 mod recorder;
 mod redact;
 mod relname;
@@ -168,6 +173,7 @@ mod rtccmd {
     pub async fn rtc_close(_id: u64) {}
 }
 mod rules;
+mod samples;
 mod sceneimport;
 mod runlog;
 mod screenshot;
@@ -181,6 +187,37 @@ mod share;
 mod signed;
 mod signing_keys;
 mod sound;
+#[cfg(windows)]
+mod stage;
+/// Linux: the preview is the page's own there.
+#[cfg(not(windows))]
+mod stage {
+    pub mod run {
+        #[tauri::command]
+        pub fn stage_open(_scene: serde_json::Value, _on_event: tauri::ipc::Channel<serde_json::Value>) -> Result<(), String> {
+            Err("The preview on the graphics card needs Windows".into())
+        }
+        #[tauri::command]
+        pub fn stage_scene(_scene: serde_json::Value) {}
+        #[tauri::command]
+        pub fn stage_close() {}
+        #[tauri::command]
+        pub fn stage_said() -> serde_json::Value {
+            serde_json::json!({ "way": "off" })
+        }
+        pub fn last() -> String {
+            String::new()
+        }
+        pub fn look_again() {}
+        pub fn give_way() {}
+        pub fn page_gone(_window: &str) {}
+        pub fn watch(_window: &tauri::WebviewWindow) {}
+        pub fn quit() {}
+    }
+}
+#[cfg(windows)]
+mod stagetest;
+mod steady;
 mod store;
 mod speedtest;
 mod spill;
@@ -439,6 +476,11 @@ fn main() {
     }
     if let Some(i) = args.iter().position(|a| a == "--livepreview-test") {
         livepreview::self_test(args.get(i + 1).map(String::as_str).unwrap_or("livepreview.txt"));
+        return;
+    }
+    #[cfg(windows)]
+    if let Some(i) = args.iter().position(|a| a == "--stage-test") {
+        stagetest::self_test(args.get(i + 1).map(String::as_str).unwrap_or("stage.txt"));
         return;
     }
     if let Some(i) = args.iter().position(|a| a == "--monprev-test") {

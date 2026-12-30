@@ -9,7 +9,7 @@ const store = {
   list: (kind) => invoke("shot_store_list", { kind }),
   drop: (name) => invoke("shot_store_delete", { name }),
 };
-const toBlob = (c) => new Promise((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error(t("The picture could not be made.")))), "image/png"));
+const toBlob = (c, type = "image/png") => new Promise((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error(t("The picture could not be made.")))), type, 0.95));
 
 /** The browser makes no bitmap of an SVG file, so that one is drawn first. */
 async function drawnSvg(blob) {
@@ -64,12 +64,18 @@ export class Pictures {
       src = await createImageBitmap(blob);
     } catch { return flash(t("{name} could not be opened as a picture", { name }), true); }
     const { ed } = this;
-    if (ed.over) return void src.close();
     if (Math.max(src.width, src.height) > MOST_SIDE) {
-      const k = MOST_SIDE / Math.max(src.width, src.height), small = await createImageBitmap(src, { resizeWidth: Math.round(src.width * k), resizeHeight: Math.round(src.height * k), resizeQuality: "high" });
+      // The large file would go to the disk with every change. What is shown is what is kept.
+      const k = MOST_SIDE / Math.max(src.width, src.height), c = Object.assign(document.createElement("canvas"), { width: Math.max(1, Math.round(src.width * k)), height: Math.max(1, Math.round(src.height * k)) }), x = c.getContext("2d");
+      x.imageSmoothingQuality = "high";
+      x.drawImage(src, 0, 0, c.width, c.height);
       src.close();
-      src = small;
+      blob = await toBlob(c, /^image\/(jpeg|webp)$/.test(blob.type) ? blob.type : "image/png");
+      c.width = 0;
+      src = await createImageBitmap(blob);
     }
+    await ed.locked;
+    if (ed.over) return void src.close();
     const asset = newId();
     this.all.set(asset, { src, blob });
     return { asset, src };

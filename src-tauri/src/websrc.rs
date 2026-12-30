@@ -27,8 +27,12 @@ fn page_url(url: &str) -> Result<tauri::Url, String> {
     }
 }
 
+/// Graphics Capture sends nothing while a page stands still, and the whole scene waits for its next picture. So every
+/// page has a point that moves and cannot be seen.
+const KEEPS_PAINTING: &str = "html::after{content:'';position:fixed;left:0;top:0;width:1px;height:1px;background:#000;opacity:.01;pointer-events:none;z-index:2147483647;animation:glint-paints 1s linear infinite}@keyframes glint-paints{to{transform:translateX(1px)}}\n";
+
 fn style_script(css: &str) -> String {
-    let css = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".into());
+    let css = serde_json::to_string(&format!("{KEEPS_PAINTING}{css}")).unwrap_or_else(|_| "\"\"".into());
     format!("(()=>{{const add=()=>{{const s=document.createElement('style');s.textContent={css};(document.head||document.documentElement).append(s)}};document.readyState==='loading'?document.addEventListener('DOMContentLoaded',add):add()}})()")
 }
 

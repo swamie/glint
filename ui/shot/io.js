@@ -11,7 +11,7 @@ export const ending = (path) => (/\.jpe?g$/i.test(path) ? "jpg" : /\.webp$/i.tes
 export const FORMATS = [["png", "PNG"], ["jpg", "JPG"], ["webp", "WebP"]];
 const MIME = { jpg: "image/jpeg", webp: "image/webp" };
 
-const send = (made, to, id = "", layers = false) => T.core.invoke("screenshot_out", made.body, { headers: { "x-id": id, "x-to": to, "x-kind": made.kind, "x-width": String(made.w), "x-height": String(made.h), "x-format": made.format, "x-layers": layers ? "1" : "" } });
+const send = (made, to, id = "", layers = "") => T.core.invoke("screenshot_out", made.body, { headers: { "x-id": id, "x-to": to, "x-kind": made.kind, "x-width": String(made.w), "x-height": String(made.h), "x-format": made.format, "x-layers": layers } });
 
 /** The canvas as it goes to Glint. Of a PNG only the pixels go over: Glint makes the file, eight times faster than here. */
 async function encoded(canvas, format, quality) {
@@ -71,4 +71,4 @@ export async function makePicture(doc, env, { format, quality = 95, scale = 1, l
 
 export const sendMade = send;
 /** The quick way: in the format of the original, at full size. */
-export const sendPicture = async (ed, to) => send(await makePicture(ed.doc, ed.env, { format: ending(ed.clip.path) }), to, ed.clip.id, true);
+export const sendPicture = async (ed, to, layers) => send(await makePicture(ed.doc, ed.env, { format: ending(ed.clip.path) }), to, ed.clip.id, layers);

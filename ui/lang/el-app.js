@@ -173,6 +173,8 @@ glintAddLanguage("el", "Ελληνικά", {
   "Desktop audio": "Ήχος υπολογιστή",
   "Microphone": "Μικρόφωνο",
   "Microphone noise suppression": "Καταστολή θορύβου μικροφώνου",
+  "Mono microphone": "Μονοφωνικό μικρόφωνο",
+  "Your voice on both sides, for a microphone that is only heard on one": "Η φωνή σου και στις δύο πλευρές, για μικρόφωνο που ακούγεται μόνο στη μία",
   "Start clipping when Glint starts": "Έναρξη καταγραφής κλιπ με την εκκίνηση του Glint",
   "Otherwise the buffer stays off until you resume": "Διαφορετικά το buffer μένει απενεργοποιημένο μέχρι να το συνεχίσετε",
 

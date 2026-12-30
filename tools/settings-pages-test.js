@@ -15,7 +15,7 @@ let failed = 0;
 const check = (name, ok, extra = "") => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"} ${name}${extra ? ` (${extra})` : ""}`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const ALL = ["autostart", "bitrate", "buffer", "buffer_ram_secs", "aspect", "capture_light", "card_ext", "clip_details", "clip_format", "clip_press", "close_to_tray", "cursor", "desktop_audio", "desktop_device", "discord_audio", "encoder", "export_priority", "ffmpeg_path", "fps", "game_audio", "game_folders", "game_tray", "height", "hw_decode", "icon_theme", "method", "mic", "mic_denoise", "mic_device", "monitor", "nav_opacity", "quality", "record_on_start", "renders_button", "screenshot_format", "screenshot_screen", "shot_button", "show_empty_main", "sound_volume", "ui_sounds", "ui_sounds_volume", "ui_zoom", "update_auto", "update_check", "update_early"];
+const ALL = ["autostart", "bitrate", "buffer", "buffer_ram_secs", "aspect", "capture_light", "card_ext", "clip_details", "clip_format", "clip_press", "close_to_tray", "cursor", "desktop_audio", "desktop_device", "discord_audio", "encoder", "export_priority", "ffmpeg_path", "fps", "game_audio", "game_folders", "game_tray", "height", "hw_decode", "icon_theme", "method", "mic", "mic_denoise", "mic_mono", "mic_device", "monitor", "nav_opacity", "quality", "record_on_start", "renders_button", "screenshot_format", "screenshot_screen", "shot_button", "show_empty_main", "sound_volume", "ui_sounds", "ui_sounds_volume", "ui_zoom", "update_auto", "update_check", "update_early"];
 
 (async () => {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));

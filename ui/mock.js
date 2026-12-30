@@ -56,7 +56,7 @@ if (!window.__TAURI__) {
       card_ext: true,
       css_corners: false,
       clips_dir: "C:\\Users\\you\\Videos\\Glint", game_folders: false, clip_name: [{ kind: "game" }, { kind: "date" }, { kind: "time" }], monitor: 0, height: 0, fps: 60, quality: "high", bitrate: 0, encoder: "auto", method: "auto", buffer: "mixed", buffer_ram_secs: 30, buffer_dir: "",
-      cursor: true, capture_light: false, clip_press: "single", clip_hold_ms: 500, gpu_window: false, gpu_window_set: false, desktop_audio: true, mic: true, mic_denoise: false, game_audio: false, desktop_device: "", game_desktop_audio: false, desktop_gain_db: -3, mic_gain_db: 0, game_gain_db: 0, discord_audio: true, discord_gain_db: 4, app_sources: [{ id: "a1", name: "Spotify", exe: "spotify", on: true, gain_db: -8 }], mic_device: "Microphone (Old Webcam)", capture_mode: "desktop", game_auto: true, game_pick: "", game_pick_path: "", game_exes: [], not_game_exes: [], record_on_start: true, sound: true, sound_name: "chirp", sound_volume: 40, sound_file: "", rec_sound: true, sound_start: 0, sound_end: 0, shot_sound_name: "same", shot_sound_volume: 40, shot_sound_file: "", shot_sound_start: 0, shot_sound_end: 0,
+      cursor: true, capture_light: false, clip_press: "single", clip_hold_ms: 500, gpu_window: false, gpu_window_set: false, desktop_audio: true, mic: true, mic_denoise: false, mic_mono: false, game_audio: false, desktop_device: "", game_desktop_audio: false, desktop_gain_db: -3, mic_gain_db: 0, game_gain_db: 0, discord_audio: true, discord_gain_db: 4, app_sources: [{ id: "a1", name: "Spotify", exe: "spotify", on: true, gain_db: -8 }], mic_device: "Microphone (Old Webcam)", capture_mode: "desktop", game_auto: true, game_pick: "", game_pick_path: "", game_exes: [], not_game_exes: [], record_on_start: true, sound: true, sound_name: "chirp", sound_volume: 40, sound_file: "", rec_sound: true, sound_start: 0, sound_end: 0, shot_sound_name: "same", shot_sound_volume: 40, shot_sound_file: "", shot_sound_start: 0, shot_sound_end: 0,
       ui_zoom: 100, blur_parallel: 2, language: "en", aspect: "auto", theme: "glint", custom_css: "", icon_theme: false, icon_accent: "", icon_accent_2: "", card_tags: [], nav_opacity: 60, theme_order: [], gif: { width: 480, fps: 20, max_mb: 0, copy: false }, upscale: { height: 2160, filter: "sharp", quality: "high", encoder: "auto", codec: "h264" }, rules: [], rules_after_export: "", canvas_presets: [], color_presets: [{ name: "Mine", brightness: 1.05, contrast: 1.1, saturation: 1.2, gamma: 1, sharpness: 0, temperature: 0, glow: 0 }], editor_keys: {}, show_empty_main: false, renders_button: "auto", autostart: false, close_to_tray: true, game_tray: false, update_check: true, polls: true, update_auto: true, update_early: false, plugins_auto: true,
       compress_mb: 10, ui_sounds: false, ui_sounds_hover: false, ui_sounds_volume: 50, ui_sounds_preset: "soft",
       compress: { sizes: [10, 20, 50, 500], preset: "veryfast", audio_kbps: 0, max_height: 0, max_fps: 0, audio: "first", dest: "beside", dest_dir: "", copy: true }, theme_colors: {}, theme_presets: [{ id: "tp-mock1", name: "Night pink", base: "midnight", colors: { accent: "#ff7ab8" }, css: "", tokens: {}, v: 0 }], theme_preset: "", theme_edits: {}, backdrop: "", hw_decode: "off", export_priority: "low", folder_colors: { "Best of": "#e5484d" }, folder_icons: { "Best of": "trophy" },
@@ -736,6 +736,11 @@ if (!window.__TAURI__) {
         if (!api.autoStarted) { api.autoStarted = true; setTimeout(look, window.__mockAutoDelay ?? 45000); }
       },
       set(id, change) { const all = read(); if (change === null) delete all[id]; else if (all[id]) Object.assign(all[id], change); write(all); },
+      /** As web_allowed in plugins.rs: "" when the plugin's manifest names the address's host. */
+      webRefused({ plugin, url }) {
+        const m = read()[plugin]?.manifest, host = /^https:\/\/([^/?#]*)/.exec(url)?.[1].toLowerCase();
+        return !m || (m.hosts || []).some((h) => h.toLowerCase() === host) ? "" : `${m.name} may not reach that address`;
+      },
       procStatus: ({ plugin, name }) => ({ plugin, name, running: false, pid: 0, started: 0, error: "", code: null, log: [], ...(procs[`${plugin}/${name}`] || {}) }),
       procStart({ plugin, name, args, tool, program, out }) {
         const k = `${plugin}/${name}`;
@@ -878,6 +883,89 @@ if (!window.__TAURI__) {
     };
     return api;
   })();
+  /* What Rust draws below the page (src-tauri/src/stage), as a canvas below everything. Off unless `__mockNative` is set;
+     then { lag: frames until a scene is drawn, shows: false to never say so, still: the pattern's number, smooth: without its thin lines }. */
+  const mockStage = {
+    log: [], scene: null, at: 0, n: 0, told: null,
+    paint(g, w, h, n, hue = 210) {
+      const gr = g.createLinearGradient(0, 0, w, h);
+      gr.addColorStop(0, `hsl(${hue},70%,45%)`); gr.addColorStop(1, `hsl(${hue + 90},60%,25%)`);
+      g.fillStyle = gr; g.fillRect(0, 0, w, h);
+      if (!window.__mockNative?.smooth) {
+        g.fillStyle = "#fff"; for (let x = 0; x < w; x += 16) g.fillRect(x, 0, 1, h);
+        g.fillStyle = "#000"; for (let y = 0; y < h; y += 16) g.fillRect(0, y, w, 1);
+      }
+      g.fillStyle = "#ff0"; g.fillRect((n * 7) % w, h * 0.6, 24, 24);
+      g.fillStyle = "#0f0"; g.fillRect(0, 0, 40, 20);
+    },
+    picture({ quad: { w, h }, crop: [l, t, r, b], flip, colour }) {
+      const c = new OffscreenCanvas(w, h), g = c.getContext("2d", { willReadFrequently: true }), W = Math.round(w / (1 - l - r)), H = Math.round(h / (1 - t - b));
+      g.translate(flip[0] ? w : 0, flip[1] ? h : 0); g.scale(flip[0] ? -1 : 1, flip[1] ? -1 : 1);
+      g.translate(-Math.round(W * l), -Math.round(H * t));
+      this.paint(g, W, H, this.n, [210, 140, 25][state.monitors.findIndex((m) => m.id === this.scene.monitor)] ?? 300);
+      if (JSON.stringify(colour) !== "[[1,0,0,0,0],[0,1,0,0,0],[0,0,1,0,0]]") {
+        const im = g.getImageData(0, 0, w, h), px = im.data;
+        for (let i = 0; i < px.length; i += 4) { const [R, G, B] = px.subarray(i, i + 3); colour.forEach((k, j) => { px[i + j] = Math.round(k[0] * R + k[1] * G + k[2] * B + (k[3] + k[4]) * 255); }); }
+        g.putImageData(im, 0, 0);
+      }
+      return c;
+    },
+    draw() {
+      if (!this.scene || !document.body) return;
+      let cv = document.getElementById("mock-stage");
+      if (!cv) {
+        cv = document.createElement("canvas"); cv.id = "mock-stage";
+        cv.style.cssText = "position:fixed;left:0;top:0;z-index:-2147483647;pointer-events:none;background:#000";
+        document.body.append(cv);
+      }
+      const k = devicePixelRatio, w = Math.round(innerWidth * k), h = Math.round(innerHeight * k), g = cv.getContext("2d", { willReadFrequently: true });
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; cv.style.width = `${w / k}px`; cv.style.height = `${h / k}px`; }
+      g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = "#000"; g.fillRect(0, 0, w, h);
+      for (const s of this.scene.stages) {
+        if (!s.seen) continue;
+        const q = s.quad;
+        g.setTransform(1, 0, 0, 1, q.x + q.w / 2, q.y + q.h / 2); g.rotate((q.turn * Math.PI) / 180);
+        g.drawImage(this.picture(s), -q.w / 2, -q.h / 2);
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        for (const { quad: b, sigma } of s.blurs) {
+          const part = new OffscreenCanvas(b.w, b.h);
+          part.getContext("2d").drawImage(cv, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
+          g.save(); g.beginPath(); g.rect(b.x, b.y, b.w, b.h); g.clip(); g.filter = `blur(${sigma}px)`; g.drawImage(part, b.x, b.y); g.restore();
+        }
+      }
+    },
+    take(scene, opens) {
+      const was = this.scene, on = window.__mockNative;
+      if (!opens && (!was || scene.seq <= was.seq)) return;
+      const say = opens || scene.monitor !== was.monitor || scene.stages.length > was.stages.length;
+      const show = (left) => {
+        if (left > 0) return void requestAnimationFrame(() => show(left - 1));
+        if (this.scene !== scene) return;
+        this.draw();
+        if (say && on.shows !== false) this.told({ kind: "shown", seq: scene.seq });
+      };
+      this.scene = scene;
+      this.log.push(scene);
+      show(on.lag || 0);
+    },
+    open({ scene, onEvent }) {
+      const on = window.__mockNative;
+      if (!on) throw "The preview on the graphics card is off";
+      this.told = (say) => onEvent.onmessage && onEvent.onmessage(say);
+      this.n = on.still || 0;
+      clearInterval(this.at);
+      if (on.still === undefined) this.at = setInterval(() => { this.n++; this.draw(); }, 100);
+      setTimeout(() => this.take(scene, true), 0);
+      return null;
+    },
+    close() {
+      clearInterval(this.at);
+      this.scene = this.told = null;
+      document.getElementById("mock-stage")?.remove();
+      return null;
+    },
+  };
+  window.__mockStage = mockStage;
   // WebView2's shared memory, as livepreview.rs posts it; `delete chrome.webview` makes the page a WebKitGTK one.
   const mockShared = [];
   (window.chrome ||= {}).webview = {
@@ -941,6 +1029,8 @@ if (!window.__TAURI__) {
             if (/noaudio/.test(args.path)) throw "That file has no audio in it";
             return { path: "/__test.mp4", title: args.path.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), duration: 8, per_second: 50, peaks: Array.from({ length: 400 }, (_, i) => Math.abs(Math.sin(i / 5)) * 0.8) };
           case "record_status": return { ...(window.__mockRec || { state: "" }), discord: ["discord", "discordptb", "discordcanary", "discorddevelopment", "vesktop", "legcord", "armcord"] };
+          case "record_refused": return null;
+          case "tested_encoder": return window.__mockTested ?? state.hardware.encoder;
           case "record_toggle": {
             const r = window.__mockRec;
             if (r && r.state === "on") {
@@ -1003,26 +1093,34 @@ if (!window.__TAURI__) {
             if (to === "replace") clips.splice(clips.indexOf(src), 1);
             clips.push(made);
             const edits = window.__mockEdits();
-            if (edits.draft[src.id]?.doc === "{}" && h["x-layers"] === "1") delete edits.draft[src.id];
-            if (edits.draft[src.id] && h["x-layers"] === "1") { edits.edit[made.id] = edits.draft[src.id]; delete edits.draft[src.id]; }
-            if (to === "replace") delete edits.edit[src.id];
+            const draft = h["x-layers"] && edits.draft[src.id];
+            if (draft) {
+              if (draft.name !== h["x-layers"]) throw "The original of this edit is gone";
+              if (draft.doc !== "{}") edits.edit[made.id] = { doc: draft.doc, original: draft.original, name: `edit-${made.id}-1` };
+              window.__mockDropDraft(edits, src.id);
+            }
+            if (to === "replace") { delete edits.edit[src.id]; delete edits.draft[src.id]; }
             window.__mockEdits(edits);
             window.__mockEmit("clips-changed", made.id);
-            return made;
+            return { ...made, layers: !!edits.edit[made.id] };
           }
           case "shot_draft_put": {
-            const edits = window.__mockEdits(), id = options.headers["x-id"], had = edits.draft[id] || edits.edit[id];
-            edits.draft[id] = { doc: new TextDecoder().decode(args), original: had?.original || window.__mockPath || clips.find((c) => c.id === id)?.path };
+            const edits = window.__mockEdits(), id = options.headers["x-id"], from = options.headers["x-from"], doc = new TextDecoder().decode(args), older = edits.draft[id];
+            if (from && from === older?.name) older.doc = doc;
+            else {
+              if (from && from !== edits.edit[id]?.name) throw "The original of this edit is gone";
+              edits.draft[id] = { doc, original: from ? edits.edit[id].original : window.__mockPath || clips.find((c) => c.id === id)?.path, name: `draft-${id}-${older ? `${older.name.split("-").pop()}n` : 1}`, ...(older ? { older } : {}) };
+            }
             window.__mockEdits(edits);
-            return null;
+            return edits.draft[id].name;
           }
-          case "shot_draft_drop": { const edits = window.__mockEdits(); delete edits.draft[args.id]; window.__mockEdits(edits); return null; }
+          case "shot_draft_drop": { const edits = window.__mockEdits(); if (!args.name || edits.draft[args.id]?.name === args.name) window.__mockDropDraft(edits, args.id); window.__mockEdits(edits); return null; }
           case "shot_drafts": return Object.keys(window.__mockEdits().draft);
-          case "shot_edit_open": { const { draft, edit } = window.__mockEdits(), had = draft[args.id] || edit[args.id]; return had ? { draft: !!draft[args.id], doc: had.doc } : null; }
-          case "shot_original": { const { draft, edit } = window.__mockEdits(); return (await fetch((draft[args.id] || edit[args.id]).original)).arrayBuffer(); }
+          case "shot_edit_open": { const { draft, edit } = window.__mockEdits(), had = draft[args.id] || edit[args.id]; return had ? { draft: !!draft[args.id], name: had.name, doc: had.doc, changed: !!had.changed } : null; }
+          case "shot_original": { const { draft, edit } = window.__mockEdits(); return (await fetch([...Object.values(draft), ...Object.values(edit)].find((x) => x.name === args.name).original)).arrayBuffer(); }
           case "shot_paste": {
             const edits = window.__mockEdits(), id = `paste${Date.now()}`;
-            edits.draft[id] = { doc: "{}", original: `data:image/png;base64,${btoa(args.reduce((s, b) => s + String.fromCharCode(b), ""))}` };
+            edits.draft[id] = { name: `draft-${id}-1`, doc: "{}", original: `data:image/png;base64,${btoa(args.reduce((s, b) => s + String.fromCharCode(b), ""))}` };
             window.__mockEdits(edits);
             return id;
           }
@@ -1420,6 +1518,14 @@ if (!window.__TAURI__) {
             inputs: [{ name: "Microphone (Arctis 7 Chat)", default: true }, { name: "Microphone (Realtek(R) Audio)", default: false }, { name: "CABLE Output (VB-Audio Virtual Cable)", default: false }, { name: "Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)", default: false }],
           };
           case "audio_levels": { const w = Date.now() / 1000, lvl = (f, top) => top - 14 - 12 * Math.sin(w * f) - 6 * Math.abs(Math.sin(w * f * 3.7)); return { desktop: { left: lvl(1.3, -6), right: lvl(1.5, -7) }, mic: { left: lvl(2.1, -18), right: lvl(2.1, -18) }, game: { left: -120, right: -120 }, apps: { discord: { left: lvl(1.7, -9), right: lvl(1.9, -9) }, a1: { left: lvl(0.9, -16), right: lvl(1.1, -16) } } }; }
+          case "record_space": return window.__mockSpace ?? 2.1e11;
+          case "mixer_levels": {
+            const a = args.audio, w = Date.now() / 1000, lvl = (x, f, top) => (x.on ? +Math.min(1, x.gain * top * (0.75 + 0.25 * Math.sin(w * f))).toFixed(3) : 0);
+            const lv = { desktop: lvl(a.desktop, 1.3, 0.3), mic: lvl(a.mic, 2.1, 0.2) };
+            for (const [i, x] of a.inputs.entries()) lv[`in:${x.device}`] = lvl(x, 1.7 + i, 0.15);
+            for (const [i, x] of a.apps.entries()) if (!x.own) lv[x.exe.toLowerCase()] = lvl(x, 0.9 + i, 0.2);
+            return { ...lv, master: Math.min(1, Object.values(lv).reduce((n, v) => n + v, 0)) };
+          }
           case "audio_programs": return [{ exe: "spotify", name: "Spotify", playing: true }, { exe: "chrome", name: "Google Chrome", playing: true }, { exe: "steam", name: "Steam", playing: false }, { exe: "obs64", name: "OBS Studio", playing: false }];
           case "set_game": if (!String(args.game).trim()) throw "Type a game name"; clips.forEach((c) => { if (args.ids.includes(c.id)) c.game = args.game; }); return null;
           case "sort_by_game": { let n = 0; clips.forEach((c) => { if (!c.folder) { moveTo(c, c.game); if (!folders.includes(c.game)) folders.push(c.game); n++; } }); return n; }
@@ -1460,6 +1566,9 @@ if (!window.__TAURI__) {
           case "startup_state": try { return localStorage.getItem("mock.startup") || "on"; } catch { return "on"; }
           case "launch_id": try { return "mock-run-" + (localStorage.getItem("mock.launch") || "1"); } catch { return "mock-run-1"; }
           case "monitor_preview": await window.__mockStillGate; return mockPreview(args.index, args.width);
+          case "stage_open": return mockStage.open(args);
+          case "stage_scene": mockStage.take(args.scene); return null;
+          case "stage_close": return mockStage.close();
           case "live_preview_start": {
             if (window.__mockMovFails) throw "ddagrab: no Desktop Duplication";
             const prev = window.__mockMov;
@@ -1656,7 +1765,7 @@ if (!window.__TAURI__) {
           case "plugin_live_left": return mockPlugins.underWay().stream ? null : JSON.parse(localStorage.getItem("glint.mockLeft") || "null");
           case "plugin_live_forget": localStorage.removeItem("glint.mockLeft"); return null;
           case "plugin_live_restart": return mockPlugins.liveRestart(args);
-          case "plugin_open": return null;
+          case "plugin_open": { const no = mockPlugins.webRefused(args); if (no) throw no; return null; }
           case "media_now": return mockMusic.now(args.have);
           case "media_audio_apps": return [{ exe: "spotify.exe", name: "Spotify" }, { exe: "chrome.exe", name: "Google Chrome" }, { exe: "discord.exe", name: "Discord" }, { exe: "vlc.exe", name: "VLC media player" }];
           case "plugin_audio_start": return mockMusic.start(args);
@@ -1664,12 +1773,14 @@ if (!window.__TAURI__) {
           case "plugin_audio_stop": return mockMusic.stop(args.plugin);
           case "plugin_keep_open": return mockMusic.keepOpen(args);
           case "plugin_http": {
+            const refused = mockPlugins.webRefused(args);
+            if (refused) throw refused;
             const u = args.url, body = new URLSearchParams(args.body || ""), ok = (o) => ({ status: 200, body: JSON.stringify(o) });
             const tw = (window.__mockTwitch ||= { polls: 0, key: "live_999_fromtwitch", refreshOk: true });
             const yt = (window.__mockYouTube ||= { polls: 0, key: "abcd-efgh-ijkl-mnop-fromyt", up: true, refreshOk: true, title: "Late night ranked", viewers: 12, live: true, calls: [] });
             const no = (status, o) => ({ status, body: JSON.stringify(o) });
             if (/googleapis\.com|google\.com|\/yt\/token$/.test(u)) yt.calls.push(`${args.method || "GET"} ${u.replace(/^https:\/\/[^/]+/, "")}`);
-            if (u.startsWith("https://kick.com/api/v2/channels/")) { const slug = decodeURIComponent(u.split("/").pop()); return /nobody/.test(slug) ? no(404, {}) : ok({ id: 7001, slug, chatroom: { id: 5150 } }); }
+            if (u.startsWith("https://kick.com/api/v2/channels/")) { window.__mockKickRooms = (window.__mockKickRooms || 0) + 1; if ((window.__mockKickRoomFails || 0) > 0) { window.__mockKickRoomFails--; return no(503, {}); } const slug = decodeURIComponent(u.split("/").pop()); return /nobody/.test(slug) ? no(404, {}) : ok({ id: 7001, slug, chatroom: { id: 5150 } }); }
             if (u.startsWith("https://api.kick.com/")) {
               const kk = (window.__mockKickApi ||= { calls: [] });
               kk.calls.push(`${args.method || "GET"} ${u.replace(/^https:\/\/api\.kick\.com\/public\/v1\//, "")}${args.body ? " " + args.body : ""}`);
@@ -1681,6 +1792,8 @@ if (!window.__TAURI__) {
               return ok({ data: {} });
             }
             if (u === "https://ingest.twitch.tv/ingests") { window.__mockIngests = (window.__mockIngests || 0) + 1; return ok({ ingests: [["Default", "ingest.global-contribute"], ["Europe (Paris)", "euw30.contribute"], ["Asia (Seoul)", "apn20.contribute"]].map(([name, h]) => ({ name, availability: 1, url_template_secure: `rtmps://${h}.live-video.net/app/{stream_key}` })) }); }
+            if (u.endsWith("/kick/token") && window.__mockKickRefuses) return no(401, { error: window.__mockKickRefuses });
+            if (u.includes("id.kick.com/oauth/revoke")) { (window.__mockKickRevoked ||= []).push(new URL(u).searchParams.get("token")); return ok({}); }
             if (u.endsWith("/kick/token")) return ok({ access_token: "kacc1", refresh_token: "kref1", expires_in: 7200 });
             if (u.endsWith("/stream/categories")) return window.__mockCats ? ok(window.__mockCats) : no(503, { error: "none" });
             if (u.endsWith("/yt/token")) {
@@ -1690,8 +1803,10 @@ if (!window.__TAURI__) {
               if (j.device_code) return ++yt.polls < 2 ? no(428, { error: "authorization_pending" }) : ok({ access_token: "yacc1", refresh_token: "yref1", expires_in: 3599, scope: "https://www.googleapis.com/auth/youtube" });
               return no(400, { error: "invalid_request" });
             }
+            if (u.endsWith("/yt/chat")) { (yt.chatAsks ||= []).push(Date.now()); return yt.chatUnits === undefined ? { status: 405, body: "Method not allowed" } : ok({ units: Array.isArray(yt.chatUnits) ? yt.chatUnits.shift() || 0 : yt.chatUnits }); }
             if (u.endsWith("/device/code")) { yt.polls = 0; return ok({ device_code: "ydev123", user_code: "GQVQ-JKEC", verification_url: "https://www.google.com/device", expires_in: 1800, interval: 1 }); }
             if (u.endsWith("/revoke")) { yt.revoked = body.get("token"); return ok({}); }
+            if (yt.quota === "all" && u.includes("/youtube/v3/")) return no(403, { error: { code: 403, message: 'The request cannot be completed because you have exceeded your <a href="/youtube/v3/getting-started#quota">quota</a>.', errors: [{ reason: "quotaExceeded" }] } });
             if (u.includes("/youtube/v3/channels")) return ok({ items: [{ id: "UCvoid0000000000000000aa", snippet: { title: "NovaKay", customUrl: "@novakay" } }] });
             if (u.includes("/youtube/v3/liveStreams") && args.method !== "POST") return yt.liveOff ? no(403, { error: { code: 403, message: "The user is not enabled for live streaming." } }) : !yt.key ? ok({ items: [] }) : ok({ items: [{ id: "s1", snippet: { title: "Default stream key" }, cdn: { ingestionType: "rtmp", ingestionInfo: { streamName: yt.key, ingestionAddress: "rtmp://a.rtmp.youtube.com/live2" } }, contentDetails: { isReusable: true } }] });
             if (u.includes("/youtube/v3/liveStreams") && args.method === "POST") { if (yt.liveOff) return no(403, { error: { code: 403, message: "The user is not enabled for live streaming." } }); yt.key = "made-by-glint-0000"; (yt.madeStreams ||= []).push(JSON.parse(args.body)); return ok({ id: "s2", snippet: { title: "Glint" }, cdn: { ingestionType: "rtmp", ingestionInfo: { streamName: yt.key } }, contentDetails: { isReusable: true } }); }
@@ -1701,7 +1816,8 @@ if (!window.__TAURI__) {
             if (u.includes("/youtube/v3/liveChat/")) {
               if (yt.quota) return no(403, { error: { code: 403, message: "The request cannot be completed because you have exceeded your quota.", errors: [{ reason: "quotaExceeded" }] } });
               const m = args.method || "GET";
-              if (u.includes("/liveChat/messages") && m === "GET") { (yt.chatPolls ||= []).push(Date.now()); const items = (yt.chatQueue || []).splice(0); return ok({ items, nextPageToken: "p" + yt.chatPolls.length, pollingIntervalMillis: 3000 }); }
+              if (yt.chatOver) return no(403, { error: { code: 403, message: "The live chat is no longer live.", errors: [{ reason: "liveChatEnded" }] } });
+              if (u.includes("/liveChat/messages") && m === "GET") { (yt.chatPolls ||= []).push(Date.now()); (yt.chatPages ||= []).push(new URL(u).searchParams.get("pageToken") || ""); const items = (yt.chatQueue || []).splice(0); return ok({ items, nextPageToken: "p" + yt.chatPolls.length, pollingIntervalMillis: yt.chatWait || 3000 }); }
               if (u.includes("/liveChat/messages") && m === "POST") { const j = JSON.parse(args.body); (yt.chatSent ||= []).push(j.snippet.textMessageDetails.messageText); (yt.chatQueue ||= []).push({ id: "yme" + Date.now(), snippet: { type: "textMessageEvent", textMessageDetails: { messageText: j.snippet.textMessageDetails.messageText } }, authorDetails: { channelId: "UCvoid0000000000000000aa", displayName: "NovaKay", isChatOwner: true } }); return ok({ id: "yme" }); }
               if (m === "DELETE") return { status: 204, body: "" };
               if (u.includes("/liveChat/bans")) return ok({ id: "ban-" + Date.now(), snippet: JSON.parse(args.body).snippet });
@@ -1709,9 +1825,10 @@ if (!window.__TAURI__) {
             }
             if (u.includes("/youtube/v3/liveBroadcasts") && args.method === "POST") {
               const j = JSON.parse(args.body); (yt.inserts ||= []).push(j);
+              if (yt.insertFails > 1) return no(yt.insertFails, { error: { code: yt.insertFails, message: "Backend Error" } });
               if (yt.insertFails) return no(403, { error: { code: 403, message: "The user is not enabled for live streaming." } });
               yt.title = j.snippet.title; yt.desc = j.snippet.description; yt.see = j.status.privacyStatus;
-              return ok({ id: "dQw4w9WgXcQ", ...j, snippet: { ...j.snippet, liveChatId: "ytchat-1" } });
+              return ok({ id: (yt.ids || []).shift() || "dQw4w9WgXcQ", ...j, snippet: { ...j.snippet, liveChatId: "ytchat-1" } });
             }
             if (u.includes("/youtube/v3/liveBroadcasts")) {
               if (args.method === "PUT") { const j = JSON.parse(args.body); (yt.puts ||= []).push(j); if (/reject/.test(j.snippet.title)) return no(403, { error: { code: 403, message: "The request is not authorized." } }); yt.title = j.snippet.title; yt.desc = j.snippet.description; if (j.status) yt.see = j.status.privacyStatus; return ok(j); }
@@ -1721,7 +1838,8 @@ if (!window.__TAURI__) {
             if (u.includes("/youtube/v3/videoCategories")) return ok({ items: [["20", "Gaming", true], ["24", "Entertainment", true], ["30", "Movies", false]].map(([id, title, assignable]) => ({ id, snippet: { title, assignable } })) });
             if (u.includes("/youtube/v3/videos") && args.method === "PUT") { (yt.videoPuts ||= []).push(JSON.parse(args.body)); return ok({}); }
             if (u.includes("/youtube/v3/videos?part=snippet&")) return ok({ items: [{ id: "dQw4w9WgXcQ", snippet: { title: yt.title, description: yt.desc || "", categoryId: "20", ...yt.lateVideo } }] });
-            if (u.includes("/youtube/v3/videos")) return ok({ items: [{ id: "dQw4w9WgXcQ", snippet: { title: yt.title }, liveStreamingDetails: yt.live ? { concurrentViewers: String(yt.viewers) } : { actualEndTime: "2026-11-24T11:00:00Z" } }] });
+            if (u.includes("/youtube/v3/videos") && (yt.empty || 0) > 0) { yt.empty--; return ok({ items: [] }); }
+            if (u.includes("/youtube/v3/videos")) return ok({ items: [{ id: "dQw4w9WgXcQ", snippet: { title: yt.title }, liveStreamingDetails: yt.waits ? { scheduledStartTime: "2026-11-24T10:00:00Z" } : yt.live ? { actualStartTime: "2026-11-24T10:00:00Z", concurrentViewers: String(yt.viewers) } : { actualEndTime: "2026-11-24T11:00:00Z" } }] });
             if (u.endsWith("/oauth2/device")) { tw.polls = 0; return ok({ device_code: "dev123", user_code: "ABCD-EFGH", verification_uri: "https://www.twitch.tv/activate?device-code=ABCD-EFGH", expires_in: 1800, interval: 1 }); }
             if (u.endsWith("/oauth2/token")) {
               const asked = (body.get("scopes") || "").split(" ").filter(Boolean);
@@ -1742,7 +1860,7 @@ if (!window.__TAURI__) {
             if (u.includes("/helix/streams/key")) return ok({ data: [{ stream_key: tw.key }] });
             if (u.includes("/helix/")) (tw.calls ||= []).push(`${args.method || "GET"} ${u.replace(/^https:\/\/[^/]+\/helix\//, "")}`);
             if (u.includes("/helix/") && args.body) (tw.bodies ||= []).push([`${args.method || "GET"} ${u.replace(/^https:\/\/[^/]+\/helix\//, "")}`, JSON.parse(args.body)]);
-            if (u.includes("/helix/eventsub/subscriptions")) { const j = JSON.parse(args.body); (tw.subs ||= []).push(j.type); return { status: 202, body: JSON.stringify({ data: [{ id: "sub-" + tw.subs.length, status: "enabled", type: j.type }] }) }; }
+            if (u.includes("/helix/eventsub/subscriptions")) { const j = JSON.parse(args.body); if (j.type === "channel.chat.message") { (tw.chatAsks ||= []).push(j.transport.session_id); const not = (tw.subFails || []).shift(); if (not) { await new Promise((next) => setTimeout(next, tw.subSlow || 0)); return no(not, { message: "Not now" }); } } (tw.subs ||= []).push(j.type); return { status: 202, body: JSON.stringify({ data: [{ id: "sub-" + tw.subs.length, status: "enabled", type: j.type }] }) }; }
             if (u.includes("/helix/chat/messages")) {
               const j = JSON.parse(args.body), id = "m-me-" + Date.now();
               if (/blocked/.test(j.message)) return ok({ data: [{ message_id: "", is_sent: false, drop_reason: { code: "msg_rejected", message: "Your message is being checked by mods and has not been sent." } }] });
@@ -1868,6 +1986,7 @@ if (!window.__TAURI__) {
     if (now) localStorage.setItem("mock.edits", JSON.stringify(now));
     return now || JSON.parse(localStorage.getItem("mock.edits") || '{"draft":{},"edit":{}}');
   };
+  window.__mockDropDraft = (edits, id) => { const { older } = edits.draft[id] || {}; if (older) edits.draft[id] = older; else delete edits.draft[id]; };
   window.__mockEmit = (name, payload) => [...(listeners[name] || [])].forEach((fn) => fn({ event: name, payload: asJson(payload) }));
   // 0.1.40: a file drop, as Tauri sends it: window.__mockDrop(["C:\\clips\\a.mp4"], x, y) with x / y in CSS px of the
   // window (Tauri's position is in physical px: multiplied by devicePixelRatio here). Calls the editor's listeners.

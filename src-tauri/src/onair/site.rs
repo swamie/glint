@@ -1,5 +1,5 @@
 //! One platform: connects, sends, and connects again when that breaks, without touching the others.
-use super::hub::{Hub, Queue, LATE, SOUND_CONFIG};
+use super::hub::{Hub, Queue, SOUND_CONFIG};
 use super::rate::Load;
 use super::retry::{Next, Tries, Why, STEADY};
 use super::rtmp::{About, Conn, Fail, Target};
@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 /// A connection that takes nothing for this long is dead, even when nobody has said so.
 const STALL: Duration = Duration::from_secs(6);
+/// The player is told that the connection is slow.
+const SLOW: Duration = Duration::from_millis(750);
 const TOLD_EVERY: Duration = Duration::from_millis(500);
 
 pub const RUN: u8 = 0;
@@ -88,8 +90,9 @@ impl Site {
             if !self.going() {
                 return;
             }
-            missed = if matches!(why, Why::Dns | Why::Unreachable | Why::Tls) { missed + 1 } else { 0 };
             let held = live.map_or(Duration::ZERO, |l: Instant| l.elapsed());
+            let down = matches!(why, Why::Dns | Why::Unreachable | Why::Tls | Why::HungUp) || (why == Why::Closed && held < STEADY);
+            missed = if down { missed + 1 } else { 0 };
             if live.is_some() {
                 st.drops += 1;
             }
@@ -138,13 +141,16 @@ impl Site {
 
     fn pass_on(&self, c: &mut Conn, q: &Queue, st: &mut Status, live: &mut Option<Instant>, tell: &dyn Fn(&Status)) -> Result<(), Fail> {
         let (mut config, mut told, mut sent, mut slow_since) = (None, Instant::now(), c.total, None);
-        let mut lately = [f64::MAX; 4];
+        let (mut speed, mut waited) = ([f64::MAX; 3], Duration::ZERO);
         let mut skips = [false; 3];
         let nothing = Instant::now();
         while self.going() {
             let moved = c.turn_live(STALL)?;
             if c.idle() {
-                if let Some(f) = q.pop(Duration::from_millis(100)) {
+                let asked = Instant::now();
+                let next = q.pop(Duration::from_millis(100));
+                waited += asked.elapsed();
+                if let Some(f) = next {
                     if live.is_none() {
                         *live = Some(Instant::now());
                         (st.state, st.code, st.lost_at, st.next_at) = ("live", "", 0, 0);
@@ -170,20 +176,20 @@ impl Site {
             if past >= TOLD_EVERY {
                 let now = Instant::now();
                 let (behind, skipped, dropped) = q.behind(now);
-                let carried = (c.total - sent) as f64 * 8.0 / past.as_secs_f64() / 1000.0;
-                (told, sent) = (now, c.total);
-                lately.rotate_left(1);
-                lately[3] = carried;
+                let kbit = (c.total - sent) as f64 * 8.0 / 1000.0;
+                let carried = kbit / past.as_secs_f64();
+                speed = [speed[1], speed[2], kbit / past.saturating_sub(waited).as_secs_f64().max(0.001)];
+                (told, sent, waited) = (now, c.total, Duration::ZERO);
                 skips.rotate_left(1);
                 skips[2] = skipped;
                 st.kbps = if st.kbps == 0.0 { carried } else { st.kbps * 0.75 + carried * 0.25 };
-                if skipped || behind > LATE / 2 {
+                if skipped || behind > SLOW {
                     slow_since = Some(now);
                 }
                 st.slow = slow_since.is_some_and(|s: Instant| s.elapsed() < Duration::from_secs(5));
                 st.dropped = dropped;
                 if live.is_some() {
-                    *self.load.lock().unwrap() = Some(Load { behind, skipped: skips.contains(&true), carried: st.kbps, just_now: lately.iter().fold(0.0, |a, b| a + b / 4.0) });
+                    *self.load.lock().unwrap() = Some(Load { behind, skipped: skips.contains(&true), speed, carried: st.kbps });
                     tell(st);
                 }
             }

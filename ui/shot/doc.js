@@ -280,6 +280,8 @@ export class History {
     this.doc = doc;
     return true;
   }
+  /** Goes on with the last step instead of making a new one. */
+  extend(doc) { this.doc = doc; }
   undo() { return this.step(this.past, this.future); }
   redo() { return this.step(this.future, this.past); }
   step(from, to) {

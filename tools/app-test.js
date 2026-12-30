@@ -477,7 +477,8 @@ const REC = "GlintStudio.refresh().then(() => GlintStudio.recOf().state)";
 async function record(secs) {
   const folder = path.join(CLIPS, "Recordings"), had = fs.existsSync(folder) ? fs.readdirSync(folder) : [];
   await page.click('[data-pact="rec-start"]');
-  await page.until("the recording to start", 25e3, `${REC}.then((s) => s === "on")`);
+  // One that does not start must not run on under the steps after this one.
+  await page.until("the recording to start", 25e3, `${REC}.then((s) => s === "on")`).catch(async (e) => { await page.click('[data-pact="rec-stop"]').catch(() => {}); await sleep(3000); throw e; });
   await sleep(1000);
   const during = await clipping();
   await sleep(secs * 1000 - 1000);
@@ -897,13 +898,131 @@ async function theShotPreview() {
   await page.run("(() => { S.settings.keybinds = []; saveSettings(); })()");
 }
 
-const STEPS = [[1, theWindow], [10, theMemory], [2, theLibrary], [3, theViewer], [4, theEditor], [11, theMemoryAfterEditing], [13, theShotPreview], [12, theShotEditor], [6, theLibraryWindow], [5, theClosing], [7, theRecording], [8, theBuffer], [18, theRecordButton], [14, theStream], [9, theExit]];
+/** The number drawn into every picture of `file` in the 16 fields of `rect` (parts of the picture), in ms, and when each picture is shown. */
+function evenness(file, rect, fps) {
+  const { width: W, height: H } = probe(file), crop = `crop=${Math.round(rect.w * W)}:${Math.round(rect.h * H)}:${Math.round(rect.x * W)}:${Math.round(rect.y * H)}`;
+  const raw = execFileSync(ffmpeg, ["-v", "error", "-i", file, "-map", "0:v:0", "-vf", `${crop},scale=16:1:flags=area,format=gray`, "-fps_mode", "passthrough", "-f", "rawvideo", "-"], { maxBuffer: 64e6 });
+  const at = execFileSync(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", file], { encoding: "utf8" }).split(/[\r\n,]+/).filter(Boolean).map((x) => x * 1000).sort((a, b) => a - b);
+  const shown = [];
+  let top = 0, last = -1;
+  for (let i = 0; i + 16 <= raw.length; i += 16) { let v = 0; for (let b = 0; b < 16; b++) if (raw[i + b] > 127) v |= 1 << b; if (v < last - 30000) top += 65536; last = v; shown.push((v + top) / 8); }
+  const want = 1000 / fps, use = shown.slice(fps, -5), steps = use.slice(1).map((x, i) => x - use[i]), stamps = at.slice(fps + 1, -5).map((x, i) => x - at[fps + i]);
+  const mean = (l) => l.reduce((a, x) => a + Math.abs(x - want), 0) / Math.max(1, l.length), most = (l) => Math.max(0, ...l.map((x) => Math.abs(x - want)));
+  const r = { rate: (at.length - 1) / ((at[at.length - 1] - at[0]) / 1000), repeated: steps.filter((x) => x < 0.5).length, steps: steps.length, off: mean(steps), most: most(steps), stampOff: mean(stamps), stampMost: most(stamps) };
+  r.text = `${r.rate.toFixed(1)} a second, ${W}x${H}, repeated ${r.repeated} of ${r.steps}; the movement is ${r.off.toFixed(2)} ms from even (most ${r.most.toFixed(1)}), the times ${r.stampOff.toFixed(2)} (most ${r.stampMost.toFixed(1)})`;
+  return r;
+}
+/** Real recordings and a clip of something that changes at every refresh, and a window that stands still under a video. */
+async function theEvenPictures() {
+  const setUp = async (settings, sources, fps, more = {}) => {
+    await page.run(`(async () => { const r = S.settings.plugins.recording; Object.assign(r, ${JSON.stringify({ source: "monitor", source_picked: true, height: 1080, fps: 60, pause_clips: "keep", mix: { desktop: { on: false }, mic: { on: false }, game: { on: false }, discord: { on: false }, apps: [], inputs: [] }, scene_live: "g", scenes: [{ id: "g", name: "G", sources }], ...settings })}); r.rec = { ...(r.rec || {}), video: "own", format: "mp4", height: 0, fps: ${fps}, ...${JSON.stringify(more)} }; await invoke("save_settings", { settings: S.settings }); })()`);
+    await page.run("setTimeout(() => location.reload(), 50)");
+    await sleep(2500);
+    page = await attach("main window", isMain, 30e3);
+    await page.until("the plugins", 25e3, 'typeof PLUG !== "undefined" && PLUG.ready');
+    await page.run('goPage("p:recording:record")');
+    await page.until("the record button", 15e3, `!!document.querySelector('[data-pact="rec-start"]')`);
+    await page.run(`(() => { const c = document.createElement("canvas"); c.id = "test-moves"; c.width = 512; c.height = 64; c.style.cssText = "position:fixed;left:20px;bottom:20px;z-index:99999;pointer-events:none"; document.body.append(c); const g = c.getContext("2d"), t0 = performance.now(); const f = (t) => { if (!c.isConnected) return; const n = Math.round((t - t0) * 8); for (let i = 0; i < 16; i++) { g.fillStyle = n >> i & 1 ? "#fff" : "#000"; g.fillRect(i * 32, 0, 32, 64); } requestAnimationFrame(f); }; requestAnimationFrame(f); })()`);
+    await sleep(1500);
+  };
+  const place = () => page.run('(() => { const b = document.querySelector("#test-moves").getBoundingClientRect(), k = devicePixelRatio; return { x: b.left, y: b.top, w: 512, h: 64, iw: innerWidth, ih: innerHeight, sx: screenX, sy: screenY, sw: screen.width, sh: screen.height, k }; })()');
+  const screen = [{ id: "screen", type: "screen", x: 0, y: 0, w: 1, h: 1, visible: true }], text = { id: "t", type: "text", text: "x", x: 0.9, y: 0.05, w: 0.05, h: 0.05, visible: true };
+  const onScreen = (p) => ({ x: (p.sx + p.x) / p.sw, y: (p.sy + p.y) / p.sh, w: p.w / p.sw, h: p.h / p.sh });
+  // Windows of the test's own, so that no window of the owner is captured: one shows a number that goes up 240 times a second, one a single picture.
+  const window = async (title, picture) => {
+    const p = spawn(path.join(FF, "ffplay.exe"), ["-hide_banner", "-loglevel", "error", "-an", "-x", "640", "-y", "360", "-left", "60", "-top", "60", "-window_title", title, "-f", "lavfi", "-i", picture], { cwd: WORK, stdio: "ignore" });
+    fs.appendFileSync(PIDS, `${p.pid}\n`);
+    const w = await until(`the window "${title}"`, 10e3, async () => (await page.run('invoke("plugin_windows")')).find((x) => /^ffplay/i.test(x.exe) && x.title === title));
+    return { p, set: { source: "window", window_hwnd: w.hwnd, window_exe: w.exe, window_title: w.title } };
+  };
+  const moving = await window("it moves", "color=s=16x1:r=240,format=gray,geq=lum='255*mod(floor(floor(N*33.3333)/pow(2,X)),2)',scale=512:64:flags=neighbor,pad=640:360:64:148"), inWindow = () => ({ x: 64 / 640, y: 148 / 360, w: 512 / 640, h: 64 / 360 });
+  const ways = [["the screen", {}, screen, 60, onScreen], ["the screen", {}, screen, 120, onScreen], ["the screen in a scene", {}, [...screen, text], 60, onScreen]];
+  ways.push(["a window", moving.set, screen, 60, inWindow], ["a window", moving.set, screen, 120, inWindow], ["a window in a scene", moving.set, [...screen, text], 60, inWindow]);
+  for (const [name, settings, sources, fps, rect] of ways) {
+    await setUp(settings, sources, fps);
+    const { file } = await record(8), r = evenness(file, rect(await place()), fps);
+    note(`EVEN ${fps} ${name}: ${r.text}`);
+    check(`40. ${name} at ${fps}: every picture is there and moves evenly`, r.rate > fps * 0.97 && r.repeated < r.steps * 0.03 && r.off < (rect === inWindow ? 400 : 250) / fps, r.text);
+  }
+  moving.p.kill();
+  for (const l of logText().split("\n").filter((x) => /'s stream: .* fps, showing|slower, sure way|gives no picture/.test(x)).slice(-8)) note(l.slice(0, 220));
+  await setUp({}, screen, 60);
+  await setClipping(true);
+  await page.until("7 seconds in the buffer", 40e3, 'invoke("get_status").then((s) => s.buffer_secs >= 7 && s)');
+  const had = await page.run("S.clips.map((c) => c.id)");
+  await page.run('invoke("clip_now", { seconds: 5 })');
+  const clip = await until("the clip in the library", 20e3, () => page.call((ids) => S.clips.find((x) => !ids.includes(x.id)), had));
+  const c = evenness(clip.path, onScreen(await place()), 60);
+  note(`EVEN 60 clip: ${c.text}`);
+  check("40. a clip: every picture is there, moves evenly and has an even time", c.rate > 57 && c.repeated < c.steps * 0.03 && c.stampOff < 1, c.text);
+  await setClipping(false);
+
+  for (const [name, src] of [["Desktop Duplication as in 2.7.7", "ddagrab=output_idx=0:framerate=60"], ["Desktop Duplication at every refresh", "ddagrab=output_idx=0:framerate=660,fps=60"], ["Graphics Capture at every refresh", "gfxcapture=monitor_idx=0:max_framerate=1000,fps=60"]]) {
+    const p = spawn(ffmpeg, ["-v", "error", "-nostdin", "-filter_complex", `${src}[v]`, "-map", "[v]", "-t", "9", "-f", "null", "-"], { stdio: "ignore", windowsHide: true });
+    const use = [];
+    for (let i = 0; i < 7; i++) { await sleep(1000); try { use.push(execFileSync("nvidia-smi", ["--query-gpu=utilization.gpu,utilization.memory", "--format=csv,noheader,nounits"], { encoding: "utf8" }).trim().split(/, */).map(Number)); } catch { break; } }
+    await new Promise((r) => (p.exitCode !== null ? r() : p.on("exit", r)));
+    const mean = (k) => (use.slice(1).reduce((a, x) => a + x[k], 0) / Math.max(1, use.length - 1)).toFixed(1);
+    note(`CARD ${name}: ${use.length ? `graphics card ${mean(0)} %, its memory ${mean(1)} %` : "nvidia-smi does not answer"}`);
+  }
+
+  const still = await window("stands still", "color=c=0x406080:s=640x360:r=10:d=1");
+  await sleep(2500);
+  const film = path.join(WORK, "moves.mp4");
+  ff("-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", film);
+  await setUp(still.set, [...screen, { id: "v", type: "video", file: film, name: "moves", loop: true, sound: false, x: 0, y: 0, w: 0.25, h: 0.25, aw: 320, ah: 180, visible: true }], 60);
+  const { file } = await record(8), secs = execFileSync(ffmpeg, ["-v", "error", "-i", file, "-map", "0:v:0", "-vf", "crop=iw/4:ih/4:0:0,scale=160:90:flags=area", "-f", "framemd5", "-"], { encoding: "utf8", maxBuffer: 64e6 }).split("\n").filter((l) => l && !l.startsWith("#")).map((l) => l.split(",").map((x) => x.trim()));
+  const different = new Set(secs.map((l) => l[5])).size;
+  note(`EVEN a video over a window that may stand still: ${secs.length} pictures in 8 s, ${different} different ones of the video`);
+  check("40. a video goes on over a window that stands still", secs.length > 380 && different > 100, `${secs.length} pictures, ${different} different`);
+  const blue = colours(ff("-ss", "3", "-i", file, "-frames:v", "1", "-vf", "scale=160:90", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"), 160, 90, [[0.7, 0.7]])[0];
+  check("40. and the window shows its only picture", near(blue, [0x40, 0x60, 0x80]), blue.join(","));
+  fs.unlinkSync(file);
+  await setUp(still.set, screen, 60);
+  const alone = await record(4), a = probe(alone.file);
+  check("40. a recording of that window alone is a whole file", a.secs > 3 && a.frames > a.secs * 55, `${a.secs.toFixed(2)} s, ${a.frames} frames`);
+  execFileSync("pwsh", ["-NoProfile", "-Command", `Add-Type -Namespace A -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);'; [void][A.W]::ShowWindow([IntPtr]${still.set.window_hwnd}, 6)`]);
+  await sleep(1000);
+  const small = await record(4), m = probe(small.file);
+  check("40. a minimised window does not keep a recording from starting", m.secs > 3 && m.frames > m.secs * 55, `${m.secs.toFixed(2)} s, ${m.frames} frames`);
+  still.p.kill();
+}
+
+/** encoder-lab.js on this PC: 41 is NVENC, 42 the rest. */
+const theLab = (only) => async () => {
+  const work = path.join(WORK, "lab");
+  fs.mkdirSync(work, { recursive: true });
+  try { await require("./encoder-lab.js").lab({ ff: FF, work, only, note, check: (name, ok, detail) => check(`41. ${name}`, ok, detail) }); } finally { fs.rmSync(work, { recursive: true, force: true }); }
+};
+const theNvidiaLab = theLab(["nvenc", "rec"]), theOtherLab = theLab(["amf", "x264", "colour", "cards"]);
+/** Recordings with an encoder that the screen's card does not have: the pictures go through the memory, or the processor takes over. */
+async function theOtherCard() {
+  for (const [encoder, codec] of [["auto", "h264"], ["nvenc", "h264"], ["amf", "h264"], ["amf", "hevc"], ["qsv", "h264"]]) {
+    await page.run(`(async () => { const r = S.settings.plugins.recording; Object.assign(r, ${JSON.stringify({ source: "monitor", source_picked: true, height: 1080, fps: 60, encoder: "auto", pause_clips: "keep", mix: { desktop: { on: false }, mic: { on: false }, game: { on: false }, discord: { on: false }, apps: [], inputs: [] }, scene_live: "g", scenes: [{ id: "g", name: "G", sources: [{ id: "screen", type: "screen", x: 0, y: 0, w: 1, h: 1, visible: true }] }] })}); r.rec = { video: "own", format: "mp4", height: 0, fps: 60, encoder: "${encoder}", codec: "${codec}" }; await invoke("save_settings", { settings: S.settings }); })()`);
+    await page.run("setTimeout(() => location.reload(), 50)");
+    await sleep(2500);
+    page = await attach("main window", isMain, 30e3);
+    await page.until("the plugins", 25e3, 'typeof PLUG !== "undefined" && PLUG.ready');
+    await page.run('goPage("p:recording:record")');
+    await page.until("the record button", 15e3, `!!document.querySelector('[data-pact="rec-start"]')`);
+    await sleep(500);
+    const had = logText().length, { file } = await record(7);
+    const got = JSON.parse(execFileSync(ffprobe, ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,color_space,color_range,nb_frames,duration", "-of", "json", file], { encoding: "utf8" })).streams[0];
+    const light = execFileSync(ffmpeg, ["-v", "error", "-ss", "3", "-i", file, "-frames:v", "1", "-vf", "scale=1:1:flags=area,format=gray", "-f", "rawvideo", "-"])[0], said = logText().slice(had).split("\n").filter((l) => /'s stream|encoder/.test(l)).map((l) => l.slice(0, 260));
+    note(`OTHER ${encoder} ${codec}: ${JSON.stringify(got)}, mean ${light}`);
+    for (const l of said) note(`     ${l}`);
+    check(`43. ${encoder}, ${codec}: the recording is there with every picture`, got.codec_name === codec && got.nb_frames / got.duration > 57 && +got.duration > 5, `${got.nb_frames} pictures in ${got.duration} s`);
+    fs.unlinkSync(file);
+  }
+}
+
+const STEPS = [[1, theWindow], [10, theMemory], [2, theLibrary], [3, theViewer], [4, theEditor], [11, theMemoryAfterEditing], [13, theShotPreview], [12, theShotEditor], [6, theLibraryWindow], [5, theClosing], [7, theRecording], [8, theBuffer], [18, theRecordButton], [14, theStream], [40, theEvenPictures], [43, theOtherCard], [41, theNvidiaLab], [42, theOtherLab], [9, theExit]];
 (async () => {
   await new Promise((r) => web.listen(0, "127.0.0.1", r));
   library();
   note(`library made in ${((Date.now() - began) / 1000).toFixed(0)} s`);
   for (const [n, step] of STEPS) {
-    if (ONLY && n !== 1 && n !== 9 && !ONLY.includes(n)) continue;
+    if (ONLY ? n !== 1 && n !== 9 && !ONLY.includes(n) : n === 41 || n === 42) continue;
     if (Date.now() > LAST_START && n !== 9) { check(`${n}. ${step.name}`, false, "not run, the time was up"); continue; }
     const t = Date.now();
     try { await step(); } catch (e) {

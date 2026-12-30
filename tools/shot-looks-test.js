@@ -185,7 +185,8 @@ const scene = (x, w, h) => {
     await page.keyboard.press("Enter");
     await page.waitForSelector(".sx-tpl");
     const had = await E(() => ({ ...SE.doc }));
-    await E(() => seClose());
+    // On a slow computer the edit is kept by now and would open again.
+    await E(async () => { await SE.auto.drop(); seClose(); });
     await p.edit();
     await E(() => SE.set({ ...SE.doc, layers: [{ id: "keep", type: "rect", x: 10, y: 10, w: 100, h: 50, stroke: "#ff0000", sw: 5 }] }));
     await part(p, "templates");

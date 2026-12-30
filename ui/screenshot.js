@@ -82,7 +82,8 @@ function shotView(c) {
   m.hidden = false;
   const L = (s) => esc(t(s));
   const I = (k) => (typeof ICON === "object" && ICON[k]) || "";
-  const src = typeof fileSrc === "function" ? fileSrc(c.path) : c.path;
+  // An edit that replaced its original has the same path, and the page would show the picture it still has of it.
+  const file = fileSrc(c.path), src = file.startsWith("data:") ? file : `${file}${file.includes("?") ? "&" : "?"}v=${encodeURIComponent(c.id)}`;
   const size = typeof fmtSize === "function" ? ` · ${fmtSize(c.size)}` : "";
   m.innerHTML = `
     <div class="viewer shot-viewer">

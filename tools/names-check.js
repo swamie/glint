@@ -7,7 +7,7 @@ const jam = require("./music-jam.js");
 const root = path.resolve(process.argv[2] || path.join(__dirname, ".."));
 const PAGES = ["index.html", "libwin.html", "shotpop.html"];
 const BROWSER = new Set([...Object.getOwnPropertyNames(globalThis).filter((n) => !["process", "global", "Buffer", "require"].includes(n)),
-  ..."window document location localStorage sessionStorage innerWidth innerHeight matchMedia getComputedStyle requestAnimationFrame cancelAnimationFrame CSS Node HTMLElement HTMLMediaElement HTMLSelectElement HTMLOptionElement HTMLInputElement KeyboardEvent MouseEvent PointerEvent XMLHttpRequest MutationObserver ResizeObserver IntersectionObserver DOMMatrix DOMParser Path2D Image ImageData Audio AudioContext AudioWorkletNode MediaStream MediaStreamAudioDestinationNode RTCPeerConnection FileReader FontFace OffscreenCanvas ImageDecoder createImageBitmap".split(" ")]);
+  ..."window document location localStorage sessionStorage innerWidth innerHeight devicePixelRatio matchMedia getComputedStyle requestAnimationFrame cancelAnimationFrame CSS Node HTMLElement HTMLMediaElement HTMLSelectElement HTMLOptionElement HTMLInputElement KeyboardEvent MouseEvent PointerEvent XMLHttpRequest MutationObserver ResizeObserver IntersectionObserver DOMMatrix DOMParser Path2D Image ImageData Audio AudioContext AudioWorkletNode MediaStream MediaStreamAudioDestinationNode RTCPeerConnection FileReader FontFace OffscreenCanvas ImageDecoder createImageBitmap".split(" ")]);
 const APP_EXTRA = new Set(["module", "GlintStudio"]);
 const PLUGIN_EXTRA = new Set(["Glint"]);
 

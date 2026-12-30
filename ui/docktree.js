@@ -92,11 +92,12 @@ function dkValid(tree) {
   return ok(tree, 0) && views === 1;
 }
 
-/* ---------- a whole layout: { v, tree, off, up, float, full, lock, mix, at } ----------
-   off: hidden. up: floating, the last one on top. float: where each floats. at: where each had its own window. */
+/* ---------- a whole layout: { v, tree, off, up, float, full, lock, mix, at, out } ----------
+   off: hidden. up: floating, the last one on top. float: where each floats. at: where each had its own window.
+   out: those that have one, also after the next start. */
 const DK_HEIGHT = 270;
 const dkWords = (v) => (Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === "string" && x))] : []);
-const dkMade = (x) => ({ v: 2, off: [], up: [], float: {}, full: { left: false, right: false }, lock: false, mix: "v", at: {}, ...x });
+const dkMade = (x) => ({ v: 2, off: [], up: [], float: {}, full: { left: false, right: false }, lock: false, mix: "v", at: {}, out: [], ...x });
 const dkList = (dir, ids, weight) => dkSplit(dir, ids.map((id) => [{ ids: [id], on: id }, weight(id)]));
 
 function dkStandard(defs) {
@@ -143,7 +144,7 @@ function dkRead(saved, defs) {
   const f = o.float && typeof o.float === "object" ? o.float : {}, float = {};
   for (const [id, b] of Object.entries(f)) if (b && ["x", "y", "w", "h"].every((k) => dkNum(b[k], null) !== null) && b.w > 0 && b.h > 0) float[id] = { x: b.x, y: b.y, w: b.w, h: b.h };
   const full = { left: !!(o.full && o.full.left), right: !!(o.full && o.full.right) };
-  return dkAdopt(dkMade({ tree: dkJoin(dkAreas(o.tree), full), off: dkWords(o.off), up: dkWords(o.up).filter((id) => float[id]), float, full, lock: o.lock === true, mix: o.mix === "h" ? "h" : "v", at: o.at && typeof o.at === "object" ? o.at : {} }), defs);
+  return dkAdopt(dkMade({ tree: dkJoin(dkAreas(o.tree), full), off: dkWords(o.off), up: dkWords(o.up).filter((id) => float[id]), float, full, lock: o.lock === true, mix: o.mix === "h" ? "h" : "v", at: o.at && typeof o.at === "object" ? o.at : {}, out: dkWords(o.out) }), defs);
 }
 
 /** `land`: { how: "tab", by }, { how: "beside", by, side }, { how: "side", side, edge, px } or { how: "float", box }. */

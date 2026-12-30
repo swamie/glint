@@ -16,6 +16,30 @@ const FILL: u64 = 24_000;
 /// What ffprobe is asked for `picture_secs`.
 pub const PROBE: [&str; 8] = ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0"];
 
+/// What ffprobe is asked for `with_see_through`.
+pub const PROBE_ALPHA: [&str; 8] = ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name:stream_tags=alpha_mode", "-of", "default=nk=1:nw=1"];
+
+/// ffmpeg's own decoders show the see-through parts of a WebM as solid, those of libvpx do not. `said`: what ffprobe
+/// answers to `PROBE_ALPHA` about a file.
+pub fn with_see_through(feed: Vec<String>, said: impl Fn(&str) -> String) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(feed.len() + 2);
+    let mut feed = feed.into_iter().peekable();
+    while let Some(arg) = feed.next() {
+        if let Some(file) = feed.peek().filter(|f| arg == "-i" && f.to_lowercase().ends_with(".webm")) {
+            let decoder = match said(file).split_whitespace().collect::<Vec<_>>()[..] {
+                ["vp9", "1"] => "libvpx-vp9",
+                ["vp8", "1"] => "libvpx",
+                _ => "",
+            };
+            if !decoder.is_empty() {
+                out.extend(["-c:v".to_string(), decoder.to_string()]);
+            }
+        }
+        out.push(arg);
+    }
+    out
+}
+
 /// How long one round of the picture is for ffmpeg's `-stream_loop`: from its first frame to the end of its last.
 pub fn picture_secs(packets: &str) -> Option<f64> {
     let (from, to) = packets.lines().fold((f64::INFINITY, f64::NEG_INFINITY), |(from, to), l| {

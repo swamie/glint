@@ -292,6 +292,7 @@ function audSectionHtml() {
       ${row(t("Microphone"), audHint(t("Your voice, saved as its own track"), ins, s.mic_device, t("No microphone was found.")),
         audSelect("mic_device", ins, s.mic, t("Microphone device")) + toggle("mic"))}
       ${row(t("Microphone noise suppression"), "", toggle("mic_denoise"))}
+      ${row(t("Mono microphone"), t("Your voice on both sides, for a microphone that is only heard on one"), toggle("mic_mono"))}
       ${row(t("Separate game audio track"), t("Adds a track with only the game's sound. Needs Windows 10 version 2004 or newer") + gameNote, toggle("game_audio"))}
       ${typeof IS_LINUX !== "undefined" && IS_LINUX ? "" : row(t("Discord audio"), t("Adds a track with only Discord's sound. Desktop audio still includes it"), toggle("discord_audio"))}
     </div>`;

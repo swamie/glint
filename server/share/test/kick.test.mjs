@@ -8,7 +8,9 @@ const BUCKET = {
   async list() { return { objects: [], truncated: false }; },
 };
 const asked = [];
+let answer = null;
 globalThis.fetch = async (url, init) => {
+  if (answer) return new Response(JSON.stringify(answer.body), { status: answer.status });
   asked.push({ url, form: Object.fromEntries(new URLSearchParams(String(init.body))) });
   return new Response(JSON.stringify({ access_token: "acc", refresh_token: "ref", expires_in: 7200, scope: "user:read chat:write", token_type: "Bearer", id_token: "nope" }), { status: 200 });
 };
@@ -35,5 +37,10 @@ r = await token({ state: "d".repeat(24), code_verifier: verifier });
 check("a sign-in refused on Kick says so", r.status === 400 && (await r.json()).error === "access_denied");
 check("a bad request is refused", (await token({ state: "short", code_verifier: "x" })).status === 400);
 check("without the secret: not set up", (await go("/kick/token", { method: "POST", body: "{}" }, { BUCKET })).status === 503);
+answer = { status: 401, body: { error: "invalid_client" } };
+r = await token({ refresh_token: "refresh-token-123" });
+check("a wrong secret here is no end of the player's sign-in (503)", r.status === 503 && (await r.json()).error === "invalid_client");
+answer = { status: 401, body: { error: "invalid_grant" } };
+check("a sign-in that is over still says so", (await token({ refresh_token: "refresh-token-123" })).status === 401);
 console.log(failed ? `${failed} FAILED` : "all passed");
 process.exit(failed ? 1 : 0);

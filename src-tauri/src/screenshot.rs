@@ -34,7 +34,12 @@ fn encode_args(ext: &str) -> Vec<&'static str> {
 }
 
 fn run(ffmpeg: &Path, input: &[String], out: &Path, ext: &str) -> Result<(), String> {
-    run_with(ffmpeg, input, &["-an", "-sn", "-dn", "-map", "0:v:0"], out, ext, LIMIT)
+    let mut pick = vec!["-an", "-sn", "-dn", "-map", "0:v:0"];
+    if ext == "jpg" {
+        // Whoever opens a JPG takes it for BT.601, and ffmpeg would leave a BT.709 video as it is.
+        pick.extend(["-vf", "scale=out_color_matrix=bt601:out_range=pc"]);
+    }
+    run_with(ffmpeg, input, &pick, out, ext, LIMIT)
 }
 
 fn run_with(ffmpeg: &Path, input: &[String], pick: &[&str], out: &Path, ext: &str, limit: Duration) -> Result<(), String> {
@@ -178,6 +183,17 @@ enum Miss {
     Failed(String),
 }
 
+/// Clips smaller than the screen would make a small screenshot. The screen itself comes a little later and costs the
+/// graphics card something, so whatever is played keeps the moment of the key press. Another shape was chosen on purpose.
+fn screen_is_better(clip: (u32, u32), screen: (u32, u32), playing: bool) -> bool {
+    let same_shape = (clip.0 as f64 * screen.1 as f64 / (clip.1 as f64 * screen.0 as f64) - 1.0).abs() < 0.01;
+    clip.0 < screen.0 && clip.1 < screen.1 && same_shape && !playing
+}
+
+fn playing(core: &Core) -> bool {
+    core.game_running().is_some() || crate::win::foreground().is_some_and(|f| f.fullscreen && !crate::shotpop::is_desktop(&f.class))
+}
+
 fn buffer_picture(core: &Core, s: &Settings, ffmpeg: &Path, mon: u32, primary: bool, ext: &str) -> Result<PathBuf, Miss> {
     if !core.rec.is_running() {
         return Err(Miss::Unavailable("Clipping is paused".into()));
@@ -187,7 +203,7 @@ fn buffer_picture(core: &Core, s: &Settings, ffmpeg: &Path, mon: u32, primary: b
         return Err(Miss::Unavailable("No game is running".into()));
     }
     let snapped = if game_shot { core.rec.snapshot_game(0.05) } else { core.rec.snapshot(0.05, if primary { None } else { Some(mon) }) };
-    let (snap, _, _, _) = snapped.map_err(Miss::Unavailable)?;
+    let (snap, _, _, cfg) = snapped.map_err(Miss::Unavailable)?;
     let ts = work("buffer", "ts");
     let wrote = fs::File::create(&ts).and_then(|mut f| {
         f.write_all(&snap.header)?;
@@ -195,6 +211,19 @@ fn buffer_picture(core: &Core, s: &Settings, ffmpeg: &Path, mon: u32, primary: b
         f.flush()
     });
     let out = work("picture", ext);
+    // The buffer is taken first: if the screen fails, the picture is still from the key press.
+    let screen = crate::win::monitors().iter().find(|m| m.index == mon).map_or((0, 0), |m| (m.width, m.height));
+    if !cfg.game && screen_is_better((cfg.width, cfg.height), screen, playing(core)) {
+        let started = std::time::Instant::now();
+        match grab_within(ffmpeg, mon, &out, ext, QUICK_LIMIT) {
+            Ok(()) => {
+                util::log(&format!("screenshot: the clips are {}x{}, so monitor {} itself was taken, in {} ms", cfg.width, cfg.height, mon + 1, started.elapsed().as_millis()));
+                let _ = fs::remove_file(&ts);
+                return Ok(out);
+            }
+            Err(e) => util::log(&format!("screenshot: monitor {} itself could not be taken, so the buffer is used: {e}", mon + 1)),
+        }
+    }
     let made = wrote.map_err(|e| format!("The buffer could not be read: {e}")).and_then(|_| last_picture(ffmpeg, &ts, &out, ext));
     let _ = fs::remove_file(&ts);
     match made {
@@ -207,6 +236,8 @@ fn buffer_picture(core: &Core, s: &Settings, ffmpeg: &Path, mon: u32, primary: b
 }
 
 const GRAB_LIMIT: Duration = Duration::from_secs(10);
+/// When the buffer has a picture anyway.
+const QUICK_LIMIT: Duration = Duration::from_secs(3);
 
 pub fn grab_args(monitor: u32, method: &str, no_border: bool, src: Option<&crate::win::MonitorSource>) -> Vec<String> {
     let filter = if method == "wgc" {
@@ -218,8 +249,12 @@ pub fn grab_args(monitor: u32, method: &str, no_border: bool, src: Option<&crate
 }
 
 pub fn grab_monitor(ffmpeg: &Path, monitor: u32, out: &Path, ext: &str) -> Result<(), String> {
+    grab_within(ffmpeg, monitor, out, ext, GRAB_LIMIT)
+}
+
+fn grab_within(ffmpeg: &Path, monitor: u32, out: &Path, ext: &str, limit: Duration) -> Result<(), String> {
     if cfg!(not(windows)) {
-        let _ = (ffmpeg, monitor, out, ext);
+        let _ = (ffmpeg, monitor, out, ext, limit);
         return Err("Screenshots of a screen that is not being clipped work on Windows only".into());
     }
     let method = crate::recorder::resolve_method(ffmpeg, "auto");
@@ -230,7 +265,7 @@ pub fn grab_monitor(ffmpeg: &Path, monitor: u32, out: &Path, ext: &str) -> Resul
     // Desktop Duplication repeats the screen at its rate: the second, never a blank first one.
     let frames = if method == "wgc" { "1" } else { "2" };
     crate::pvrun::make_room_for(&input);
-    run_with(ffmpeg, &input, &["-frames:v", frames], out, ext, GRAB_LIMIT)
+    run_with(ffmpeg, &input, &["-frames:v", frames], out, ext, limit)
 }
 
 pub fn stitch(ffmpeg: &Path, parts: &[(PathBuf, i32, i32)], out: &Path, ext: &str) -> Result<(), String> {
@@ -430,6 +465,10 @@ impl Edited {
         }
     }
 
+    fn see_through(&self) -> bool {
+        matches!(self, Self::Pixels { rgba, .. } if !solid(rgba))
+    }
+
     /// The clipboard's own picture format, which has no transparency.
     fn bmp(&self) -> Option<Vec<u8>> {
         let Self::Pixels { width, height, rgba } = self else { return None };
@@ -455,9 +494,13 @@ impl Edited {
     }
 }
 
+fn solid(rgba: &[u8]) -> bool {
+    rgba.chunks_exact(4).all(|p| p[3] == 255)
+}
+
 /// Without the see-through part when every pixel is solid: a quarter less to write, and what a screenshot was before.
 fn png_file(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
-    let solid = rgba.chunks_exact(4).all(|p| p[3] == 255);
+    let solid = solid(rgba);
     let rgb: Vec<u8>;
     let data = if solid {
         rgb = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
@@ -478,7 +521,7 @@ fn png_file(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// A pasted picture that was edited: a new screenshot, there is none it was made from.
-fn save_pasted(core: &Core, id: &str, edit: &Edited) -> Result<ClipMeta, String> {
+fn save_pasted(core: &Core, id: &str, edit: &Edited, layers: &str) -> Result<ClipMeta, String> {
     let bytes = edit.file()?;
     let ext = picture_ext(&bytes).ok_or(NOT_WHOLE)?;
     let s = core.settings();
@@ -486,20 +529,28 @@ fn save_pasted(core: &Core, id: &str, edit: &Edited) -> Result<ClipMeta, String>
     let made = work("pasted", ext);
     fs::write(&made, &bytes).and_then(|()| util::flush_file(&made)).map_err(|e| format!("The picture could not be saved: {e}"))?;
     let meta = keep(core, &s, &ffmpeg, &made, PASTED_TITLE, "Imported", ext)?;
-    keep_layers(id, &meta.id).unwrap_or_default();
+    hand_over(core, id, layers, &meta.id, &bytes);
     Ok(meta)
 }
 
-fn keep_layers(from: &str, to: &str) -> Result<(), String> {
-    crate::shotstore::saved(from, to).inspect_err(|e| util::log(&format!("screenshot edit: the layers of {to} could not be kept: {e}")))
+/// The new picture is in the list and gets the layers. Only when both are saved the draft goes.
+fn hand_over(core: &Core, from: &str, layers: &str, to: &str, file: &[u8]) {
+    let listed = core.lib.lock().unwrap().save_now();
+    if !layers.is_empty() && keep_layers(layers, to, file).is_ok() && listed {
+        crate::shotstore::drop_draft(from, Some(layers));
+    }
+}
+
+fn keep_layers(draft: &str, to: &str, file: &[u8]) -> Result<(), String> {
+    crate::shotstore::saved(draft, to, file).inspect_err(|e| util::log(&format!("screenshot edit: the layers of {to} could not be kept: {e}")))
 }
 
 const PASTED_TITLE: &str = "Pasted picture";
 
-/// `layers`: the picture comes from the open edit, whose draft becomes its own. A batch leaves drafts alone.
-pub fn save_edit(core: &Core, id: &str, edit: &Edited, replace: bool, layers: bool) -> Result<ClipMeta, String> {
+/// `layers`: the draft the picture was made from, which becomes its own. "" for a picture without layers.
+pub fn save_edit(core: &Core, id: &str, edit: &Edited, replace: bool, layers: &str) -> Result<ClipMeta, String> {
     if id.starts_with(crate::shotstore::PASTED) {
-        return save_pasted(core, id, edit);
+        return save_pasted(core, id, edit, layers);
     }
     let src = core.lib.lock().unwrap().get_saved(id)?;
     if !library::is_shot(&src) {
@@ -529,37 +580,31 @@ pub fn save_edit(core: &Core, id: &str, edit: &Edited, replace: bool, layers: bo
     if crate::core::in_clips_dir(Path::new(&s.clips_dir), &p) {
         meta.folder = crate::core::folder_of(Path::new(&s.clips_dir), &p);
     }
-    // Before the original goes, which takes everything along that was kept for it.
-    if layers {
-        // Replacing takes the layers that were kept before, so it may not go on without the new ones.
-        if let Err(e) = keep_layers(id, &meta.id).or_else(|e| if replace { Err(e) } else { Ok(()) }) {
-            library::remove_thumb(&meta.thumb);
-            let _ = fs::remove_file(&file);
-            return Err(e);
-        }
-    }
     if replace {
         meta.created = src.created;
         meta.favorite = src.favorite;
-        let new = meta.id.clone();
-        meta = put_in_place(core, &src, meta).inspect_err(|_| crate::shotstore::not_saved(id, &new))?;
+        meta = put_in_place(core, &src, meta, layers, &bytes)?;
     } else {
         core.lib.lock().unwrap().add(meta.clone());
+        hand_over(core, id, layers, &meta.id, &bytes);
     }
     core.emit("clips-changed", meta.id.clone());
     util::log(&format!("screenshot edit of {} -> {} ({})", src.path, meta.path, if replace { "replaced" } else { "new copy" }));
     Ok(meta)
 }
 
-/// The edit is in the saved list before the original goes to the Recycle Bin, and takes its name last.
-fn put_in_place(core: &Core, src: &ClipMeta, edit: ClipMeta) -> Result<ClipMeta, String> {
+/// The edit and its layers are saved before the original goes to the Recycle Bin, which takes along all that was kept for
+/// it. The edit takes its name last.
+fn put_in_place(core: &Core, src: &ClipMeta, edit: ClipMeta, layers: &str, bytes: &[u8]) -> Result<ClipMeta, String> {
     let file = PathBuf::from(&edit.path);
     let saved = {
         let mut lib = core.lib.lock().unwrap();
         lib.add(edit.clone());
         lib.save_now()
     };
-    if let Err(e) = if saved { core.bin_clip(&src.id) } else { Err(library::NOT_SAVED.into()) } {
+    let kept = if !saved { Err(library::NOT_SAVED.into()) } else if layers.is_empty() { Ok(()) } else { keep_layers(layers, &edit.id, bytes) };
+    if let Err(e) = kept.and_then(|()| core.bin_clip(&src.id)) {
+        crate::shotstore::forget(&edit.id);
         core.lib.lock().unwrap().remove(&edit.id);
         library::remove_thumb(&edit.thumb);
         let _ = fs::remove_file(&file);
@@ -603,7 +648,7 @@ pub fn copy_edit(core: &Core, edit: &Edited, title: &str) -> Result<(), String> 
     fs::write(&file, &bytes).map_err(|e| format!("Could not copy: {e}"))?;
     let file = file.to_string_lossy();
     match edit.bmp() {
-        Some(bmp) if std::env::var_os("GLINT_NO_CLIPBOARD").is_none() => set_clipboard(Some(&bmp), &file),
+        Some(bmp) if std::env::var_os("GLINT_NO_CLIPBOARD").is_none() => set_clipboard(Some(&bmp), edit.see_through().then_some(&bytes), &file),
         _ => copy_to_clipboard(util::find_exe(&core.settings().ffmpeg_path, "ffmpeg").as_deref(), &file),
     }
 }
@@ -657,7 +702,7 @@ pub fn copy_to_clipboard(ffmpeg: Option<&Path>, path: &str) -> Result<(), String
         return Ok(());
     }
     let bmp = ffmpeg.and_then(|f| bmp_bytes(f, Path::new(path)));
-    set_clipboard(bmp.as_deref(), path)
+    set_clipboard(bmp.as_deref(), None, path)
 }
 
 pub fn bmp_bytes(ffmpeg: &Path, file: &Path) -> Option<Vec<u8>> {
@@ -667,13 +712,19 @@ pub fn bmp_bytes(ffmpeg: &Path, file: &Path) -> Option<Vec<u8>> {
     (ran.code == Some(0) && ran.stdout.len() > 54 && ran.stdout.starts_with(b"BM")).then_some(ran.stdout)
 }
 
+/// `png`: a picture with see-through parts. The bitmap has none, and many programs take the format named "PNG" first.
 #[cfg(windows)]
-fn set_clipboard(bmp: Option<&[u8]>, path: &str) -> Result<(), String> {
+fn set_clipboard(bmp: Option<&[u8]>, png: Option<&[u8]>, path: &str) -> Result<(), String> {
     use clipboard_win::{raw, Clipboard};
     let _clip = Clipboard::new_attempts(10).map_err(|e| format!("Clipboard is busy: {e}"))?;
     raw::empty().map_err(|e| format!("Could not copy: {e}"))?;
     let pic = bmp.map(|b| raw::set_bitmap(b));
     let list = raw::set_file_list(&[path]);
+    if let Some((png, format)) = png.zip(raw::register_format("PNG")) {
+        if let Err(e) = raw::set_without_clear(format.get(), png) {
+            util::log(&format!("screenshot: copied without its see-through parts: {e}"));
+        }
+    }
     match (pic, list) {
         (_, Ok(())) | (Some(Ok(())), _) => Ok(()),
         (_, Err(e)) => Err(format!("Could not copy: {e}")),
@@ -681,7 +732,7 @@ fn set_clipboard(bmp: Option<&[u8]>, path: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn set_clipboard(_bmp: Option<&[u8]>, path: &str) -> Result<(), String> {
+fn set_clipboard(_bmp: Option<&[u8]>, _png: Option<&[u8]>, path: &str) -> Result<(), String> {
     crate::app::files_to_clipboard(&[path])
 }
 
@@ -783,6 +834,21 @@ fn run_self_test(r: &mut Report) {
     let res = last_picture(&ffmpeg, &dir.join("missing.ts"), &dir.join("none.png"), "png");
     r.check("buffer: no file is an error, not a picture", res.is_err() && !dir.join("none.png").exists(), "");
 
+    let (hd, hd_clip) = (dir.join("hd.ts"), dir.join("hd.mp4"));
+    for f in [&hd, &hd_clip] {
+        let _ = util::hidden_cmd(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x00B050:s=320x180:r=30:d=1,format=rgb24", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-qp", "1", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
+            .arg(f)
+            .status();
+    }
+    for e in ["png", "jpg"] {
+        let (last, at) = (dir.join(format!("hd-last.{e}")), dir.join(format!("hd-at.{e}")));
+        let res = (last_picture(&ffmpeg, &hd, &last, e), picture_at(&ffmpeg, &hd_clip, 0.3, &at, e));
+        let seen = [middle_rgb(&ffmpeg, &last), middle_rgb(&ffmpeg, &at)];
+        let true_green = |c: (u8, u8, u8)| c.0 < 5 && c.1.abs_diff(176) < 5 && c.2.abs_diff(80) < 5;
+        r.check(&format!("HD colors (BT.709) stay as they were, as {e}"), seen.iter().all(|c| c.is_some_and(true_green)), &format!("{res:?} {seen:?}"));
+    }
+
     for (at, want, name) in [(0.4, RED, "a moment in the red second"), (1.5, BLUE, "a moment in the blue second"), (99.0, BLUE, "past the end: the last picture")] {
         let out = dir.join("moment.png");
         let res = picture_at(&ffmpeg, &mp4, at, &out, "png");
@@ -840,6 +906,7 @@ fn run_self_test(r: &mut Report) {
     r.check("rescan: a picture in a library folder is added as a screenshot", found.is_some_and(|c| c.kind == KIND && c.folder == "Test Game" && c.duration == 0.0), &format!("{found:?}"));
     r.check("rescan: the clip keeps its kind", lib.iter().any(|c| c.id == clip_id && c.kind == "clip"), "");
 
+    r.check("source: the screen itself only when the clips are smaller than it", screen_is_better((1920, 1080), (2560, 1440), false) && screen_is_better((1280, 720), (1366, 768), false) && !screen_is_better((2560, 1440), (2560, 1440), false) && !screen_is_better((1920, 1080), (2560, 1440), true) && !screen_is_better((1920, 1080), (1440, 1080), false) && !screen_is_better((1440, 1080), (2560, 1440), false) && !screen_is_better((1920, 1080), (0, 0), false), "");
     r.check("target: a key takes the monitor the mouse is on", target("mouse", -1, 2, Some(1), true) == Target::Monitor(1), "");
     r.check("target: the top bar's button takes what the Clip button saves", target("mouse", -1, 2, Some(1), false) == Target::Clip, "");
     r.check("target: no mouse position: what the Clip button saves", target("mouse", -1, 2, None, true) == Target::Clip && target("", -1, 2, None, true) == Target::Clip, "");
@@ -853,7 +920,7 @@ fn run_self_test(r: &mut Report) {
     r.check("mouse: on the left screen (negative x)", monitor_at(&rects, -5, 400) == Some(1) && monitor_at(&rects, -1920, 1439) == Some(1), "");
     r.check("mouse: in the gap above the left screen: the nearest", monitor_at(&rects, -100, 300) == Some(1) && monitor_at(&rects, -100, 10) == Some(0) && monitor_at(&rects, 10, -50) == Some(0), "");
     r.check("mouse: no screens", monitor_at(&[], 0, 0).is_none(), "");
-    let src = crate::win::MonitorSource { name: "DISPLAY2".into(), hmonitor: 0x10001, dxgi_output: Some(1), dxgi_adapter: Some(1) };
+    let src = crate::win::MonitorSource { name: "DISPLAY2".into(), hmonitor: 0x10001, dxgi_output: Some(1), dxgi_adapter: Some(1), turned: 0 };
     let w = grab_args(0, "wgc", true, Some(&src));
     r.check("grab: Graphics Capture by handle, no pointer, no border, one CPU picture", w.len() == 2 && w[1].starts_with("gfxcapture=hmonitor=65537:") && w[1].contains("capture_cursor=0") && w[1].contains("display_border=0") && w[1].ends_with(",hwdownload,format=bgra"), &format!("{w:?}"));
     let d = grab_args(0, "dda", false, Some(&src));
@@ -904,6 +971,7 @@ fn run_self_test(r: &mut Report) {
         let rgb: Vec<u8> = solid.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
         let made = file(&solid);
         r.check("edit: every pixel of a solid picture is kept, without a see-through part", read(&made) == Some((png::ColorType::Rgb, rgb)), "");
+        r.check("copy: only a see-through picture is also offered as a PNG", Edited::pixels(w, h, clear.clone()).is_ok_and(|e| e.see_through()) && !Edited::pixels(w, h, solid.clone()).is_ok_and(|e| e.see_through()), "");
         r.check("edit: a see-through picture keeps that", read(&file(&clear)) == Some((png::ColorType::Rgba, clear.clone())), "");
         let chunk = |name: &[u8]| made.windows(4).any(|x| x == name);
         r.check("edit: nothing but the picture is in the file", !chunk(b"tEXt") && !chunk(b"iTXt") && !chunk(b"zTXt") && !chunk(b"eXIf") && !chunk(b"tIME"), "");
@@ -917,20 +985,28 @@ fn run_self_test(r: &mut Report) {
         Some(orig) => {
             let png = Edited::File(fs::read(&blue).unwrap_or_default());
             let before = core.lib.lock().unwrap().clips.len();
-            let copy = save_edit(&core, &orig.id, &png, false, true);
+            let copy = save_edit(&core, &orig.id, &png, false, "");
             r.check("edit: Save makes \"<title> (edited)\" beside the original, tagged edit", copy.as_ref().is_ok_and(|m| m.path.ends_with("My clip 0-01 (edited).png") && Path::new(&m.path).parent() == Path::new(&orig.path).parent() && m.kind == KIND && m.made == vec!["edit".to_string()] && m.title == "My clip 0-01 (edited)" && m.game == "Test Game" && m.folder == "Test Game" && m.width == 160 && m.height == 90), &format!("{copy:?}"));
             r.check("edit: the original stays as it was", Path::new(&orig.path).is_file() && core.lib.lock().unwrap().clips.len() == before + 1 && core.lib.lock().unwrap().get(&orig.id).is_some(), "");
             if let Ok(c) = &copy {
-                let again = save_edit(&core, &c.id, &png, false, true);
+                let again = save_edit(&core, &c.id, &png, false, "");
                 r.check("edit: editing the edited copy again is not \"(edited) (edited)\"", again.as_ref().is_ok_and(|m| m.title == "My clip 0-01 (edited)" && m.path.ends_with("My clip 0-01 (edited) (2).png")), &format!("{again:?}"));
             }
-            r.check("edit: a picture that did not arrive whole is refused", save_edit(&core, &orig.id, &Edited::File(b"hello".to_vec()), false, true).is_err(), "");
-            r.check("edit: a clip is not a screenshot", save_edit(&core, &clip_id, &png, false, true).is_err(), "");
+            let at = Path::new(&orig.path);
+            let draft = crate::shotstore::draft(&orig.id, "", at, b"{\"doc\":1}").unwrap_or_default();
+            let flat = save_edit(&core, &orig.id, &png, false, "");
+            let waits = crate::shotstore::open(&orig.id, at).is_ok_and(|k| k.is_some_and(|k| k.draft));
+            r.check("edit: a picture without layers leaves the draft alone", waits && flat.is_ok_and(|m| !crate::shotstore::has_edit(&m.id)), "");
+            let layered = save_edit(&core, &orig.id, &png, false, &draft);
+            let gone = crate::shotstore::open(&orig.id, at).is_ok_and(|k| k.is_none());
+            r.check("edit: a saved copy takes the layers along, and the draft goes", gone && layered.is_ok_and(|m| crate::shotstore::open(&m.id, Path::new(&m.path)).is_ok_and(|k| k.is_some_and(|k| !k.draft && !k.changed && k.doc == "{\"doc\":1}"))), &draft);
+            r.check("edit: a picture that did not arrive whole is refused", save_edit(&core, &orig.id, &Edited::File(b"hello".to_vec()), false, "").is_err(), "");
+            r.check("edit: a clip is not a screenshot", save_edit(&core, &clip_id, &png, false, "").is_err(), "");
             r.check("copy: the edited picture, clipboard off", copy_edit(&core, &png, "My clip").is_ok() && util::tmp_dir().join("shot-copy").join("My clip (edited).png").is_file(), "");
             // Replace: the trash crate needs a desktop's Recycle Bin, which a test container may not have.
             if std::env::var_os("GLINT_TEST_TRASH").is_some() || cfg!(windows) {
                 let n = core.lib.lock().unwrap().clips.len();
-                let rep = save_edit(&core, &orig.id, &png, true, true);
+                let rep = save_edit(&core, &orig.id, &png, true, "");
                 r.check("edit: Replace puts the new picture in place of the original, same entry", rep.as_ref().is_ok_and(|m| m.path.ends_with("My clip 0-01.png") && m.title == orig.title && m.created == orig.created && m.made == vec!["edit".to_string()] && m.width == 160) && core.lib.lock().unwrap().clips.len() == n && core.lib.lock().unwrap().get(&orig.id).is_none() && !Path::new(&orig.path).exists(), &format!("{rep:?}"));
             }
         }

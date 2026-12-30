@@ -153,11 +153,11 @@ const fail = (e) => {
   flash(t(text), true);
 };
 
-function ask(message, okLabel) {
+function ask(message, okLabel, noLabel = t("Cancel")) {
   return new Promise((resolve) => {
     okLabel = okLabel || t("OK");
     const el = $("#confirm");
-    el.innerHTML = `<div class="confirm-box"><p>${esc(message)}</p><div class="confirm-row"><button class="btn" data-c="no">${t("Cancel")}</button><button class="btn solid-danger" data-c="yes">${esc(okLabel)}</button></div></div>`;
+    el.innerHTML = `<div class="confirm-box"><p>${esc(message)}</p><div class="confirm-row"><button class="btn" data-c="no">${esc(noLabel)}</button><button class="btn solid-danger" data-c="yes">${esc(okLabel)}</button></div></div>`;
     el.hidden = false;
     const done = (yes) => { el.hidden = true; el.innerHTML = ""; el.onclick = null; askKey = null; resolve(yes); };
     askKey = (e) => { if (e.code === "Enter" || e.code === "NumpadEnter") done(true); else if (e.code === "Escape") done(false); };
@@ -380,6 +380,7 @@ S.gamesOpen = uiPref("glint.gameChipsOpen", false);
 S.folderChipsOpen = uiPref("glint.folderChipsOpen", false);
 S.filtersOpen = uiPref("glint.filtersOpen", false);
 
+const PRESSABLE = "button, a, summary, label, select, input[type=range], [role=button], [data-hold]";
 let pressEl = null;
 let renderOwed = false;
 let navPressAt = -1e9;
@@ -406,7 +407,7 @@ const keepHtml = (sel) => ({
   },
 });
 document.addEventListener("pointerdown", (e) => {
-  pressEl = e.button === 0 ? e.target.closest?.("button, a, summary, label, select, [role=button], [data-hold]") || null : null;
+  pressEl = e.button === 0 ? e.target.closest?.(PRESSABLE) || null : null;
 }, true);
 {
   const pressEnd = () => {

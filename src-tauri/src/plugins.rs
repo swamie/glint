@@ -456,6 +456,8 @@ pub fn plugin_install(app: AppHandle, id: String, code: Option<String>) -> Resul
                 // The list and the files are published together, but a cache may hand out one before the other.
                 return Err("The download does not match the marketplace's checksum, so it was not installed. If the plugin was just updated, try again in a few minutes.".into());
             }
+            // The checksum read it from memory. A power cut soon after would leave a file of zeros.
+            util::flush_file(&dest).map_err(|e| format!("Could not write the plugin's files: {e}"))?;
             done += f.size;
             progress(5.0 + 85.0 * done as f32 / total.max(1) as f32);
         }
@@ -467,7 +469,7 @@ pub fn plugin_install(app: AppHandle, id: String, code: Option<String>) -> Resul
         if listing.locked {
             receipt["code"] = json!(code);
         }
-        fs::write(fresh.join(RECEIPT), receipt.to_string()).map_err(|e| format!("Could not write the plugin's files: {e}"))?;
+        fs::write(fresh.join(RECEIPT), receipt.to_string()).and_then(|_| util::flush_file(&fresh.join(RECEIPT))).map_err(|e| format!("Could not write the plugin's files: {e}"))?;
 
         let target = plugins_dir().join(&id);
         let was_off = target.join("disabled").exists();
@@ -1386,7 +1388,12 @@ pub fn plugin_proc_start(core: St, plugin: String, name: String, args: Vec<Strin
 /// Start a plugin's live stream (live.rs): `spec` is { send, feed, source, audio }.
 #[tauri::command(async)]
 pub fn plugin_live_start(core: St, plugin: String, name: String, spec: Value, quiet: Option<bool>) -> Result<Value, String> {
-    crate::live::start(core.inner(), &plugin, &name, spec, quiet.unwrap_or(false)).map(|p| p.json())
+    let quiet = quiet.unwrap_or(false);
+    let started = crate::live::start(core.inner(), &plugin, &name, spec, quiet);
+    if started.is_err() && !quiet {
+        crate::recend::by_itself(&core.settings());
+    }
+    started.map(|p| p.json())
 }
 
 /// Change a running live stream: `spec` holds what changes ({ audio }, { source }, { feed }).
@@ -1467,7 +1474,15 @@ pub fn plugin_proc_status(plugin: String, name: String) -> Value {
     proc_get(&plugin, &name).map(|p| p.json()).unwrap_or_else(|| json!({ "plugin": plugin, "name": name, "running": false, "pid": 0, "started": 0, "error": "", "code": null, "log": [] }))
 }
 
+/// Whether a keybind's action lasts while its key is held (push to talk).
+pub fn is_held(action: &str) -> bool {
+    let mut parts = action.splitn(3, ':');
+    let (Some("plugin"), Some(id), Some(act)) = (parts.next(), parts.next(), parts.next()) else { return false };
+    installed().iter().any(|p| p.manifest.id == id && p.manifest.actions.iter().any(|a| a.id == act && a.hold))
+}
+
 pub fn fire(core: &Arc<Core>, action: &str) {
+    let at = util::now_secs();
     let mut parts = action.splitn(3, ':');
     let (_, Some(id), Some(act)) = (parts.next(), parts.next(), parts.next()) else { return };
     let Some(p) = installed().into_iter().find(|p| p.manifest.id == id) else {
@@ -1484,7 +1499,10 @@ pub fn fire(core: &Arc<Core>, action: &str) {
             if saved["live"].is_object() {
                 match crate::live::start(core, id, &def.process, saved["live"].clone(), false) {
                     Ok(_) => core.toast(if def.started.is_empty() { &p.manifest.name } else { &def.started }, ""),
-                    Err(e) => core.toast(&p.manifest.name, &e),
+                    Err(e) => {
+                        crate::recend::by_itself(&s);
+                        core.toast(&p.manifest.name, &e);
+                    }
                 }
             } else if args.is_empty() {
                 core.toast(&p.manifest.name, crate::lang::tr(&s.language, "Open Glint and set it up first"));
@@ -1496,15 +1514,16 @@ pub fn fire(core: &Arc<Core>, action: &str) {
             }
         }
     }
-    deliver(core, json!({ "plugin": id, "action": act }), def.process.is_empty());
+    deliver(core, json!({ "plugin": id, "action": act, "at": at }), def.process.is_empty());
 }
 
 pub fn fire_up(core: &Arc<Core>, action: &str) {
+    let at = util::now_secs();
     let mut parts = action.splitn(3, ':');
     let (_, Some(id), Some(act)) = (parts.next(), parts.next(), parts.next()) else { return };
     let Some(p) = installed().into_iter().find(|p| p.manifest.id == id) else { return };
     if p.manifest.actions.iter().any(|a| a.id == act && a.hold) {
-        deliver(core, json!({ "plugin": id, "action": act, "up": true }), true);
+        deliver(core, json!({ "plugin": id, "action": act, "up": true, "at": at }), true);
     }
 }
 

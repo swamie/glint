@@ -282,7 +282,7 @@ pub fn self_test(report_path: &str) {
         lines.push(format!("{} {name}{}", if ok { "PASS" } else { "FAIL" }, if detail.is_empty() { String::new() } else { format!("  [{detail}]") }));
     };
     check("page: only Glint's own page is handed the memory", ["http://tauri.localhost/", "http://tauri.localhost/index.html#stream", "https://tauri.localhost/"].iter().all(|u| own_page(u)) && !["http://tauri.localhost.example.com/", "http://example.com/?http://tauri.localhost/", "http://asset.localhost/x.html", "http://tauri.localhost:81/", "http://a@tauri.localhost/", "about:blank", "blob:http://tauri.localhost/1", "file:///C:/x.html", ""].iter().any(|u| own_page(u)), String::new());
-    let far = win::MonitorSource { name: "DISPLAY3".into(), hmonitor: 3, dxgi_output: Some(0), dxgi_adapter: Some(1) };
+    let far = win::MonitorSource { name: "DISPLAY3".into(), hmonitor: 3, dxgi_output: Some(0), dxgi_adapter: Some(1), turned: 0 };
     let spec = pvrun::plan(&Want { monitor: 2, fps: 60, w: 1280, h: 720 }, &Around::default());
     let line = crate::recorder::retarget(pvrun::args(&spec), 2, Some(&far)).join(" ");
     check("args: a monitor on the second graphics card is captured there", line.contains("-init_hw_device d3d11va=glintdda:1 -filter_hw_device glintdda -filter_complex ddagrab=output_idx=0:"), line.clone());
