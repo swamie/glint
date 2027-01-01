@@ -116,6 +116,7 @@ mod util {
     }
     pub fn log(m: &str) { if std::env::var("VERBOSE").is_ok() { eprintln!("log: {m}") } }
     pub fn hidden_cmd(p: &Path) -> Command { Command::new(p) }
+    pub fn hidden_cmd_low(p: &Path) -> Command { Command::new(p) }
     pub fn hidden_cmd_export(p: &Path) -> Command { Command::new(p) }
     pub fn track_child(_: &Child) {}
     pub fn child_is_tracked(_: &Child) -> bool { true }
