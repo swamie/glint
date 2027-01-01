@@ -55,6 +55,8 @@ const ED_DRIFT = 0.08;
 const ED_GAIN_STEP = 0.1;
 const ED_ZOOM_STEP = 1.5;
 const ED_THUMBS = 30;
+/** In steps: each number is made by ffmpeg once, and every clip that is added changes the project's length. */
+const edThumbCount = (secs, total) => { const want = Math.max((ED_THUMBS * secs) / Math.max(1e-6, total), secs / 20); return [4, 8, 15].find((n) => want <= n) || ED_THUMBS; };
 const ED_LOAD_TIMEOUT = 15000;
 const ED_HEAL_MAX = 10;
 const ED_HEAL_WINDOW_MS = 20000;
@@ -1071,6 +1073,7 @@ function mountPlayer(root, c) {
   const aftNow = () => (aft.run ? aft.at + ((performance.now() - aft.t0) / 1000) * (aft.rate ??= aftRate()) : aft.at);
   const aftRebase = () => { if (aft && aft.run && aft.rate !== undefined && aft.rate !== aftRate()) aft = { at: aftNow(), run: true, t0: performance.now(), rate: aftRate() }; };
   function setAft(sec, run) {
+    unroll();
     aft = { at: sec, run: !!run, t0: performance.now() };
     if (!v.paused) v.pause();
     aftTick();
@@ -1139,11 +1142,13 @@ function mountPlayer(root, c) {
   };
   window.addEventListener("glint-preview", onCopy);
   function holdFrame() {
-    if (v.readyState < 2 || !v.videoWidth) return;
+    // The canvas holds its own last picture, with the zoom (`P.waits`).
+    if (v.readyState < 2 || !v.videoWidth || box.classList.contains("cv-on")) return;
     const W = v.offsetWidth, H = v.offsetHeight;
     if (!W || !H) return;
     Object.assign(hold.style, { left: `${v.offsetLeft}px`, top: `${v.offsetTop}px`, width: `${W}px`, height: `${H}px` });
     const dpr = window.devicePixelRatio || 1;
+    hold.style.filter = v.style.filter;
     hold.width = Math.round(W * dpr);
     hold.height = Math.round(H * dpr);
     const g = hold.getContext("2d"), k = Math.min(hold.width / v.videoWidth, hold.height / v.videoHeight);
@@ -1164,6 +1169,7 @@ function mountPlayer(root, c) {
     vpendTimer = setTimeout(() => vDone(true), 4000);
   }
   let vpendTimer = 0;
+  P.waits = () => !!vpend || heal.busy;
   function vDone(failed) {
     clearTimeout(vpendTimer);
     if (!vpend) return;
@@ -1177,7 +1183,12 @@ function mountPlayer(root, c) {
     else if (!v.paused) v.pause();
     state();
     if (P.editing) output(true);
+    if (failed) redraw();
+    // After the other listeners, so that this picture is on the screen first.
+    if (seekWait && !seekLater) seekLater = setTimeout(() => { seekLater = 0; seekTake(); }, 0);
   }
+  /** The canvas kept its last picture while this video was loading. */
+  function redraw() { for (const fn of swapFns.slice()) { try { fn(v, v); } catch (e) { console.error("Glint: a video swap listener failed", e); } } }
   let lateSeek = null;
   if (VS) {
     for (const x of vids) {
@@ -1225,7 +1236,7 @@ function mountPlayer(root, c) {
     if (!force && t0 - sbAt < 150) return;
     sbAt = t0;
     const j = nextJump(m);
-    if (!j) return;
+    if (!j) return unroll();
     const { k, local } = fileOf(j.s);
     if (VS && (!VS[k] || VS[k].missing)) return;
     if (sb && sb.k === k && Math.abs(sb.local - local) < 1e-3) return;
@@ -1235,6 +1246,26 @@ function mountPlayer(root, c) {
     if (!w.paused) w.pause();
     if (w.getAttribute("src") !== url && w.src !== url) w.src = url;
     else if (w.readyState >= 1) w.currentTime = local;
+  }
+  /* A video shows its first new picture some 60 ms after play(), and every cut stood still for that long. So the next
+   * clip starts that much before the cut, out of sight; how much is measured at each cut (`lead`, seconds). */
+  let lead = 0.05;
+  const LEAD_MAX = 0.15;
+  function rollStandby(m, p, left) {
+    if (!sb || !sb.ready || sb.roll || left > lead || w.seeking || w.readyState < 3) return;
+    const j = nextJump(m), q = j && emParts(m)[emPartAt(m, j.at)], f = j && fileOf(j.s);
+    if (!q || q.vel || p.vel || (q.speed || 1) !== (p.speed || 1) || f.k !== sb.k || Math.abs(f.local - sb.local) > 0.02) return;
+    // A piece that could be over before its cut would stop at its end, and start again from the front of the file.
+    const room = 2 * LEAD_MAX * Math.max(1, v.playbackRate) + 0.05;
+    if (q.len * (q.speed || 1) < room || !(w.duration - sb.local > room)) return;
+    sb.roll = performance.now();
+    w.playbackRate = v.playbackRate;
+    w.play().catch(() => {});
+  }
+  function unroll() {
+    if (!sb?.roll) return;
+    w.pause();
+    sb = null;
   }
   for (const x of vids) {
     x.addEventListener("loadedmetadata", () => { if (x === w && sb) w.currentTime = sb.local; });
@@ -1296,6 +1327,7 @@ function mountPlayer(root, c) {
       state();
       if (P.editing) { syncAudio(true); drift(); }
       paint();
+      redraw();
     };
     const onMeta = () => { x.currentTime = heal.at; };
     const onSeeked = () => { if (!x.seeking) done(); };
@@ -1329,11 +1361,11 @@ function mountPlayer(root, c) {
     setTimeout(() => { if (!dead && x === v && x.error) healVideo(x); }, 0);
   });
   function swapTo(at, m, run = playing()) {
-    if (!P.gapless || !sb || !sb.ready || dead || w.readyState < 2 || w.seeking) return false;
+    if (!P.gapless || !sb || !sb.ready || dead || w.readyState < 2 || w.seeking || w.ended) { unroll(); return false; }
     const { k, local } = fileOf(emToSrc(m, at));
-    if (sb.k !== k || Math.abs(sb.local - local) > 0.02) return false;
-    if (!w.paused || Math.abs(w.currentTime - sb.local) > 0.05) { sb = null; if (!w.paused) w.pause(); return false; }
-    const old = v, t0 = cutWatch?.last ?? performance.now();
+    if (sb.k !== k || Math.abs(sb.local - local) > 0.02) { unroll(); return false; }
+    if (sb.roll ? w.currentTime < sb.local - 0.05 || w.currentTime > sb.local + 2 * LEAD_MAX * Math.max(1, v.playbackRate) : !w.paused || Math.abs(w.currentTime - sb.local) > 0.05) { sb = null; if (!w.paused) w.pause(); return false; }
+    const old = v, t0 = cutWatch?.last ?? performance.now(), rolled = !!sb.roll, seen = sb.seen;
     v = w;
     w = old;
     P.v = v;
@@ -1353,7 +1385,8 @@ function mountPlayer(root, c) {
     old.pause();
     output(true);
     for (const fn of swapFns.slice()) { try { fn(v, old); } catch (e) { console.error("Glint: a video swap listener failed", e); } }
-    cutWatch = { how: "swap", t0, el: v };
+    cutWatch = { how: "swap", t0, el: v, local, rolled };
+    if (seen !== undefined) cutShown(performance.now(), seen);
     state();
     prepStandby(true);
     return true;
@@ -1369,9 +1402,7 @@ function mountPlayer(root, c) {
     const step = shownFrame && shownFrame.el === x && meta.mediaTime > shownFrame.media ? Math.min(0.5, meta.mediaTime - shownFrame.media) : 0;
     shownFrame = { el: x, src, media: meta.mediaTime, at: now, step };
     if (cutWatch && cutWatch.el === x && cutWatch.first === undefined) {
-      cutWatch.first = now;
-      P.cutLog.push({ how: cutWatch.how, gapMs: Math.round(now - cutWatch.t0) });
-      if (P.cutLog.length > 50) P.cutLog.shift();
+      cutShown(now, meta.mediaTime);
     }
     if (cutWatch) cutWatch.last = now;
     else cutWatch = { last: now, first: 0 };
@@ -1379,10 +1410,22 @@ function mountPlayer(root, c) {
     const p = m && P.editing && !aft && !vpend && !x.paused ? playPart(m) : null;
     if (p) {
       const end = p.src + p.len * (p.speed || 1), st = frameStep();
+      rollStandby(m, p, (end - src) / Math.max(0.0625, x.playbackRate));
       if (src + st * 0.5 >= end - 1e-4) cutNow(p);
       else if (src + st * 1.5 >= end - 1e-4 && nextJump(m)) pendingCut = { i: p.i, el: x, due: meta.expectedDisplayTime + (st / Math.max(0.0625, x.playbackRate)) * 1000 };
     }
     if (P.editing) applyColor();
+  }
+  /** The first picture after a cut: how long the one before it stood, and how far into the clip it is. */
+  function cutShown(now, media) {
+    const c = cutWatch, gap = (now - c.t0) / 1000, skip = media - c.local;
+    c.first = now;
+    if (c.how === "swap") {
+      const rate = Math.max(0.0625, v.playbackRate), step = frameStep() / rate, late = gap - step, ahead = skip / rate - step;
+      lead = clamp(c.rolled ? lead + (ahead > step / 2 ? -ahead : Math.max(0, late)) / 2 : late, 0, LEAD_MAX);
+    }
+    P.cutLog.push({ how: c.how, gapMs: Math.round(gap * 1000), ...(c.rolled ? { skipMs: Math.round(skip * 1000) } : {}) });
+    if (P.cutLog.length > 50) P.cutLog.shift();
   }
   let pendingCut = null;
   function cutDue(ts) {
@@ -1405,7 +1448,7 @@ function mountPlayer(root, c) {
   }
   for (const x of vids) {
     if (typeof x.requestVideoFrameCallback !== "function") continue;
-    const cb = (_, meta) => { if (dead) return; x.requestVideoFrameCallback(cb); if (x === v) onShownFrame(x, meta); };
+    const cb = (_, meta) => { if (dead) return; x.requestVideoFrameCallback(cb); if (x === v) onShownFrame(x, meta); else if (sb?.roll) sb.seen = meta.mediaTime; };
     x.requestVideoFrameCallback(cb);
   }
   function lookNow() {
@@ -1437,6 +1480,7 @@ function mountPlayer(root, c) {
   }
   function setTl(sec) {
     const m = pm();
+    unroll();
     frzLast = null;
     syncGo = null;
     seekWait = null;
@@ -1459,8 +1503,10 @@ function mountPlayer(root, c) {
    * seek that is replaced before it lands shows no picture. So one seek at a time: while one is under way the newest place waits
    * (`seekWait`; the playhead, the bar and the clock already stand there, see tlNow) and is taken the moment the seek
    * lands, so every seek ends in a picture. A seek that never reports back does not hold the next one (the timer). */
-  let seekWait = null, seekWaitTimer = 0;
+  let seekWait = null, seekWaitTimer = 0, seekLater = 0;
   function seekSoon(at, run, model) {
+    // A clip that is still loading comes first too: each new place would start its loading again, and none would show.
+    if (!aft && vpend) { vpend.play = !!run; seekWait = { at, model }; return; }
     if (!aft && !vpend && v.seeking && v.readyState >= 1 && !v.error) {
       const fresh = !seekWait;
       seekWait = { at, model };
@@ -1474,10 +1520,13 @@ function mountPlayer(root, c) {
     clearTimeout(seekWaitTimer);
     if (!g || dead) { seekWait = null; return; }
     seekWait = null;
-    if (g.model && ed()) go(g.at, playing()); else setTl(g.at);
+    const m = ed(), end = m ? m.duration : dur();
+    // An edit while the clip was loading may have made the project shorter.
+    const at = g.at <= end ? g.at : m ? edLand(m, end, false, frame) : end;
+    if (g.model && m) go(at, playing()); else setTl(at);
     paint();
   }
-  for (const x of vids) x.addEventListener("seeked", () => { if (seekWait && x === v && !v.seeking) seekTake(); });
+  for (const x of vids) x.addEventListener("seeked", () => { if (seekWait && x === v && !v.seeking && !seekLater) seekTake(); });
   function go(sec, run) {
     setTl(sec);
     if (aft) {
@@ -1737,7 +1786,8 @@ function mountPlayer(root, c) {
     else if (n - vAdv.at >= 250) vAdv.on = false;
     return vAdv.on;
   }
-  function syncAudio(hard) {
+  function syncAudio(hard) { emHold(() => syncNow(hard)); }
+  function syncNow(hard) {
     const m = ed(), src = v.currentTime, now = tlNow(), run = aft ? aft.run : !v.paused && !v.ended && (v.readyState >= 3 || vMoving());
     const endCut = !aft && !vpend && v.ended && !!m?.parts && (() => { const p = playPart(m); return !!p && (afterPart(m, p) !== null || emTail(m) > EM_EPS); })();
     const intent = !aft && (vpend ? !!vpend.play : (!v.paused && !v.ended) || endCut);
@@ -1978,10 +2028,13 @@ function mountPlayer(root, c) {
   P.uiDue = uiDue;
 
   const paintShown = {};
-  function paint(ui = true) {
+  /** What the pieces of the project work out to is worked out once for all of it. */
+  function paint(ui) { emHold(() => paintNow(ui)); }
+  function paintNow(ui = true) {
     if (dead) return;
     P.tl?.wake();
     if (!v.paused && !v.error) heal.seenRun = performance.now();
+    if ((!playing() && !v.ended) || performance.now() - (sb?.roll || Infinity) > 500) unroll();
     guard(tlNow());
     applyRate();
     if (playing()) prepStandby(false);
@@ -2103,13 +2156,15 @@ function mountPlayer(root, c) {
     v.play().catch((e) => console.warn("Glint: play() was refused", e));
   };
   P.stop = () => {
+    unroll();
     if (aft && aft.run) { aftStop(); aftTick(); }
     if (vpend) vpend.play = false;
     if (!v.paused) v.pause();
     state();
     if (P.editing) { syncAudio(false); drift(); }
   };
-  P.seek = (sec, back = false, raw = false) => {
+  P.seek = (sec, back = false, raw = false) => emHold(() => seekTo(sec, back, raw));
+  function seekTo(sec, back, raw) {
     const m = ed(), run = playing(), wasAft = !!aft;
     if (m && Number.isFinite(sec) && (sec > m.duration + EM_EPS || (!back && !raw && emTail(m) > EM_EPS && emPlayable(m, clamp(sec, 0, m.duration)) === null))) {
       const E = emEnd(m), at = clamp(sec, m.duration, E + Math.max(10, E / 3));
@@ -2129,7 +2184,7 @@ function mountPlayer(root, c) {
     if (wasAft && !aft) state();
     paint();
     wake();
-  };
+  }
   // A video dead after a decode error (see healVideo) is loaded again by the next play or seek, from where that
   // put it (setting currentTime still moves it after the error) and playing or standing as asked.
   for (const k of ["toggle", "seek"]) {
@@ -2661,6 +2716,8 @@ function mountPlayer(root, c) {
   }
 
   const srcWaves = new Map();
+  /** Kept while the project is open: a clip that is added changes nothing for the others. */
+  const srcThumbs = new Map();
   const waveAsked = new Set();
   function joinWaves(m) {
     if (dead || P.model !== m) return;
@@ -2677,6 +2734,9 @@ function mountPlayer(root, c) {
       tl((h) => h.setWaveform(row.id, wave));
     }
   }
+  let joinTimer = 0;
+  /** Each time the sound of the whole project is put together, so clips that arrive one after another share it. */
+  function joinSoon(m) { joinTimer ||= setTimeout(() => { joinTimer = 0; joinWaves(m); }, 120); }
   function waveOf(s, m, stale) {
     if (!extrasAsked || s.missing || s.blank || !Array.isArray(s.tracks) || waveAsked.has(s.k)) return;
     waveAsked.add(s.k);
@@ -2684,7 +2744,7 @@ function mountPlayer(root, c) {
       const list = await invoke("editor_waveforms", { id: s.clip });
       if (stale()) return;
       srcWaves.set(s.k, Array.isArray(list) ? list : []);
-      joinWaves(m);
+      joinSoon(m);
     }, stale);
   }
   function fetchExtrasVirtual() {
@@ -2692,14 +2752,19 @@ function mountPlayer(root, c) {
     for (const s of VS) waveOf(s, m, stale);
     const tg = ++thumbGen, tStale = () => stale() || tg !== thumbGen;
     const list = VS.slice(), total = dur();
-    const counts = list.map((s) => Math.max(1, Math.round((ED_THUMBS * s.duration) / Math.max(1e-6, total))));
-    const parts = list.map((s, k) => Array(counts[k]).fill(""));
-    const show = () => { if (!tStale()) { P.thumbs = parts.flat(); tl((h) => h.setThumbs(P.thumbs)); } };
+    // Until its own pictures are made, a clip shows the one it has in the library.
+    const show = () => {
+      const lib = new Map((S.clips || []).map((x) => [x.id, x.thumb]));
+      P.thumbs = list.map((s) => { const one = !s.missing && !s.blank && (lib.get(s.clip) || s.thumb); return { at: s.start, len: s.duration, urls: srcThumbs.get(s.clip)?.urls || (one ? [fileSrc(one)] : []) }; });
+      tl((h) => h.setThumbs(P.thumbs));
+    };
+    show();
     for (const s of list) {
-      if (s.missing || s.blank) continue;
+      const count = edThumbCount(s.duration, total);
+      if (s.missing || s.blank || srcThumbs.get(s.clip)?.count === count) continue;
       bgAdd("thumbs", s, async () => {
-        const k = list.indexOf(s), p = await invoke("editor_thumbs", { id: s.clip, count: counts[k] }).catch(() => null);
-        if (!tStale() && Array.isArray(p)) { parts[k] = p.map(fileSrc); show(); }
+        const p = await invoke("editor_thumbs", { id: s.clip, count }).catch(() => null);
+        if (!tStale() && Array.isArray(p)) { srcThumbs.set(s.clip, { count, urls: p.map(fileSrc) }); show(); }
       }, tStale);
     }
   }
@@ -2720,11 +2785,16 @@ function mountPlayer(root, c) {
     const em0 = ed();
     emHoldStill(em0, () => {
       pendingCut = null;
+      unroll();
       if (em0) {
         const now = tlNow();
         if (!aft && noVid(em0, now)) setAft(now, playing());
         else if (aft && now < em0.duration - EM_EPS && !noVid(em0, now)) goFree(now, playing());
         else if (!aft && !vpend && em0.parts && !noVid(em0, now) && Math.abs(emToSrc(em0, now) - vNow()) > 0.05) goFree(edLand(em0, now, false, frame), playing());
+        else if (!aft && vpend && !seekWait && em0.parts && !noVid(em0, now)) {
+          const at = edLand(em0, now, false, frame), src = emToSrc(em0, at);
+          if (fileOf(src).k !== vpend.k || Math.abs(src - vNow()) > 0.05) go(at, playing());
+        }
       }
       syncRows();
       applyRate();

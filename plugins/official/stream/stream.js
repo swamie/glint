@@ -1312,7 +1312,7 @@ function infoBind(c) {
     const item = e.target.closest && e.target.closest(".st-cat-i");
     if (item && catOpen) { e.preventDefault(); return catPick(item); }
     if (catOpen && !e.target.closest(".st-cat")) catClose();
-    if (menuOpen && !e.target.closest(".st-pv-top, .st-pv-menu")) { menuOpen = ""; c.render(); }
+    if (menuOpen && !e.target.closest(".st-pv-top, .st-pv-menu, .dd-list")) { menuOpen = ""; c.render(); }
   });
 }
 

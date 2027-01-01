@@ -48,7 +48,8 @@ const systems = {
       }));
       const name = `${system}, ${lang}`;
       if (windows) {
-        check(`${name}: the size and the way past the warning are beside the button`, /1[.,]2 MB/.test(hero.text) && /120 MB/.test(hero.text) && /Run anyway|실행을|Εκτέλεση οπωσδήποτε/.test(hero.text) && hero.links.includes(EXE) && hero.links.includes(STORE) && hero.links.every((l) => l === EXE || l === STORE) && !hero.copy);
+        check(`${name}: Glint is free and open source, with the installer and the Store beside it`, /Free and open source|무료 오픈 소스|Δωρεάν και ανοιχτού κώδικα/.test(hero.text) && !/MB/.test(hero.text) && hero.links.includes(EXE) && hero.links.includes(STORE), hero.text.slice(0, 200));
+        check(`${name}: the way past Windows' warning is in the steps`, /Run anyway|실행을|Εκτέλεση/.test(await page.textContent(".steps")));
       } else {
         check(`${name}: says that Glint runs on Windows and offers no .exe`, /Windows 10/.test(hero.text) && hero.copy && !hero.links.some((l) => l.endsWith(".exe")), hero.links.join(" "));
         await page.click("[data-copy]");
@@ -56,6 +57,7 @@ const systems = {
         check(`${name}: the button copies the address of the site`, (await page.evaluate(() => navigator.clipboard.readText())) === "https://glintclip.com/");
       }
       check(`${name}: nothing is wider than the window, no errors, no other server than GitHub's version number`, !hero.wide && !errors.length && [...elsewhere].every((h) => h === "api.github.com"), [...errors, ...elsewhere].join("; "));
+      if (opts.viewport.width < 500) check(`${name}: each feature's picture is as wide as its text`, await page.evaluate(() => [...document.querySelectorAll(".feat")].every((f) => f.querySelector(".shot").offsetWidth === f.offsetWidth)));
       if (SHOTS && (lang === "en" || system === "phone" || system === "windows")) await page.screenshot({ path: path.join(SHOTS, `after-${system.replace(/\W+/g, "-")}-${lang}.png`) });
       await context.close();
     }

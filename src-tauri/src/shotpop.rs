@@ -35,12 +35,14 @@ pub fn show(core: &Arc<Core>, meta: &ClipMeta) {
     }
     *SHOWN.lock().unwrap() = Some(meta.clone());
     let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
+    let one = crate::app::one_opens();
     if let Some(old) = app.get_webview_window(WINDOW) {
         let _ = old.eval("location.reload()");
     } else if let Err(e) = open(&app) {
         util::log(&format!("screenshot preview: could not be shown: {e}"));
         return;
     }
+    drop(one);
     std::thread::spawn(move || {
         std::thread::sleep(LONGEST);
         if TURN.load(Ordering::SeqCst) == turn {

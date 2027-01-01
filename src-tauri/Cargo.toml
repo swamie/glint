@@ -1,6 +1,6 @@
 [package]
 name = "glint"
-version = "2.7.8"
+version = "2.7.9"
 edition = "2021"
 description = "Offline instant-replay clipper"
 license = "GPL-3.0-or-later"

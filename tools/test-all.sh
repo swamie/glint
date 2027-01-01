@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 known=tools/known-failures.txt
 limit=300
 
-browser_1="keep-edits playback plugin-update transitions rotate record topbar"
+browser_1="keep-edits playback big-project plugin-update transitions rotate record topbar"
 browser_2="keep-plain theme-preset export-settings suggestions loop rename-title keylabel"
 browser_3="theme-sweep party text-mask theme window snap gametray dragout bug-report version-names sounds-page"
 browser_4="heal ov-panel plugin-code glow text-align-ui cancel-export tour canvas-transform replace fullscreen-popups store-ui changelog number-box viewer-header capture-page settings-pages update-ui plugin-hang pagelog theme-builder theme-upgrade"

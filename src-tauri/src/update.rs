@@ -937,6 +937,8 @@ mod tests {
 
     #[test]
     fn a_new_program_is_refused_only_when_it_does_not_start() {
+        // As in Glint: without it Windows shows a box about the broken program and waits for a click.
+        crate::session::quiet_errors();
         let dir = folder("start");
         let broken = dir.join("broken.exe");
         fs::write(&broken, "not a program").unwrap();

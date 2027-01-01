@@ -405,7 +405,7 @@ function cvMount(root, c, P) {
   }
 
   function draw() {
-    if (st.dead || !on() || (srcView() && !turned())) return;
+    if (st.dead || !on() || (srcView() && !turned()) || (P.waits && P.waits())) return;
     const C = cv(), s = src(), W = view.width, H = view.height;
     const ctx = view.getContext("2d");
     const tnow = performance.now();

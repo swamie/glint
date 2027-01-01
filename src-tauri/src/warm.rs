@@ -5,7 +5,7 @@ use crate::{core::Core, util};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller;
 
 const LOADS_WITHIN: Duration = Duration::from_secs(15);
@@ -54,6 +54,19 @@ pub fn going() -> bool {
 
 pub fn gone() {
     *state() = Is::Off;
+}
+
+/// Closes the window for good. Until it is gone it is still listed, and must not be taken for one that can be shown.
+pub fn drop_now(app: &AppHandle) {
+    let handle = app.clone();
+    // Windows end on the main thread, so there a listed one is alive and its end will be told.
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("main") else { return };
+        *state() = Is::Going;
+        if window.destroy().is_err() {
+            gone();
+        }
+    });
 }
 
 /// The waiting window is wanted, in sight or for a plugin's key: it is a normal window again.
@@ -115,7 +128,13 @@ pub fn keep(app: &AppHandle, core: &Arc<Core>, window: &WebviewWindow) -> bool {
     }
     let id = util::unix_ms();
     DRAWN.store(false, Ordering::SeqCst);
-    *state() = Is::Waiting(id);
+    {
+        let mut s = state();
+        if *s == Is::Going {
+            return true;
+        }
+        *s = Is::Waiting(id);
+    }
     if window.hide().is_err() || window.reload().is_err() {
         gone();
         return false;

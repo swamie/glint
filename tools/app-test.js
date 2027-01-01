@@ -1016,13 +1016,120 @@ async function theOtherCard() {
   }
 }
 
-const STEPS = [[1, theWindow], [10, theMemory], [2, theLibrary], [3, theViewer], [4, theEditor], [11, theMemoryAfterEditing], [13, theShotPreview], [12, theShotEditor], [6, theLibraryWindow], [5, theClosing], [7, theRecording], [8, theBuffer], [18, theRecordButton], [14, theStream], [40, theEvenPictures], [43, theOtherCard], [41, theNvidiaLab], [42, theOtherLab], [9, theExit]];
+/** Streamlabs' own site in the preview and in the stream's copy: a link nobody has, which Glint has to name once a test is asked for. */
+async function theWidgets() {
+  const src = { id: "wid", type: "web", label: "Alert box", url: `https://streamlabs.com/alert-box/v3/${"0".repeat(40)}`, pw: 800, ph: 600, css: "", x: 0, y: 0, w: 0.4, h: 0.4, crop: [0, 0, 0, 0], rot: 0, flip: false, opacity: 100, visible: true };
+  await page.run(`(async () => { const r = S.settings.plugins.recording; Object.assign(r, ${JSON.stringify({ source: "monitor", source_picked: true, scene_live: "g", scene_edit: "g", scenes: [{ id: "g", name: "G", sources: [{ id: "screen", type: "screen", x: 0, y: 0, w: 1, h: 1, visible: true }, src] }] })}); await invoke("save_settings", { settings: S.settings }); })()`);
+  await page.run("setTimeout(() => location.reload(), 50)");
+  await sleep(2500);
+  page = await attach("main window", isMain, 30e3);
+  await page.until("the plugins", 25e3, 'typeof PLUG !== "undefined" && PLUG.ready');
+  await page.run('goPage("p:recording:record")');
+  await page.until("the widget on the preview", 15e3, `!!document.querySelector(".st-stage iframe.st-webpg")`);
+  await sleep(6000);
+  await page.run(`PLUG.defs.get("recording").def.onAct("wid-test", Object.assign(document.createElement("button"), {}), PLUG.defs.get("recording").ctx)`);
+  const said = await page.until("Glint's word about it", 8000, `(document.querySelector("#flash")?.textContent || "").trim()`).catch(() => "");
+  check("48. the preview's copy of a widget answers", /no longer valid/.test(said), said);
+  await page.run(`invoke("web_source_open", { id: "wid", url: ${JSON.stringify(src.url)}, width: 800, height: 600, css: "" })`);
+  await sleep(6000);
+  const copy = await page.run('invoke("web_source_test", { id: "wid", ask: { event: { type: "follow", message: [{ name: "Glint" }] } } })');
+  check("48. and so does the stream's copy", copy === "dead", JSON.stringify(copy));
+  await page.run('invoke("web_source_close", { keep: [] })');
+}
+
+/** Asked for again and again while its window is being made, as a double click or a hotkey does. Two windows of one name break each other. */
+async function theOpenings() {
+  process.kill(app.pid); killed++;
+  await ended(app, 8000);
+  await sleep(1500);
+  app = start();
+  for (let i = 0; i < 10; i++) { await sleep(100); start(); }
+  page = await attach("main window", isMain, 40e3);
+  await sleep(6000);
+  const all = (await pages()).filter(isMain);
+  check("50. asked for ten times while it starts, Glint has one window", all.length === 1, `${all.length}`);
+  const each = [];
+  for (const [i, t] of all.entries()) each.push(await new Page(`window ${i + 1}`).open(t.webSocketDebuggerUrl));
+  if (each.length > 1) {
+    // Pages that do not answer: Glint then closes the window it knows.
+    for (const p of each) { await p.send("Debugger.enable"); await p.send("Debugger.pause"); }
+    await windowsClose();
+    await sleep(8000);
+    for (const p of each) await Promise.race([p.send("Debugger.disable"), sleep(2000)]).catch(() => {});
+  }
+  for (const [i, p] of each.entries()) {
+    const said = await Promise.race([p.run('invoke("get_state").then(() => "works", (e) => String(e))'), sleep(5000).then(() => "no answer")]).catch((e) => e.message);
+    check(`50. window ${i + 1} of ${each.length} works`, said === "works", said);
+  }
+  await page.until("the library", 20e3, "!!S.settings && S.clips.length > 0 && PLUG.ready");
+}
+
+/** A project as long as players make them: 1080p at 120 fps, clips of very different lengths, each zoomed. A white frame around every picture shows when the zoom is gone. */
+async function theBigProject() {
+  const dir = path.join(WORK, "Big"), LENS = [12, 2.5, 6, 3.1, 9], HUES = [0, 70, 140, 210, 280];
+  fs.mkdirSync(dir, { recursive: true });
+  const base = LENS.map((secs, i) => {
+    const f = path.join(dir, `base${i}.mp4`), args = (enc) => ["-f", "lavfi", "-i", `testsrc2=s=1920x1080:r=120:d=${secs}`, "-f", "lavfi", "-i", `sine=f=${300 + i * 90}:r=48000:d=${secs},volume=${QUIET * 8}`, "-vf", `hue=h=${HUES[i]},drawbox=0:0:1920:1080:white:60`, ...enc, "-g", "240", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", f];
+    try { ff(...args(["-c:v", "h264_nvenc", "-preset", "p4", "-b:v", "40M", "-maxrate", "60M"])); } catch { ff(...args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20"])); }
+    return f;
+  });
+  const many = (count, name) => Array.from({ length: count }, (_, k) => { const f = path.join(dir, `${name} ${String(k + 1).padStart(2, "0")}.mp4`); try { fs.linkSync(base[k % 5], f); } catch { fs.copyFileSync(base[k % 5], f); } return f; });
+  await page.run(`(() => { if (S.open) closeClip(); window.__made = 0; const Was = Image; window.Image = class extends Was { constructor(...a) { super(...a); __made++; } }; window.__long = []; new PerformanceObserver((l) => { for (const e of l.getEntries()) __long.push(e.duration); }).observe({ entryTypes: ["longtask"] }); })()`);
+  const make = async (name, files) => {
+    await page.run(`(async () => { if (S.open) closeClip(); await new Promise((r) => setTimeout(r, 600)); const p = await invoke("create_project", { name: ${JSON.stringify(name)} }); projUpsert(p); projOpen(p.id); })()`);
+    await page.until("the empty project", 15e3, "S.player && S.player.editing && !!S.player.model");
+    await page.run(`projDropClips(${JSON.stringify(files)})`);
+    await page.until(`${files.length} clips in the project`, 60e3, `S.player && S.player.sources && S.player.sources() && S.player.sources().filter((s) => !s.blank).length >= ${files.length} && !!S.player.model`);
+  };
+  const quiet = async () => { let was = -1, n = 0; const t = Date.now(); while (Date.now() - t < 90e3) { const now = await page.run("__made"); n = now === was ? n + 1 : 0; was = now; if (n >= 6) break; await sleep(500); } return (Date.now() - t) / 1000 - 3; };
+  const zoomAll = () => page.run(`S.player.edit("zoom", (m) => { m.canvas = zmNewCanvas({ w: 1920, h: 1080 }); for (const p of m.parts) if (!p.gap) p.zm = { z: 2, cx: 0.5, cy: 0.5 }; })`);
+  const tasks = () => page.run(`(() => { const l = __long.splice(0); return { n: l.length, sum: Math.round(l.reduce((a, b) => a + b, 0)), worst: Math.round(Math.max(0, ...l)) }; })()`);
+
+  await make("Small", many(7, "small"));
+  await quiet();
+  await zoomAll();
+  await sleep(500);
+  const out = await exported("51. a project of zoomed clips is exported", 7, 7, 120);
+  if (out && out.path) {
+    const edge = ffbytes(out.path, "crop=40:40:0:ih/2,scale=1:1:flags=area,format=gray"), white = [...edge].filter((v) => v > 215).length;
+    check("51. no frame of the export loses the zoom", edge.length > 1000 && white === 0, `${white} of ${edge.length} frames`);
+  }
+
+  await tasks();
+  await page.run("__made = 0");
+  await make("Big", many(50, "clip"));
+  const secs = await quiet(), load = await tasks();
+  note(`BIG opening 50 clips: pictures for ${secs.toFixed(1)} s, ${await page.run("__made")} loaded, page busy ${load.sum} ms in ${load.n} long tasks, worst ${load.worst} ms`);
+  await page.run("__made = 0");
+  for (const f of many(3, "late")) { await page.run(`projDropClips([${JSON.stringify(f)}])`); await sleep(2500); }
+  const late = await tasks();
+  note(`BIG three more, one by one: ${await page.run("__made")} pictures loaded, page busy ${late.sum} ms in ${late.n} long tasks, worst ${late.worst} ms`);
+  await zoomAll();
+  await sleep(1000); await tasks();
+  const run = await page.run(`(async () => {
+    const P = S.player, hold = document.querySelector(".e-hold"), gaps = [], q = () => [...document.querySelectorAll(".player video")].map((v) => v.getVideoPlaybackQuality()).reduce((a, x) => [a[0] + x.totalVideoFrames, a[1] + x.droppedVideoFrames], [0, 0]);
+    P.seek(0); await new Promise((r) => setTimeout(r, 1200)); P.cutLog.length = 0;
+    const a = q(), from = P.time(); let on = true, last = performance.now(), held = 0;
+    const f = () => { const n = performance.now(); gaps.push(n - last); last = n; if (hold && !hold.hidden) held++; if (on) requestAnimationFrame(f); };
+    P.toggle(); requestAnimationFrame(f); await new Promise((r) => setTimeout(r, 40000)); on = false; const b = q(), to = P.time(); P.stop();
+    return { secs: to - from, frames: b[0] - a[0], dropped: b[1] - a[1], held, raf: gaps.length, over33: gaps.filter((x) => x > 33).length, worst: Math.round(Math.max(...gaps.slice(2))), cuts: P.cutLog.map((c) => c.how + c.gapMs + (c.skipMs === undefined ? "" : "+" + c.skipMs)) };
+  })()`);
+  const busy = await tasks();
+  note(`BIG 40 s of playing: ${JSON.stringify(run)}, page busy ${busy.sum} ms in ${busy.n} long tasks, worst ${busy.worst} ms`);
+  check("51. the preview plays at full speed over the cuts", run.secs > 38.5, `${run.secs.toFixed(1)} s in 40 s`);
+  check("51. the raw picture never stands in for a zoomed one", run.held === 0, `${run.held} of ${run.raf} looks`);
+  await page.run("closeClip()");
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+const ffbytes = (file, vf) => ff("-i", file, "-vf", vf, "-f", "rawvideo", "-pix_fmt", "gray", "-");
+
+const STEPS = [[1, theWindow], [10, theMemory], [2, theLibrary], [3, theViewer], [4, theEditor], [11, theMemoryAfterEditing], [13, theShotPreview], [12, theShotEditor], [6, theLibraryWindow], [5, theClosing], [7, theRecording], [8, theBuffer], [18, theRecordButton], [14, theStream], [40, theEvenPictures], [43, theOtherCard], [41, theNvidiaLab], [42, theOtherLab], [48, theWidgets], [50, theOpenings], [51, theBigProject], [9, theExit]];
 (async () => {
   await new Promise((r) => web.listen(0, "127.0.0.1", r));
   library();
   note(`library made in ${((Date.now() - began) / 1000).toFixed(0)} s`);
   for (const [n, step] of STEPS) {
-    if (ONLY ? n !== 1 && n !== 9 && !ONLY.includes(n) : n === 41 || n === 42) continue;
+    if (ONLY ? n !== 1 && n !== 9 && !ONLY.includes(n) : n === 41 || n === 42 || n === 48) continue;
     if (Date.now() > LAST_START && n !== 9) { check(`${n}. ${step.name}`, false, "not run, the time was up"); continue; }
     const t = Date.now();
     try { await step(); } catch (e) {

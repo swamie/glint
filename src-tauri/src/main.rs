@@ -243,10 +243,23 @@ mod warm;
 /// Linux: a closed window is closed.
 #[cfg(not(windows))]
 mod warm {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::Manager;
+    static GOING: AtomicBool = AtomicBool::new(false);
     pub fn waits() -> bool { false }
-    pub fn unused() -> bool { false }
-    pub fn going() -> bool { false }
-    pub fn gone() {}
+    pub fn unused() -> bool { going() }
+    pub fn going() -> bool { GOING.load(Ordering::SeqCst) }
+    pub fn gone() { GOING.store(false, Ordering::SeqCst); }
+    pub fn drop_now(app: &tauri::AppHandle) {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(window) = handle.get_webview_window("main") else { return };
+            GOING.store(true, Ordering::SeqCst);
+            if window.destroy().is_err() {
+                gone();
+            }
+        });
+    }
     pub fn drawn() {}
     pub fn take(_window: &tauri::WebviewWindow) -> bool { false }
     pub fn keep(_app: &tauri::AppHandle, _core: &std::sync::Arc<crate::core::Core>, _window: &tauri::WebviewWindow) -> bool { false }

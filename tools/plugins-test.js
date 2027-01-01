@@ -1425,6 +1425,8 @@ async function dockEndTest(browser) {
     const tab = await page.locator('.st-dk-tab[data-tab="mixer"]').boundingBox();
     await page.mouse.move(tab.x + 20, tab.y + 10); await page.mouse.down(); await to(500, 200);
     await act();
+    // The browser says that a pointer was taken away with the pointer's next move.
+    await page.mouse.move(p.left + 505, p.top + 204);
     await page.waitForTimeout(60);
     check(`tab: back in its place when ${when}`, await still() && (await tabs()) === "transitions,mixer", await tabs());
     await page.mouse.up();
@@ -3433,6 +3435,267 @@ async function comebackTest(browser) {
 }
 
 /** Title, category and tags: the menus on the preview and the same fields in the settings. */
+/** A test of each Streamlabs widget, against pages that listen as Streamlabs' do: a socket whose messages begin with 42. */
+async function widgetPlayTest(browser) {
+  const errors = [], page = await open(browser, ["stream"], errors), S_ = (f, a) => page.evaluate(f, a);
+  const shot = (n) => (process.env.SHOTS ? page.screenshot({ path: path.join(process.env.SHOTS, `wid-${n}.png`) }) : null), flash = () => page.textContent("#flash").catch(() => "");
+  let sentOut = 0;
+  await page.routeWebSocket(/sockets\.streamlabs\.com/, (ws) => { ws.send("40"); ws.onMessage(() => { sentOut++; }); });
+  await page.addInitScript(fs.readFileSync(path.join(__dirname, "../src-tauri/src/widgettest.js"), "utf8").replace('"tauri://localhost"', JSON.stringify(await S_(() => location.origin))));
+  // As Streamlabs' own worker does it: one for all widgets of an account, and each event goes to all of them.
+  const SHARED = `const ports = []; let has = []; const by = { onIOEvent(e) { if (e.for && !has.includes(e.for)) return; const m = e.message[0], name = "on" + e.type[0].toUpperCase() + e.type.slice(1); ports.forEach((p) => p.postMessage({ type: "event", for: e.for || "streamlabs", method: name, arguments: [[{ from: m.name, isTest: m.isTest, payload: m }], e.for] })); }, setConfig(c) { has = Object.keys(c.platforms); } };
+    self.addEventListener("connect", (e) => { const p = e.ports[0]; ports.push(p); p.postMessage({ type: "connected", id: "x" }); p.addEventListener("message", (m) => by[m.data.method] && by[m.data.method](m.data.arguments)); p.start(); });`;
+  const inWorker = `<title>Widget</title><body><script>window.got = []; const w = new SharedWorker("data:text/javascript," + ${JSON.stringify(encodeURIComponent(SHARED))}); w.port.start(); w.port.postMessage({ method: "setConfig", arguments: { platforms: { youtube_account: {} } } });
+    w.port.addEventListener("message", (e) => { if (e.data.type !== "event") return; got.push(e.data); document.body.append(e.data.method); });</script></body>`;
+  await page.route("https://streamlabs.com/**", (r) => {
+    const u = new URL(r.request().url());
+    if (u.pathname.includes("SHARED")) return void r.fulfill({ contentType: "text/html", body: inWorker });
+    const sample = u.searchParams.get("simulate") === "1", dead = u.pathname.includes("DEAD"), deaf = u.pathname.includes("goal"), cut = u.pathname.includes("wheel");
+    r.fulfill({ contentType: "text/html", body: `<title>${dead ? "Oops! / Streamlabs" : "Widget"}</title><style>body{margin:0;font:700 34px sans-serif;color:#fff}@keyframes in{from{transform:translateY(-60px);opacity:0}}#a{animation:in .4s}</style><body>${sample ? '<div id="sample">viewer1: sample</div>' : ""}<script>
+      window.got = [];
+      if (${!dead && !cut}) { const s = new WebSocket("wss://sockets.streamlabs.com/socket.io/?EIO=3&transport=websocket&token=x"); s.onmessage = (m) => { if (!m.data.startsWith("42")) return; const [name, e] = JSON.parse(m.data.slice(2)); got.push([name, e]); if (${deaf}) return; const d = document.createElement("div"); d.id = "a"; d.textContent = e.message[0].name + " " + e.type + "!"; document.body.replaceChildren(d); }; }
+    </script></body>` });
+  });
+  await page.route("https://example.com/", (r) => r.fulfill({ contentType: "text/html", body: `<iframe src="https://streamlabs.com/alert-box/v3/ZZZ"></iframe><script>window.said = 0; addEventListener("message", (e) => { if (e.data && e.data.glintWidgetSaid) said++; }); setInterval(() => frames[0].postMessage({ glintWidgetTest: { id: "x", event: { type: "follow", message: [{ name: "Stranger" }] } } }, "*"), 100);</script>` }));
+  await page.reload();
+  await page.waitForFunction(() => typeof PLUG !== "undefined" && PLUG.ready && S.settings);
+  await S_(() => {
+    const at = (x, y) => ({ x, y, w: 0.3, h: 0.3, crop: [0, 0, 0, 0], rot: 0, flip: false, opacity: 100, visible: true, css: "", pw: 600, ph: 300 });
+    const web = (id, label, url, x, y) => ({ id, type: "web", label, url: "https://streamlabs.com/" + url, ...at(x, y) });
+    __stSet({ source_picked: true, encoder: "x264", scenes: [{ id: "s", name: "Scene 1", sources: [{ id: "screen", type: "screen", x: 0, y: 0, w: 1, h: 1, visible: true },
+      web("alert", "Alert box", "alert-box/v3/AAA", 0, 0), web("one", "Shared one", "alert-box/v3/SHARED1", 0.1, 0.7), web("two", "Shared two", "widgets/event-list/v1/SHARED2", 0.4, 0.7), web("chat", "Chat box", "widgets/chat-box/v1/BBB", 0.35, 0), web("goal", "Tip goal", "widgets/donation-goal?token=CCC", 0.7, 0), web("old", "Event list", "widgets/event-list/v1/DEAD", 0, 0.5), web("wheel", "Wheel", "widgets/wheel?token=EEE", 0.35, 0.5), web("poll", "Poll", "widgets/poll/FFF", 0.7, 0.5),
+      { ...web("other", "Page", "", 0.7, 0.7), url: "https://example.com/" }] }], scene_live: "s", scene_edit: "s" });
+    plugBeforeSave(); goPage("p:stream:stream");
+  });
+  await page.waitForSelector(".st-obs .st-stage iframe.st-webpg");
+  await sleep(600);
+  const frame = (id) => page.locator(`.st-stage .st-src[data-src="${id}"] iframe.st-webpg`).first().elementHandle().then((h) => h.contentFrame());
+  const pick = async (id) => { await page.click(`[data-src-row="${id}"]`); if (!(await page.$(".st-obs-win"))) await page.click('.st-obs-bar [data-pact="rp-props"]'); await page.waitForSelector('.st-obs-win [data-pact="wid-test"]', { timeout: 1500 }).catch(() => {}); };
+  await pick("alert");
+  const words = await page.$$eval('.st-obs-win [data-pact="wid-test"]', (l) => l.map((b) => b.textContent));
+  check("widget test: an alert box can be tried with each kind", words.join() === "Follow,Subscription,Tip,Bits,Raid,Super Chat", words.join());
+  await shot("props");
+  for (const kind of ["follow", "subscription", "donation", "bits", "raid", "superchat"]) {
+    await page.click(`.st-obs-win [data-pact="wid-test"][data-kind="${kind}"]`);
+    await sleep(kind === "donation" ? 700 : 120);
+    if (kind === "donation") await shot("playing");
+    const f = await frame("alert"), shown = await f.evaluate(() => document.querySelector("#a")?.textContent || ""), [name, e] = await f.evaluate(() => got[got.length - 1] || []);
+    const m = e && e.message[0], own = { follow: m && m.created_at, subscription: m && m.months === 3 && m.sub_plan === "1000", donation: m && m.formattedAmount === "$5.00" && !e.for, bits: m && m.amount === "100", raid: m && m.raiders === 25, superchat: m && e.for === "youtube_account" }[kind];
+    check(`widget test: ${kind} plays in the widget, on the preview`, name === "event" && shown === `Glint ${kind}!` && m.isTest === true && !!own, JSON.stringify([shown, e]).slice(0, 300));
+  }
+  check("widget test: and nothing is sent to Streamlabs", sentOut === 0, String(sentOut));
+  await pick("one");
+  for (const kind of ["follow", "donation"]) { await page.click(`.st-obs-win [data-pact="wid-test"][data-kind="${kind}"]`); await sleep(200); }
+  const shared = await (await frame("one")).evaluate(() => got.map((d) => [d.method, d.for, d.arguments[0][0].from, d.arguments[0][0].isTest].join(" "))), other = await (await frame("two")).evaluate(() => got.length);
+  check("widget test: a widget with a shared worker plays its own test", shared.join() === "onFollow youtube_account Glint true,onDonation streamlabs Glint true", shared.join());
+  check("widget test: and the others on that worker stay still", other === 0, String(other));
+  await (await frame("one")).evaluate(() => { setInterval(() => document.body.toggleAttribute("data-tick"), 300); });
+  await page.click('.st-obs-win [data-pact="wid-test"][data-kind="raid"]');
+  await sleep(4400);
+  check("widget test: one of an account that is not connected is named, whatever else moves in the widget", /Shared one did not move/.test(await flash()), await flash());
+  await pick("chat");
+  await page.click('.st-obs-win [data-pact="wid-test"][data-kind="sample"]');
+  await sleep(500);
+  const has = async () => (await frame("chat")).evaluate(() => [!!document.querySelector("#sample"), location.search]);
+  const sample = await has();
+  check("widget test: a chat box shows its sample", sample[0], JSON.stringify(sample));
+  await pick("goal");
+  await page.click('.st-obs-win [data-pact="wid-test"][data-kind="donation"]');
+  await sleep(4600);
+  check("widget test: one that does not move is named", /Tip goal did not move/.test(await flash()), await flash());
+  await pick("old"); await page.click('.st-obs-win [data-pact="wid-test"][data-kind="follow"]'); await sleep(200);
+  check("widget test: a link that is no longer valid is named", /Event list: this link is no longer valid/.test(await flash()), await flash());
+  await pick("wheel"); await page.click('.st-obs-win [data-pact="wid-test"][data-kind="follow"]'); await sleep(200);
+  check("widget test: one without a line to Streamlabs is named", /Wheel is not connected/.test(await flash()), await flash());
+  await pick("poll"); await page.click('.st-obs-win [data-pact="wid-test"]'); await sleep(150);
+  check("widget test: one that cannot be tried here opens Streamlabs", (await S_(() => window.__mockCalls.filter(([c]) => c === "plugin_open").pop()?.[1].url || "")).startsWith("https://streamlabs.com/dashboard"));
+  await page.click('[data-src-row="other"]'); await sleep(600);
+  const stranger = await frame("other"), inside = stranger.childFrames()[0];
+  check("widget test: a page that shows a widget in itself cannot ask for a test", !!inside && (await inside.evaluate(() => got.length)) === 0 && (await stranger.evaluate(() => said)) === 0, JSON.stringify([!!inside, inside && await inside.evaluate(() => got), await stranger.evaluate(() => said)]));
+  check("widget test: another web page has no test", !(await page.$('.st-obs-win [data-pact="wid-test"]')));
+  await page.keyboard.press("Escape");
+  await S_(() => PLUG.defs.get("recording").def.onAct("wid-open", document.createElement("button"), PLUG.defs.get("recording").ctx));
+  await page.waitForSelector(".st-wid-here");
+  const here = await page.$$eval(".st-wid-here .st-wid", (l) => l.map((x) => x.textContent));
+  check("widget test: the Streamlabs window lists each widget of the scene with its test", here.join() === "Alert boxTest,Shared oneTest,Shared twoTest,Chat boxTest,Tip goalTest,Event listTest,WheelTest,PollTest in Streamlabs", here.join());
+  await shot("window");
+  const before = await (await frame("alert")).evaluate(() => got.length);
+  await page.click('.st-wid-here .st-wid-h [data-pact="wid-test"]');
+  await sleep(300);
+  check("widget test: the window makes way for the preview", !(await page.$(".st-dlg")) && (await (await frame("alert")).evaluate(() => document.querySelector("#a").textContent)) === "Glint follow!");
+  check("widget test: Test all plays them all at once", (await (await frame("alert")).evaluate(() => got.length)) === before + 1 && (await (await frame("goal")).evaluate(() => got.length)) === 2);
+  // Live: the stream has a copy of its own, and nobody shows viewers a test without having said so.
+  await S_(() => { const G = window.GlintStudio; G.prepare(); });
+  await sleep(300);
+  await S_(() => { const run = window.GlintStudio.run(); run.running = true; run.live = { idle: false }; });
+  await S_(() => PLUG.defs.get("recording").def.onAct("wid-test", Object.assign(document.createElement("button"), {}), PLUG.defs.get("recording").ctx));
+  const asked = await page.waitForSelector("#confirm:not([hidden])", { timeout: 2000 }).then(() => page.textContent("#confirm"), () => "");
+  const ask = () => S_(() => { PLUG.defs.get("recording").def.onAct("wid-test", document.createElement("button"), PLUG.defs.get("recording").ctx); }), shownTo = async () => [(await S_(() => (window.__mockWebTests || []).length)), await (await frame("alert")).evaluate(() => got.length)].join();
+  const played = await shownTo();
+  await page.click('#confirm [data-c="no"]'); await sleep(200);
+  const afterNo = await shownTo();
+  await ask(); await page.waitForSelector("#confirm:not([hidden])"); await page.keyboard.press("Escape"); await sleep(200);
+  check("widget test: Cancel and Escape play nothing", played === afterNo && (await shownTo()) === played, `${played} ${afterNo} ${await shownTo()}`);
+  const none = await S_(() => (window.__mockWebTests || []).length);
+  await ask(); await page.waitForSelector("#confirm:not([hidden])");
+  await page.click('#confirm [data-c="yes"]').catch(() => {});
+  await sleep(200);
+  const live = await S_(() => (window.__mockWebTests || []).map((x) => [x.id, x.ask.event ? x.ask.event.type : x.ask.sample]));
+  check("widget test: while live it asks first, and then plays in the stream's copy too", /viewers will see and hear/.test(asked) && none === 0 && live.length === 7 && live[0].join() === "alert,follow" && live[3].join() === "chat,15000", JSON.stringify([asked.slice(0, 80), none, live]));
+  check("widget test: no errors", !errors.length, errors.join(" | "));
+  await page.context().close();
+}
+
+/** The numbers of a source, in every window that shows them: the word beside each is not on it, and the longest number fits. */
+async function numBoxTest(browser) {
+  const errors = [], page = await open(browser, ["stream"], errors), S_ = (f, a) => page.evaluate(f, a);
+  await page.setViewportSize({ width: 1280, height: 760 });
+  const shot = (n) => (process.env.SHOTS ? page.screenshot({ path: path.join(process.env.SHOTS, `num-${n}.png`) }) : null);
+  await S_(() => {
+    const at = { x: 0.1, y: 0.1, w: 0.4, h: 0.16, crop: [0, 0, 0, 0], rot: 0, flip: false, opacity: 95, visible: true };
+    __stSet({ source_picked: true, encoder: "x264", scenes: [{ id: "s", name: "Scene 1", sources: [{ id: "screen", type: "screen", x: 0, y: 0, w: 1, h: 1, visible: true }, { id: "alert", type: "alert", font: "segoeb", color: "#ffffff", size: 0.05, ...at }, { id: "text", type: "text", text: "Your text", font: "sans", color: "#ffffff", size: 0.1, ...at }, { id: "color", type: "color", color: "#3b82f6", ...at }, { id: "image", type: "image", file: "C:/a.png", name: "a", ...at }] }], scene_live: "s", scene_edit: "s" });
+    plugBeforeSave(); goPage("p:stream:stream");
+  });
+  await page.waitForSelector(".st-obs");
+  const wrong = () => S_(() => {
+    const say = [], boxes = [...document.querySelectorAll(".st-n")].filter((b) => b.checkVisibility());
+    for (const b of boxes) {
+      const word = b.querySelector("span").getBoundingClientRect(), input = b.querySelector("input"), css = getComputedStyle(input), r = input.getBoundingClientRect(), box = b.getBoundingClientRect(), key = input.dataset.st;
+      const from = r.left + parseFloat(css.paddingLeft) + parseFloat(css.borderLeftWidth), to = r.right - parseFloat(css.paddingRight) - parseFloat(css.borderRightWidth);
+      if (Math.min(word.right, to) - Math.max(word.left, from) > 0.5) say.push(`${key}: the word is on the number`);
+      if (word.left < box.left || word.right > box.right || to > box.right) say.push(`${key}: sticks out of its frame`);
+      const pen = document.createElement("canvas").getContext("2d"); pen.font = css.font;
+      const longest = Number(input.min) < -1000 ? "-15360" : input.min < 0 ? input.min : input.max;
+      if (pen.measureText(longest).width > to - from) say.push(`${key}: ${longest} needs ${pen.measureText(longest).width.toFixed(0)} of ${(to - from).toFixed(0)}`);
+    }
+    return `${boxes.length} | ${say.join(", ")}`;
+  });
+  for (const lang of ["en", "ko", "el"]) for (const id of ["alert", "text", "color", "image"]) {
+    await S_(([l, id]) => { glintLang = l; const c = PLUG.defs.get("recording").ctx; c.render(); }, [lang, id]);
+    await page.click(`[data-src-row="${id}"]`);
+    if (!(await page.$(".st-obs-win"))) await page.click('.st-obs-bar [data-pact="rp-props"]');
+    await sleep(60);
+    const window_ = await wrong();
+    check(`numbers: ${id} in ${lang}, in the window over the preview`, /^[1-9]\d* \| $/.test(window_), window_);
+    if (lang === "en") await shot(`window-${id}`);
+  }
+  await S_(() => { glintLang = "en"; render(); });
+  await page.click('.st-obs-ctl [data-pact="studio"]');
+  await page.click('.st-studio [data-src-row="image"]');
+  await page.waitForSelector(".st-studio .st-props .st-n");
+  await sleep(100);
+  const studio = await wrong();
+  check("numbers: in Studio Mode", /^[1-9]\d* \| $/.test(studio), studio);
+  await shot("studio");
+  const X = '.st-studio .st-n > input[data-st="x"]';
+  await page.fill(X, "300"); await page.press(X, "Enter"); await sleep(100);
+  check("numbers: a typed one is taken", await S_(() => { const s = S.settings.plugins.recording; return Math.abs(s.scenes[0].sources.find((v) => v.id === "image").x * 1920 - 300) < 1; }), await page.inputValue(X));
+  // Narrow, and with the longest words: nothing is squeezed away or sticks out, and a change leaves the list where it was.
+  await page.setViewportSize({ width: 1230, height: 640 });
+  await S_(() => { glintLang = "el"; const s = S.settings.plugins.recording.scenes[0].sources; s.push({ ...s[4], id: "video", type: "video", file: "C:/a.mp4", name: "a", sound: true, loop: true, vol: 100, aw: 1280, ah: 720, duration: 5 }); s[4].vf = { lut: "C:/film.cube", lut_name: "A look with a long name.cube", lut_mix: 100 }; render(); });
+  for (const id of ["alert", "text", "color", "image", "video"]) {
+    await page.click(`.st-studio [data-src-row="${id}"]`); await sleep(80);
+    const bad = await S_(() => { const pane = document.querySelector(".st-studio .st-props"), r = pane.getBoundingClientRect(), say = []; for (const e of pane.querySelectorAll(".st-n, .st-n input, .st-tx, .dd-btn, .btn, .st-color")) { if (!e.checkVisibility()) continue; const b = e.getBoundingClientRect(), least = e.matches(".st-n") ? 80 : e.matches(".st-n input") ? 38 : e.matches(".st-tx, .dd-btn") ? 60 : 12; if (b.width < least - 0.5 || b.right > r.right + 0.5) say.push(`${e.dataset.st || e.className || e.tagName} ${b.width.toFixed(0)} wide, ${(b.right - r.right).toFixed(0)} out`); } for (const row of pane.querySelectorAll(".st-p")) { const word = document.createRange(); word.selectNodeContents(row.firstElementChild); if (word.getBoundingClientRect().right > row.children[1].getBoundingClientRect().left + 0.5) say.push(`"${row.firstElementChild.textContent}" runs into what it names`); } return say.join("; ") + (pane.scrollWidth > pane.clientWidth ? " scrolls sideways" : ""); });
+    check(`numbers: ${id} in a narrow Studio Mode, in Greek`, !bad, bad);
+  }
+  await shot("narrow");
+  await page.click('.st-studio [data-src-row="image"]'); await sleep(80);
+  const at = await page.$eval(".st-studio .st-props", (p) => { p.scrollTop = 90; return p.scrollTop; });
+  await S_(() => PLUG.defs.get("recording").ctx.render()); await sleep(80);
+  check("numbers: Studio Mode stays where it was scrolled", at > 20 && (await page.$eval(".st-studio .st-props", (p) => p.scrollTop)) === at, `${at} ${await page.$eval(".st-studio .st-props", (p) => p.scrollTop)}`);
+  check("numbers: no errors", !errors.length, errors.join(" | "));
+  await page.context().close();
+}
+
+/** The menu of a site on the preview: a value chosen in one of its lists is taken, and nothing in it is wider than it is. */
+async function infoMenuTest(browser) {
+  const errors = [], page = await open(browser, ["stream"], errors), S_ = (f, a) => page.evaluate(f, a);
+  page.setDefaultTimeout(3000);
+  const st = (k) => S_((k) => S.settings.plugins.stream[k], k), shot = (n) => (process.env.SHOTS ? page.screenshot({ path: path.join(process.env.SHOTS, `menu-${n}.png`) }) : null);
+  await S_(() => {
+    window.__mockYouTube = { polls: 0, key: "yt-key", up: true, refreshOk: true, title: "Old", viewers: 1, live: true, calls: [] };
+    const cats = ["Film & Animation", "Autos & Vehicles", "Music", "Pets & Animals", "Sports", "Travel & Events", "Gaming", "People & Blogs", "Comedy", "Entertainment", "News & Politics", "Howto & Style", "Education", "Science & Technology", "Nonprofits & Activism"];
+    __stSet({ source_picked: true, encoder: "x264", yt_title: "Morning ranked", yt_tags: "", yt_cat: "", yt_privacy: "public", yt_cats: { at: Date.now(), list: cats.map((n, i) => [String(i + 1), n]) }, tw_title: "Morning ranked", tw_tags: "English, FPS",
+      twitch: { access: "a", refresh: "r", id: "999", login: "novakay", name: "NovaKay", key: "live_1", scope: "channel:manage:broadcast" }, kick: { access: "a", refresh: "r", until: Date.now() + 3600000, scope: "channel:write", name: "NovaKay", slug: "novakay" },
+      youtube: { access: "a", refresh: "r", until: Date.now() + 3600000, id: "UC1", name: "Mia", key: "yt-key", stream: "st1", read: Date.now() },
+      dests: { twitch: { on: true, key: "" }, youtube: { on: true, key: "" }, kick: { on: true, key: "sk_1" }, tiktok: { on: true, key: "", url: "" } } });
+    plugBeforeSave(); goPage("p:stream:stream");
+  });
+  await page.waitForSelector(".st-pv-top");
+  const MENU = ".st-pv-menu", list = (key) => `${MENU} select[data-set$="${key}"] + .dd-btn`;
+  const choose = async (key, words) => {
+    await page.click(list(key));
+    await page.waitForSelector(".dd-list .dd-opt");
+    await page.locator(".dd-list .dd-opt", { hasText: words }).first().scrollIntoViewIfNeeded();
+    const at = await page.locator(".dd-list .dd-opt", { hasText: words }).first().boundingBox();
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2); await page.mouse.down(); await sleep(60); await page.mouse.up();
+    await sleep(150);
+  };
+  await page.click('.st-pv-chip[data-site="youtube"]');
+  await page.waitForSelector(MENU);
+  await shot("youtube");
+  for (const [key, words, value] of [["yt_privacy", "Unlisted", "unlisted"], ["yt_cat", "Nonprofits & Activism", "15"], ["yt_privacy", "Private", "private"]]) {
+    await choose(key, words);
+    const kept = await st(key), open_ = !!(await page.$(MENU)), shown = open_ ? await page.$eval(`${list(key)} .on`, (e) => e.textContent) : "";
+    check(`menu: ${words} is taken, and the menu stays`, kept === value && open_ && shown === words && !(await page.$(".dd-list")), JSON.stringify([kept, open_, shown]));
+    if (!open_) await page.click('.st-pv-chip[data-site="youtube"]');
+  }
+  await page.click(list("yt_privacy"));
+  await page.waitForSelector(".dd-list");
+  await shot("list");
+  await page.keyboard.press("Escape");
+  await sleep(100);
+  check("menu: Escape closes the list first, not the menu", !(await page.$(".dd-list")) && !!(await page.$(MENU)));
+  const wide = () => page.$eval(MENU, (m) => { const r = m.getBoundingClientRect(); return { side: m.scrollWidth - m.clientWidth, out: [...m.querySelectorAll("*")].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== "hidden" && !e.closest(".dd-val") && (e.getBoundingClientRect().right > r.right - 10 || e.getBoundingClientRect().left < r.left + 10)).map((e) => e.className || e.tagName), left: r.left, right: innerWidth - r.right, bottom: innerHeight - r.bottom }; });
+  for (const [w, h] of [[1280, 720], [1000, 640], [760, 560]]) for (const lang of ["en", "ko", "el"]) {
+    await page.setViewportSize({ width: w, height: h });
+    await S_((l) => { glintLang = l; render(); }, lang);
+    await sleep(120);
+    for (const site of ["youtube", "twitch", "kick", "tiktok", "all"]) {
+      if ((await S_(() => document.querySelector(".st-pv-menu")?.dataset.menu || "")) !== site) await S_((s) => document.querySelector(`.st-pv-chip[data-site="${s}"]`).click(), site);
+      await page.waitForSelector(`${MENU}[data-menu="${site}"]`);
+      const m = await wide();
+      if (m.side > 0 || m.out.length || m.left < 0 || m.right < 0 || m.bottom < 0) check(`menu: ${site} in ${lang} fits at ${w}x${h}`, false, JSON.stringify(m));
+      if (site === "youtube" && w !== 1000) await shot(`${lang}-${w}`);
+    }
+  }
+  check("menu: every site's menu was looked at in three sizes and languages", true);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await S_(() => { glintLang = "en"; render(); });
+  await page.mouse.click(400, 650);
+  await sleep(120);
+  check("menu: a click beside it still closes it", !(await page.$(MENU)));
+
+  // The same fields in the settings: each choice draws the window anew.
+  await page.setViewportSize({ width: 1280, height: 620 });
+  await S_(() => { GlintStudio.settings("stream"); });
+  await page.waitForSelector(".st-set-pane");
+  const tabs = await page.$$eval(".st-set-tab", (l) => l.map((x) => x.dataset.pane));
+  for (const tab of tabs) {
+    await page.click(`.st-set-tab[data-pane="${tab}"]`);
+    if (await page.$('.st-set-pane select[data-set$="yt_privacy"]')) break;
+    const open_ = await page.$('.st-set-pane .st-site-fold[data-site="youtube"], .st-set-pane [data-site="youtube"] .st-site-fold');
+    if (open_) { await open_.click(); await sleep(150); if (await page.$('.st-set-pane select[data-set$="yt_privacy"]')) break; }
+  }
+  const PANE = ".st-set-pane", scrolled = () => page.$eval(PANE, (p) => Math.round(p.scrollTop));
+  for (const [key, words, value] of [["yt_privacy", "Unlisted", "unlisted"], ["yt_cat", "Comedy", "9"]]) {
+    await page.locator(`${PANE} select[data-set$="${key}"] + .dd-btn`).scrollIntoViewIfNeeded();
+    const before = await scrolled(), at = await page.locator(`${PANE} select[data-set$="${key}"] + .dd-btn`).boundingBox();
+    await page.click(`${PANE} select[data-set$="${key}"] + .dd-btn`);
+    await page.locator(".dd-list .dd-opt", { hasText: words }).first().scrollIntoViewIfNeeded();
+    await page.locator(".dd-list .dd-opt", { hasText: words }).first().click();
+    await sleep(200);
+    const now = await page.locator(`${PANE} select[data-set$="${key}"] + .dd-btn`).boundingBox();
+    check(`menu: ${words} in the settings is taken, and the page stays where it is`, before > 20 && (await st(key)) === value && (await scrolled()) === before && Math.abs(now.y - at.y) < 1, JSON.stringify([before, await scrolled(), at.y, now.y, await st(key)]));
+  }
+  check("menu: nothing in the settings sticks out sideways", await page.$eval(PANE, (p) => p.scrollWidth <= p.clientWidth));
+  await page.click(`.st-set-tab:not(.on)`);
+  await sleep(100);
+  check("menu: another part of the settings begins at its top", (await scrolled()) === 0);
+  check("menu: no errors", !errors.length, errors.join(" | "));
+  await page.context().close();
+}
+
 async function infoTest(browser) {
   const errors = [];
   const page = await open(browser, ["stream"], errors);
@@ -4687,7 +4950,7 @@ async function dockOutTest(browser) {
       for (const [id, pg] of [...(hasJam ? [["party", ""], ["party", "p:party:party"]] : []), ["stream", ""], ["stream", "p:stream:stream"], ["subtitles", ""], ["vertical", ""]]) await cost(browser, id, pg);
     }
     else if (process.env.ONLY) {
-      for (const name of process.env.ONLY.split(",")) await ({ toldTest, soundTracksTest, webTest, recFixesTest, vertical, subtitles, party, stream, nativeRecTest, outOfSightTest, heldTest, signInTest, dockTest, dockKeepTest, modTest, alertLayTest, studioTest, recordTest, recSettingsTest, obsTest, previewTest, stageBelowTest, stageScenesTest, stageMovesTest, stageOrderTest, selectedTest, vfTest, recPageTest, sourcesTest, multiTest, lineTest, comebackTest, infoTest, infoSitesTest, widgetTest, ytChatTest, keystrokes, linux, dockTypeTest, dockPopTest, dockEndTest, faderTest, meterTest, studioSwapTest, removeTest, statsTest, dockOutTest, platformsTest, byKeyTest, allowanceTest, chatFaultsTest, encoderTest, stillTest, bitrateTest })[name](browser);
+      for (const name of process.env.ONLY.split(",")) await ({ toldTest, infoMenuTest, numBoxTest, widgetPlayTest, soundTracksTest, webTest, recFixesTest, vertical, subtitles, party, stream, nativeRecTest, outOfSightTest, heldTest, signInTest, dockTest, dockKeepTest, modTest, alertLayTest, studioTest, recordTest, recSettingsTest, obsTest, previewTest, stageBelowTest, stageScenesTest, stageMovesTest, stageOrderTest, selectedTest, vfTest, recPageTest, sourcesTest, multiTest, lineTest, comebackTest, infoTest, infoSitesTest, widgetTest, ytChatTest, keystrokes, linux, dockTypeTest, dockPopTest, dockEndTest, faderTest, meterTest, studioSwapTest, removeTest, statsTest, dockOutTest, platformsTest, byKeyTest, allowanceTest, chatFaultsTest, encoderTest, stillTest, bitrateTest })[name](browser);
     }
     else {
       await vertical(browser);
@@ -4723,6 +4986,9 @@ async function dockOutTest(browser) {
       await lineTest(browser);
       await comebackTest(browser);
       await infoTest(browser);
+      await infoMenuTest(browser);
+      await numBoxTest(browser);
+      await widgetPlayTest(browser);
       await infoSitesTest(browser);
       await widgetTest(browser);
       await ytChatTest(browser);

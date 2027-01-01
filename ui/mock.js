@@ -1607,6 +1607,7 @@ if (!window.__TAURI__) {
           case "live_preview_want": { const m = window.__mockMov, on = !!m && m.id === args.id && !m.stopped; if (on) m.wish(args.want); return on; }
           case "live_preview_keep": { const m = window.__mockMov; if (m && m.id === args.id) m.stats = args.stats; return !!m && m.id === args.id && !m.stopped; }
           case "web_source_open": { if (!/^https?:\/\//.test(args.url)) throw "Only http and https pages can be shown"; (window.__mockWeb ||= {})[args.id] = { ...args }; return 4242 + Object.keys(window.__mockWeb).indexOf(args.id); }
+          case "web_source_test": { (window.__mockWebTests ||= []).push(args); return args.ask.event ? "sent" : "sample"; }
           case "web_source_reload": { (window.__mockWebReloads ||= []).push(args.id); return null; }
           case "web_source_close": { for (const id of Object.keys(window.__mockWeb || {})) if (!args.keep.includes(id)) delete window.__mockWeb[id]; return null; }
           case "live_preview_stop": { const m = window.__mockMov; if (m && (!args.id || args.id === m.id)) { m.stopped = true; clearInterval(m.timer); } return null; }

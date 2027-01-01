@@ -31,6 +31,9 @@ fn page_url(url: &str) -> Result<tauri::Url, String> {
 /// page has a point that moves and cannot be seen.
 const KEEPS_PAINTING: &str = "html::after{content:'';position:fixed;left:0;top:0;width:1px;height:1px;background:#000;opacity:.01;pointer-events:none;z-index:2147483647;animation:glint-paints 1s linear infinite}@keyframes glint-paints{to{transform:translateX(1px)}}\n";
 
+/// Lets a widget of Streamlabs play a test (`web_source_test`, and the preview asks its own copy).
+pub const WIDGET_TEST: &str = include_str!("widgettest.js");
+
 fn style_script(css: &str) -> String {
     let css = serde_json::to_string(&format!("{KEEPS_PAINTING}{css}")).unwrap_or_else(|_| "\"\"".into());
     format!("(()=>{{const add=()=>{{const s=document.createElement('style');s.textContent={css};(document.head||document.documentElement).append(s)}};document.readyState==='loading'?document.addEventListener('DOMContentLoaded',add):add()}})()")
@@ -52,6 +55,7 @@ pub fn web_source_open(app: AppHandle, id: String, url: String, width: u32, heig
     let css = css.unwrap_or_default();
     let (w, h) = (width.clamp(16, 3840) as f64, height.clamp(16, 2160) as f64);
     let want = (page.to_string(), css.clone());
+    let _one = crate::app::one_opens();
     if let Some(win) = app.get_webview_window(&label) {
         let same = PAGES.lock().unwrap().as_ref().and_then(|m| m.get(&label).cloned()) == Some(want.clone());
         if same {
@@ -59,6 +63,11 @@ pub fn web_source_open(app: AppHandle, id: String, url: String, width: u32, heig
             return hwnd_of(&win);
         }
         let _ = win.destroy();
+        // It is listed until it is gone, and a second one with its name is refused.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while app.get_webview_window(&label).is_some() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
     let opened = window(&app, &label, crate::wvseal::blank(), w, h, &css).and_then(|win| crate::wvseal::open(&win, page).map(|()| win));
     let win = opened.map_err(|e| format!("The web page could not be opened: {e}"))?;
@@ -106,6 +115,7 @@ pub fn window(app: &AppHandle, label: &str, start: WebviewUrl, w: f64, h: f64, c
         .data_directory(dir)
         .additional_browser_args(BROWSER_ARGS)
         .initialization_script(style_script(css))
+        .initialization_script(WIDGET_TEST)
         .disable_drag_drop_handler()
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .on_download(|_, _| false)
@@ -117,6 +127,20 @@ pub fn window(app: &AppHandle, label: &str, start: WebviewUrl, w: f64, h: f64, c
 pub fn web_source_reload(app: AppHandle, id: String) -> Result<(), String> {
     let win = app.get_webview_window(&label_of(&id)?).ok_or("This web page is not open")?;
     win.eval("location.reload()").map_err(|e| e.to_string())
+}
+
+/// `ask`: `{ event }` as Streamlabs would send it, or `{ sample }`, for how many milliseconds the widget shows its sample.
+/// Gives what widgettest.js says at once: "sent", "sample", "offline" or "dead", or "" when nobody answers.
+#[tauri::command(async)]
+pub fn web_source_test(app: AppHandle, id: String, ask: serde_json::Value) -> Result<String, String> {
+    let win = app.get_webview_window(&label_of(&id)?).ok_or("This web page is not open")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    win.eval_with_callback(format!("window.__glintWidget ? window.__glintWidget({ask}) : ''"), move |said| {
+        let _ = tx.send(said);
+    })
+    .map_err(|e| e.to_string())?;
+    let said = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap_or_default();
+    Ok(serde_json::from_str(&said).unwrap_or_default())
 }
 
 #[tauri::command(async)]

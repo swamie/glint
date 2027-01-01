@@ -190,7 +190,7 @@ fn close_main(app: &AppHandle) {
         CLOSE_AFTER_HOLD.store(true, Ordering::SeqCst);
         hide_main(app);
     } else if !crate::warm::keep(app, app.state::<Arc<Core>>().inner(), &w) {
-        let _ = w.destroy();
+        crate::warm::drop_now(app);
     }
 }
 
@@ -198,8 +198,8 @@ fn close_main(app: &AppHandle) {
 fn close_main_for_good(app: &AppHandle) {
     if crate::music::keep_open() {
         close_main(app);
-    } else if let Some(w) = app.get_webview_window("main") {
-        let _ = w.destroy();
+    } else {
+        crate::warm::drop_now(app);
     }
 }
 
@@ -277,20 +277,39 @@ pub fn wake_main(app: &AppHandle) {
         let idle = WOKE_AT.lock().unwrap().is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(120));
         if idle && !crate::music::keep_open() {
             util::log("window: closed again after a plugin's keybind");
-            let _ = w.destroy();
+            crate::warm::drop_now(&app);
             return;
         }
     });
 }
 
+/// Tauri lists a window only once it is made. Two of one name could be made at the same time, and when one of them
+/// closed, the other was no longer listed: it stayed on the screen, and nothing in it worked.
+static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Held from the look at the list until the window is made. Never on the main thread, which makes the window.
+pub fn one_opens() -> std::sync::MutexGuard<'static, ()> {
+    OPENING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn open_main(app: &AppHandle, visible: bool) {
     let app = app.clone();
     thread::spawn(move || {
+        let _one = one_opens();
         for _ in 0..100 {
-            if !crate::warm::going() && app.get_webview_window("main").is_none() {
-                break;
+            match app.get_webview_window("main") {
+                None => {
+                    crate::warm::gone();
+                    break;
+                }
+                Some(_) if !crate::warm::going() => {
+                    if visible {
+                        show_main(&app);
+                    }
+                    return;
+                }
+                Some(_) => thread::sleep(Duration::from_millis(20)),
             }
-            thread::sleep(Duration::from_millis(20));
         }
         let b = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
             .visible(visible)
@@ -300,6 +319,7 @@ fn open_main(app: &AppHandle, visible: bool) {
             .decorations(false)
             .background_color(tauri::window::Color(7, 10, 16, 255))
             .initialization_script(crate::assets::page_script())
+            .initialization_script_for_all_frames(crate::websrc::WIDGET_TEST)
             .on_new_window({
                 let app = app.clone();
                 move |url, features| dock_window(&app, url, features)
@@ -308,8 +328,9 @@ fn open_main(app: &AppHandle, visible: bool) {
         #[cfg(not(windows))]
         let b = if crate::nvview::available() { b.transparent(true).background_color(tauri::window::Color(7, 10, 16, 0)) } else { b };
         let built = b.build();
-        if built.is_ok() {
-            crate::wvmem::fresh();
+        match &built {
+            Ok(_) => crate::wvmem::fresh(),
+            Err(e) => util::log(&format!("window: could not be made: {e}")),
         }
         if let Ok(w) = &built {
             let owner = app.clone();
@@ -415,13 +436,14 @@ const LIBRARY_WINDOW: &str = "library";
 
 #[tauri::command]
 fn open_library_window(app: AppHandle) {
-    if let Some(w) = app.get_webview_window(LIBRARY_WINDOW) {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-        return;
-    }
     thread::spawn(move || {
+        let _one = one_opens();
+        if let Some(w) = app.get_webview_window(LIBRARY_WINDOW) {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+            return;
+        }
         let built = WebviewWindowBuilder::new(&app, LIBRARY_WINDOW, WebviewUrl::App("libwin.html".into()))
             .title("Glint Library")
             .inner_size(760.0, 620.0)
@@ -1743,6 +1765,7 @@ pub fn run(minimized: bool) {
             crate::livepreview::live_preview_start,
             crate::websrc::web_source_open,
             crate::websrc::web_source_reload,
+            crate::websrc::web_source_test,
             crate::websrc::web_source_close,
             crate::livepreview::live_preview_want,
             crate::livepreview::live_preview_keep,

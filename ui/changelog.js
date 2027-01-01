@@ -2,6 +2,25 @@
 
 const wnReleases = () => [
   {
+    version: "2.7.9", date: "2027-01-01",
+    new: [
+      { title: t("Test your Streamlabs widgets"), text: t("Select a widget in Record or Stream, open Properties and press Follow, Tip or Raid. The alert plays in the preview.") },
+    ],
+    improved: [
+      t("Projects with many clips are much lighter. Adding a clip no longer loads all pictures again."),
+      t("The picture no longer stops for a moment at every cut in the editor."),
+      t("Dragging the playhead over a long project shows pictures on the way."),
+    ],
+    fixed: [
+      t("A window in which nothing worked could stay after Glint was opened twice in a row. That no longer happens."),
+      t("Each clip on the timeline shows its own picture."),
+      t("A zoomed clip stays zoomed in the preview while the next clip loads."),
+      t("Visibility and category can be chosen again in the menu above the preview."),
+      t("The settings of Record and Stream stay where they are when you choose something."),
+      t("X, Y, W and H no longer cover their numbers."),
+    ],
+  },
+  {
     version: "2.7.8", date: "2026-12-30",
     new: [
       { title: t("Move sources exactly"), text: t("Arrow keys move a source, Shift moves it further. Sources catch each other's edges, also while you size them.") },

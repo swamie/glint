@@ -6344,7 +6344,7 @@ pub fn waveforms(s: &Settings, src: &ClipMeta) -> Result<Vec<Waveform>, String> 
         let extracted: Vec<PathBuf> = (0..n).map(|i| dir.join(format!("a{i}.m4a"))).collect();
         let use_extracted = extracted.iter().all(|p| fresh(p, src_time));
         let raw = |i: usize| dir.join(format!("w{i}.part.raw"));
-        let mut cmd = util::hidden_cmd(&ffmpeg);
+        let mut cmd = util::hidden_cmd_low(&ffmpeg);
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
         if use_extracted {
             for p in &extracted {
@@ -6385,7 +6385,8 @@ fn thumb_frames(ffmpeg: &Path, file: &Path, duration: f64, count: usize) -> Vec<
     if let Some(ffprobe) = library::ffprobe_for(ffmpeg) {
         let st = start_time(&ffprobe, file);
         if spacing >= 1.0 {
-            let tol = (spacing / 4.0).min(0.5);
+            // A picture that stands for 8 s or more may be a key frame beside its place: only that one is decoded, not up to 2 s of video.
+            let tol = if spacing >= 8.0 { 2.1 } else { (spacing / 4.0).min(0.5) };
             let iv: Vec<String> = times.iter().map(|t| format!("{:.6}%+#1", st + t)).collect();
             if let Some(keys) = video_packets(&ffprobe, file, st, &iv.join(",")).filter(|k| k.len() == count) {
                 for (j, &(k, key)) in keys.iter().enumerate() {
@@ -6472,7 +6473,7 @@ pub fn thumbs(s: &Settings, src: &ClipMeta, count: u32) -> Result<Vec<String>, S
     let batches: Vec<&[ThumbGroup]> = groups.chunks(PER_RUN).collect();
     let group_file = |g: usize, i: usize| part.join(format!("g{g:02}_{:03}.jpg", i + 1));
     let run = |first: usize, batch: &[ThumbGroup]| {
-        let mut cmd = util::hidden_cmd(&ffmpeg);
+        let mut cmd = util::hidden_cmd_low(&ffmpeg);
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
         for g in batch {
             if g.frames.len() == 1 {

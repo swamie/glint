@@ -1926,13 +1926,14 @@ function addHtml(c, sc = workScene(c)) {
   return [sources(c, sc).some((x) => x.type === "screen") ? "" : b("scr-add", ICON.screen, t("Screen")), ON_LINUX ? "" : b("cam-add", ICON.camera, t("Camera")), b("img-add", ICON.image, t("Picture")), b("vid-add", ICON.video, t("Video")), b("txt-add", ICON.text, t("Text")), b("color-add", ICON.color, t("Colour")), b("blur-add", ICON.blur, t("Blur")), ON_LINUX ? "" : b("web-add", ICON.web, t("Browser")), ON_LINUX ? "" : b("wid-open", ICON.alert, "Streamlabs"),
     !ext || sources(c, sc).some((x) => x.type === "chat") ? "" : b("chatbox-add", ICON.chat, t("Chat")), !ext || sources(c, sc).some((x) => x.type === "alert") ? "" : b("alertbox-add", ICON.alert, t("Alerts"))].join("");
 }
+/** A number with what it is: "X" before it, a unit after it. */
+const numHtml = (key, value, min, max, what) => { const word = `<span>${what}</span>`, unit = /^(%|°|px)$/.test(what); return `<label class="st-n">${unit ? "" : word}<input type="number" data-native data-st="${key}" value="${value}" min="${min}" max="${max}">${unit ? word : ""}</label>`; };
 const propsOf = (sc) => `data-in="${esc(sc.id)}" data-of="${esc(sel)}"`;
 function propsHtml(c, sc = workScene(c), withVf = true) {
   if (urlShown !== sel || !document.querySelector('[data-st="url"]')) urlShown = "";
   const x = editList(c, sc).find((v) => v.id === sel);
   if (!x) return `<div class="st-none">${t("Click a source to move, size, crop or turn it.")}</div>`;
-  const { w, h } = canvasOf(c), unit = Math.min(w, h);
-  const n = (key, value, min, max, unit) => `<label class="st-n"><span>${unit}</span><input type="number" data-native data-st="${key}" value="${value}" min="${min}" max="${max}"></label>`;
+  const { w, h } = canvasOf(c), unit = Math.min(w, h), n = numHtml;
   const row = (label, body, cls = "") => `<div class="st-p"><span>${label}</span><div${cls ? ` class="${cls}"` : ""}>${body}</div></div>`;
   const name = row(t("Name"), `<input class="field st-tx" data-native data-st="label" value="${esc(x.label)}" placeholder="${esc(nameOf({ ...x, label: "" }))}" maxlength="40" spellcheck="false">`);
   const locked = x.locked ? `<div class="st-none">${t("Locked: it cannot be moved or sized on the preview until you unlock it.")}</div>` : "";
@@ -1941,11 +1942,12 @@ function propsHtml(c, sc = workScene(c), withVf = true) {
   if (x.type === "blur") return `${name}${locked}${place}${size}${row(t("Strength"), n("strength", x.strength, 1, 100, "%"))}`;
   if (x.type === "web") return `${name}${locked}
     ${row(t("URL"), `<input class="field st-tx" type="${urlType(x.url)}" data-native data-st="url" value="${esc(x.url)}" placeholder="https://" spellcheck="false" autocomplete="off">${secretUrl(x.url) ? `<button class="btn sm" data-pact="url-show">${urlShown ? t("Hide") : t("Show")}</button>` : ""}`)}
+    ${secretUrl(x.url) ? row(t("Test"), testsHtml(x), "st-tests") : ""}
     ${row(t("Page size"), `${n("pw", x.pw, 16, 3840, "W")}${n("ph", x.ph, 16, 2160, "H")}`)}
     ${row(t("Custom CSS"), `<textarea class="field st-css" data-native data-st="css" rows="3" spellcheck="false">${esc(x.css)}</textarea>`)}
     ${place}${size}
     ${row(t("Opacity"), n("opacity", x.opacity, 5, 100, "%"))}
-    ${row("", `<button class="btn sm" data-pact="web-reload">${t("Refresh page")}</button>${secretUrl(x.url) ? `<button class="btn sm" data-pact="wid-test">${t("Test alert")}</button>` : ""}<button class="btn sm" data-pact="fit">${t("Fit")}</button><button class="btn sm" data-pact="reset">${t("Reset")}</button>`)}
+    ${row("", `<button class="btn sm" data-pact="web-reload">${t("Refresh page")}</button><button class="btn sm" data-pact="fit">${t("Fit")}</button><button class="btn sm" data-pact="reset">${t("Reset")}</button>`)}
     <div class="st-none">${t("Shows a web page, such as a Streamlabs or StreamElements widget. For a solid background, use Filters, Colour key.")}</div>`;
   if (x.type === "color") return `${name}${locked}${row(t("Colour"), `<input type="color" class="st-color" data-native data-st="color" value="${x.color}" title="${esc(t("Colour"))}">`)}${place}${size}
     ${row(t("Turn"), n("rot", x.rot, -180, 180, "°"))}${row(t("Opacity"), n("opacity", x.opacity, 5, 100, "%"))}`;
@@ -1984,9 +1986,8 @@ function vfPaneHtml(c, sc) {
   const x = editList(c, sc).find((v) => v.id === sel);
   if (!x) return `<div class="st-none">${t("Click a source to move, size, crop or turn it.")}</div>`;
   if (!x.vf) return `<div class="st-none">${t("This source has no video filters.")}</div>`;
-  const n = (key, value, min, max, unit) => `<label class="st-n"><span>${unit}</span><input type="number" data-native data-st="${key}" value="${value}" min="${min}" max="${max}"></label>`;
   const row = (label, body, cls = "") => `<div class="st-p"><span>${label}</span><div${cls ? ` class="${cls}"` : ""}>${body}</div></div>`;
-  return vfHtml(x, n, row).replace(/<div class="st-vf-h">[\s\S]*?<\/div>/, "");
+  return vfHtml(x, numHtml, row).replace(/<div class="st-vf-h">[\s\S]*?<\/div>/, "");
 }
 function vfHtml(x, n, row) {
   if (!x.vf) return "";
@@ -1994,7 +1995,7 @@ function vfHtml(x, n, row) {
   const cc = row(t("Color correction"), tog("vf-cc", v.cc, v.cc ? t("On") : t("Off")))
     + (!v.cc ? "" : row(t("Brightness"), n("vf-bright", v.bright, -100, 100, "")) + row(t("Contrast"), n("vf-contrast", v.contrast, 0, 200, "%"))
       + row(t("Saturation"), n("vf-sat", v.sat, 0, 300, "%")) + row(t("Gamma"), n("vf-gamma", v.gamma, 10, 300, "%")) + row(t("Hue"), n("vf-hue", v.hue, -180, 180, "°")));
-  const lut = row(t("LUT"), v.lut ? `<span class="st-dim st-vf-name" title="${esc(v.lut_name)}">${esc(v.lut_name || t("LUT"))}</span>${n("vf-lut_mix", v.lut_mix, 0, 100, t("Amount"))}<button class="btn sm" data-pact="vf-lut-drop">${t("Remove")}</button>`
+  const lut = row(t("LUT"), v.lut ? `<span class="st-dim st-vf-name" title="${esc(v.lut_name)}">${esc(v.lut_name || t("LUT"))}</span>${n("vf-lut_mix", v.lut_mix, 0, 100, "%")}<button class="btn sm" data-pact="vf-lut-drop">${t("Remove")}</button>`
     : `<button class="btn sm" data-pact="vf-lut-pick">${t("Add a LUT file…")}</button>`);
   const key = row(t("Chroma key"), tog("vf-key", v.key, v.key ? t("On") : t("Off")) + (v.key ? `<input type="color" class="st-color" data-native data-st="vf-key_color" value="${v.key_color}" title="${esc(t("Key color"))}">` : ""))
     + (!v.key ? "" : row(t("Similarity"), n("vf-key_sim", v.key_sim, 1, 100, "%")) + row(t("Smoothness"), n("vf-key_blend", v.key_blend, 0, 100, "%")));
@@ -2284,10 +2285,16 @@ const webSource = (o) => ({ id: rid("web"), type: "web", url: "", pw: 800, ph: 6
 let widgetText = "";
 const widgetLinks = () => [...new Set(widgetText.split(/\s+/).filter(Boolean))].slice(0, 20).map(widgetOf);
 const widgetListHtml = () => widgetLinks().map((x) => `<div class="st-wid${x.why ? " bad" : ""}">${ICON.web}<span>${esc(x.why || x.name)}</span>${x.why ? "" : `<em>${x.w} × ${x.h}</em>`}</div>`).join("");
+/** The widgets that are in the scene already, each with its test. */
+function widgetsHereHtml() {
+  const list = sources(ctx, workScene(ctx)).filter((x) => x.type === "web" && secretUrl(x.url)), can = list.filter((x) => testWay(x) !== "away");
+  if (!list.length) return "";
+  return `<div class="st-wid-here"><div class="st-wid-h"><b>${t("In this scene")}</b>${can.length > 1 ? `<button class="btn sm" data-pact="wid-test">${t("Test all")}</button>` : ""}</div>${list.map((x) => `<div class="st-wid">${ICON.web}<span>${esc(nameOf(x))}</span><button class="btn sm" data-pact="wid-test" data-wid="${esc(x.id)}">${testWay(x) === "away" ? t(/streamelements/i.test(x.url) ? "Test in StreamElements" : "Test in Streamlabs") : t("Test")}</button></div>`).join("")}</div>`;
+}
 function widgetWinHtml() {
   const n = widgetLinks().filter((x) => !x.why).length;
   return modalHtml("st-wid-dlg", t("Streamlabs and StreamElements"), `<div class="st-wid-b"><p class="st-dim">${t("Paste one or more widget links, one on each line. They stay hidden, because anyone who has one can use your widget.")}</p>
-    <textarea class="field st-wid-in" data-native data-wid-in rows="4" spellcheck="false" autocomplete="off" placeholder="https://streamlabs.com/alert-box/…">${esc(widgetText)}</textarea><div class="st-wid-list">${widgetListHtml()}</div>
+    <textarea class="field st-wid-in" data-native data-wid-in rows="4" spellcheck="false" autocomplete="off" placeholder="https://streamlabs.com/alert-box/…">${esc(widgetText)}</textarea><div class="st-wid-list">${widgetListHtml()}</div>${widgetsHereHtml()}
     <p class="st-dim">${t("Themes and OBS scenes: drop a .overlay or .json file on the preview.")}</p></div>`,
     `<div class="st-dlg-f"><button class="btn" data-pact="wid-import">${t("Import a file…")}</button><span class="st-grow"></span><button class="btn" data-pact="rp-close">${t("Cancel")}</button><button class="btn primary" data-pact="wid-take"${n ? "" : " disabled"}>${n > 1 ? t("Add {n}", { n }) : t("Add")}</button></div>`);
 }
@@ -2299,6 +2306,50 @@ function widgetsTake(c, sc) {
     list.push(src); sel = src.id;
   }
   widgetText = ""; rpPane = "";
+}
+/* A test plays in the widget itself: Glint hands its page what Streamlabs would send (widgettest.js). */
+const TESTS = [["follow", "Follow"], ["subscription", "Subscription"], ["donation", "Tip"], ["bits", "Bits"], ["raid", "Raid"], ["superchat", "Super Chat"]];
+/** These show a sample of their own instead, and these can only be tried on Streamlabs' site. */
+const TEST_SAMPLE = ["chat-box", "end-credits", "donation-ticker", "viewer-count", "emote-wall"], TEST_AWAY = ["poll", "media", "sponsor-banner", "game-pulse", "chat-highlight"], SAMPLE_MS = 15000;
+const widgetKind = (url) => { try { const u = new URL(url), p = u.pathname.split("/").filter(Boolean); return /(^|\.)streamlabs\.com$/.test(u.hostname) ? (p[0] === "widgets" ? p[1] : p[0]) || "" : ""; } catch { return ""; } };
+const testWay = (x) => { const kind = widgetKind(x.url); return !kind || TEST_AWAY.includes(kind) ? "away" : TEST_SAMPLE.includes(kind) ? "sample" : "event"; };
+function testEvent(kind) {
+  const id = Math.random().toString(36).slice(2) + Date.now().toString(36), who = { name: "Glint", from: "Glint", isTest: true, priority: 10, emotes: null, _id: id }, text = t("This is a test");
+  const money = { amount: "5.00", formatted_amount: "$5.00", formattedAmount: "$5.00", currency: "USD" };
+  const more = { follow: { id, created_at: new Date().toISOString().slice(0, 19).replace("T", " ") }, subscription: { months: 3, message: text, sub_plan: "1000", sub_plan_name: "Tier 1", sub_type: "resub" }, donation: { id, ...money, message: text, from_user_id: null },
+    bits: { id, amount: "100", message: `cheer100 ${text}` }, raid: { raiders: 25 }, superchat: { id, ...money, amount: "5000000", displayString: "$5.00", comment: text, message: text } }[kind];
+  return { type: kind, message: [{ ...who, ...more }], event_id: `evt_${id}`, ...(kind === "donation" ? {} : { for: kind === "superchat" ? "youtube_account" : "twitch_account" }) };
+}
+const testsHtml = (x) => { const way = testWay(x), b = (kind, label) => `<button class="btn sm" data-pact="wid-test" data-wid="${esc(x.id)}" data-kind="${kind}">${t(label)}</button>`;
+  return way === "event" ? TESTS.map(([kind, label]) => b(kind, label)).join("") : way === "sample" ? b("sample", "Show a sample") : b("away", /streamelements/i.test(x.url) ? "Test in StreamElements" : "Test in Streamlabs"); };
+const testAsks = new Map();
+window.addEventListener("message", (e) => {
+  const { id, said } = (e.data && e.data.glintWidgetSaid) || {}, x = testAsks.get(id);
+  if (!x || !/(^|\.)streamlabs\.com$/.test(new URL(e.origin).hostname)) return;
+  testAsks.delete(id);
+  testSaid(x, said);
+});
+function testSaid(x, said) {
+  const why = { dead: t("{name}: this link is no longer valid. Copy it again in Streamlabs", { name: x }), offline: t("{name} is not connected to Streamlabs yet. Try again in a moment", { name: x }), still: t("{name} did not move. It may be set not to show this", { name: x }) }[said];
+  if (why) ctx.flash(why, true);
+}
+/** Plays a test in each of `list`, on the preview and in what is recorded or streamed. */
+async function widgetTest(c, list, kind) {
+  const here = list.filter((x) => testWay(x) !== "away");
+  if (!here.length) return void c.open(testPage(list[0].url)).catch(c.fail);
+  if (run.running && !(run.live && run.live.idle) && (await c.confirm({ title: t("Test"), text: t("You are live. Your viewers will see and hear the test."), ok: t("Test"), cancel: t("Cancel") })) !== "yes") return;
+  let seen = 0;
+  for (const x of here) {
+    const id = rid("test"), ask = testWay(x) === "sample" ? { sample: SAMPLE_MS } : { event: testEvent(TESTS.some(([k]) => k === kind) ? kind : "follow") };
+    const pages = [...document.querySelectorAll(`.st-stage .st-src[data-src="${CSS.escape(x.id)}"] iframe.st-webpg`)];
+    if (pages.length) { testAsks.set(id, nameOf(x)); setTimeout(() => testAsks.delete(id), 20000); }
+    // Streamlabs sends www and http on to this address, and the browser hands a message only to the page it is for.
+    pages.forEach((f, i) => f.contentWindow.postMessage({ glintWidgetTest: { ...ask, id: i ? "" : id } }, "https://streamlabs.com"));
+    const out = webOpen.has(x.id) && webOpen.get(x.id).hwnd;
+    if (out) c.invoke("web_source_test", { id: x.id, ask }).then((said) => { if (!pages.length || said !== "sent") testSaid(nameOf(x), said); }).catch(c.fail);
+    if (pages.length || out) seen++;
+  }
+  if (!seen) c.flash(t("Switch the preview and the widget on to see its test"), true);
 }
 const testPage = (url) => (/streamelements\.com/i.test(url) ? "https://streamelements.com/dashboard/overlays" : "https://streamlabs.com/dashboard#/alertbox");
 
@@ -2585,7 +2636,14 @@ function sceneAct(name, el, c) {
   if (name === "wid-open") { rpPane = "widgets"; widgetText = ""; c.render(); const el = document.querySelector("[data-wid-in]"); if (el) el.focus(); return true; }
   if (name === "wid-take") { widgetsTake(c, sc); return done(); }
   if (name === "wid-import") { c.invoke("pick_scene_file").then((path) => path && importScenes(c, path)).catch(c.fail); return true; }
-  if (name === "wid-test" && x) { c.open(testPage(x.url)).catch(c.fail); return true; }
+  if (name === "wid-test") {
+    const all = sources(c, sc).filter((v) => v.type === "web" && secretUrl(v.url)), of = all.filter((v) => el.dataset.wid ? v.id === el.dataset.wid : testWay(v) !== "away");
+    if (!of.length) return true;
+    // The window lies over the preview, where the test is to be seen.
+    if (rpPane === "widgets" && testWay(of[0]) !== "away") { rpPane = ""; c.render(); }
+    widgetTest(c, of, el.dataset.kind).catch(c.fail);
+    return true;
+  }
   if (name === "url-show") { urlShown = urlShown ? "" : sel; c.render(); return true; }
   if (name === "set-del") { setDrop(c).catch(c.fail); return true; }
   if (name === "web-reload" && x && x.type === "web") {
@@ -2848,8 +2906,8 @@ function studioHtml(c) {
         <div class="st-screen live"><div class="st-cap"><span class="st-red">${t("Live")}</span><b>${esc(lv.name)}</b></div>${stageHtml(c, lv, false)}</div>
       </div>
       <div class="st-dock">
-        <section class="st-panel"><h3><span>${t("Scenes")}</span><span><button class="st-ib" data-pact="sc-add" title="${esc(t("New scene"))}">${ICON.plus}</button><button class="st-ib" data-pact="sc-dup" title="${esc(t("Duplicate"))}">${ICON.copy}</button><button class="st-ib" data-pact="sc-del" title="${esc(t("Delete scene"))}"${scenesOf(c).length < 2 ? " disabled" : ""}>${ICON.bin}</button></span></h3>${setHtml(c)}<div class="st-plist">${scenesHtml(c)}</div><div class="st-foot">${t("1 to 9 pick a scene, Enter switches")}</div></section>
-        <section class="st-panel"><h3><span>${t("Sources")}</span></h3><div class="st-plist">${listHtml(c, ed)}</div><div class="st-add">${addHtml(c, ed)}</div></section>
+        <section class="st-panel"><h3><span>${t("Scenes")}</span><span><button class="st-ib" data-pact="sc-add" title="${esc(t("New scene"))}">${ICON.plus}</button><button class="st-ib" data-pact="sc-dup" title="${esc(t("Duplicate"))}">${ICON.copy}</button><button class="st-ib" data-pact="sc-del" title="${esc(t("Delete scene"))}"${scenesOf(c).length < 2 ? " disabled" : ""}>${ICON.bin}</button></span></h3>${setHtml(c)}<div class="st-plist" data-list="scenes">${scenesHtml(c)}</div><div class="st-foot">${t("1 to 9 pick a scene, Enter switches")}</div></section>
+        <section class="st-panel"><h3><span>${t("Sources")}</span></h3><div class="st-plist" data-list="sources">${listHtml(c, ed)}</div><div class="st-add">${addHtml(c, ed)}</div></section>
         <section class="st-panel st-props-panel"><h3><span>${t("Properties")}</span></h3><div class="st-props" ${propsOf(ed)}>${propsHtml(c, ed)}</div></section>
         <section class="st-panel"><h3><span>${t("Mixer")}</span></h3><div class="st-mixer">${mixerHtml(c)}</div></section>
       </div>
@@ -3151,7 +3209,7 @@ function dockDefs(c, mode) {
       <div class="st-obs-tools">${ib("rp-add", ICON.plus, t("Add Source"))}${ib("src-del", ICON.bin, t("Remove"), !x)}${ib("rp-props", ICON.gear, t("Properties"), !x)}${ib("src-up", ICON.up, t("Bring forward"), !x)}${ib("src-down", ICON.down, t("Send back"), !x)}</div>` },
     { id: "mixer", title: t("Audio Mixer"), cls: flat ? "st-obs-mixh" : "st-obs-mix", w: 1.6, body: () => `<div class="st-mixer">${mixerHtml(c)}</div>
       <div class="st-obs-tools">${ib("rp-audio", ICON.plus, t("Add Audio Source"), mixOf(c).inputs.length >= MAX_INPUTS)}<span class="st-grow"></span><button class="st-ib${flat ? "" : " on"}" data-pact="dock-mix" title="${esc(t("Vertical layout"))}" aria-pressed="${!flat}">${MIX_TURN}</button></div>` },
-    { id: "transitions", title: t("Scene Transitions"), cls: "st-obs-trans", w: 0.9, body: () => `<div class="st-obs-pad"><select class="field" data-studio="transition"><option value="cut"${c.s.transition === "cut" ? " selected" : ""}>${t("Cut")}</option><option value="fade"${c.s.transition === "fade" ? " selected" : ""}>${t("Fade")}</option></select>${c.s.transition === "fade" ? `<label class="st-obs-dur"><span>${t("Duration")}</span><input class="field" type="number" data-studio="fade_ms" min="${FADE_MS[0]}" max="${FADE_MS[1]}" step="50" value="${fadeMs(c)}"><span>ms</span></label>` : ""}</div>` },
+    { id: "transitions", title: t("Scene Transitions"), cls: "st-obs-trans", w: 0.9, body: () => `<div class="st-obs-pad"><select class="field" data-studio="transition"><option value="cut"${c.s.transition === "cut" ? " selected" : ""}>${t("Cut")}</option><option value="fade"${c.s.transition === "fade" ? " selected" : ""}>${t("Fade")}</option></select>${c.s.transition === "fade" ? `<label class="st-obs-dur"><span>${t("Duration")}</span><input class="field" type="number" data-native data-studio="fade_ms" min="${FADE_MS[0]}" max="${FADE_MS[1]}" step="50" value="${fadeMs(c)}"><span>ms</span></label>` : ""}</div>` },
     { id: "controls", title: t("Controls"), cls: "st-obs-ctl", w: 1, body: () => `<div class="st-obs-pad">${controls()}</div>` },
   ];
   if (mode === "stream") for (const d of X("docks") || []) if (d && d.id && !list.some((v) => v.id === d.id)) list.push(d);
@@ -3647,7 +3705,8 @@ function dockBind(c, root, mode) {
    Drawing the page puts all of it there anew. The pictures that run (cameras, videos, web pages) and the box that is being
    typed in are moved over from the page before, which moveBefore does without stopping them. A box taken out of the page
    would fire its change event half-way through the text, and a copy of it none at all. */
-const KEEP_RUNS = ".st-stage iframe.st-webpg, .st-stage video", KEEP_SCROLL = ".st-plist, .st-mixer, .st-obs-pad, .st-stats, .st-notes, .st-chat-list, .st-feed-list, .st-ses";
+const KEEP_RUNS = ".st-stage iframe.st-webpg, .st-stage video", KEEP_SCROLL = [".st-plist", ".st-mixer", ".st-obs-pad", ".st-stats", ".st-notes", ".st-chat-list", ".st-feed-list", ".st-ses", ".st-studio .st-dock",
+  ".st-set-nav", ".st-set-pane", ".st-obs-win-b", ".st-obs-fxwin", ".st-props", ".st-add-list", ".st-aud", ".st-wid-b", ".st-left-list", ".st-x-dlg", ".st-x-dlg *:not(option)", ".st-pv-menu"].join();
 // The menus and dialogs over the page see to their own focus.
 const KEEP_FOCUS = ".st-dk-area > .st-dk, .st-dk-lines, .st-obs-bar, .st-obs-win, .st-dk-menu";
 const KEEP_TYPED = ":is(input, textarea):is([data-st], [data-studio])";
@@ -3789,7 +3848,7 @@ function afterRec(c, root, mode = obsMode) {
       e.stopPropagation(); e.preventDefault(); rpPane = ""; paneBack = ""; modalCtx.render();
     }, true);
   }
-  if (studio) return;
+  if (studio) return keepBack(root);
   clearInterval(rpTimer); rpTimer = 0;
   if (recording() || status.running) rpTimer = setInterval(() => {
     const r = qsAll(".st-rp-time"), l = qsAll(".st-live-time");
@@ -3993,7 +4052,6 @@ const LANG = {
     "Gamma": "감마",
     "Hue": "색조",
     "LUT": "LUT",
-    "Amount": "강도",
     "Add a LUT file…": "LUT 파일 추가…",
     "Chroma key": "크로마 키",
     "Key color": "키 색상",
@@ -4371,7 +4429,24 @@ const LANG = {
     "Streamlabs no longer has this widget": "Streamlabs에서 없어진 위젯이에요",
     "Subscriber goal": "구독자 목표",
     "Super Chat goal": "Super Chat 목표",
-    "Test alert": "알림 테스트",
+    "Test": "테스트",
+    "Follow": "팔로우",
+    "Subscription": "구독",
+    "Tip": "후원",
+    "Bits": "비트",
+    "Raid": "레이드",
+    "Super Chat": "Super Chat",
+    "Show a sample": "샘플 보기",
+    "Test in Streamlabs": "Streamlabs에서 테스트",
+    "Test in StreamElements": "StreamElements에서 테스트",
+    "This is a test": "테스트예요",
+    "{name}: this link is no longer valid. Copy it again in Streamlabs": "{name}: 이 링크는 더 이상 쓸 수 없어요. Streamlabs에서 다시 복사하세요",
+    "{name} is not connected to Streamlabs yet. Try again in a moment": "{name}이(가) 아직 Streamlabs에 연결되지 않았어요. 잠시 후 다시 해 보세요",
+    "{name} did not move. It may be set not to show this": "{name}이(가) 움직이지 않았어요. 이 알림을 표시하지 않도록 설정되어 있을 수 있어요",
+    "You are live. Your viewers will see and hear the test.": "방송 중이에요. 시청자가 테스트를 보고 듣게 돼요.",
+    "Switch the preview and the widget on to see its test": "테스트를 보려면 미리보기와 위젯을 켜세요",
+    "In this scene": "이 장면에 있는 위젯",
+    "Test all": "모두 테스트",
     "Text cannot be turned": "텍스트는 회전할 수 없어요",
     "Text has one line in Glint": "Glint에서는 텍스트가 한 줄이에요",
     "The file does not say what it is": "파일에 이 소스의 정보가 없어요",
@@ -4442,7 +4517,6 @@ const LANG = {
     "Gamma": "Γάμμα",
     "Hue": "Απόχρωση",
     "LUT": "LUT",
-    "Amount": "Ένταση",
     "Add a LUT file…": "Προσθήκη αρχείου LUT…",
     "Chroma key": "Χρωματικό κλειδί",
     "Key color": "Χρώμα κλειδιού",
@@ -4820,7 +4894,24 @@ const LANG = {
     "Streamlabs no longer has this widget": "Το Streamlabs δεν έχει πια αυτό το widget",
     "Subscriber goal": "Στόχος συνδρομητών",
     "Super Chat goal": "Στόχος Super Chat",
-    "Test alert": "Δοκιμή ειδοποίησης",
+    "Test": "Δοκιμή",
+    "Follow": "Follow",
+    "Subscription": "Συνδρομή",
+    "Tip": "Δωρεά",
+    "Bits": "Bits",
+    "Raid": "Raid",
+    "Super Chat": "Super Chat",
+    "Show a sample": "Εμφάνιση δείγματος",
+    "Test in Streamlabs": "Δοκιμή στο Streamlabs",
+    "Test in StreamElements": "Δοκιμή στο StreamElements",
+    "This is a test": "Αυτή είναι μια δοκιμή",
+    "{name}: this link is no longer valid. Copy it again in Streamlabs": "{name}: αυτός ο σύνδεσμος δεν ισχύει πια. Αντίγραψέ τον ξανά από το Streamlabs",
+    "{name} is not connected to Streamlabs yet. Try again in a moment": "Το {name} δεν έχει συνδεθεί ακόμη στο Streamlabs. Δοκίμασε ξανά σε λίγο",
+    "{name} did not move. It may be set not to show this": "Το {name} δεν κινήθηκε. Ίσως είναι ρυθμισμένο να μην το δείχνει",
+    "You are live. Your viewers will see and hear the test.": "Μεταδίδεις ζωντανά. Οι θεατές σου θα δουν και θα ακούσουν τη δοκιμή.",
+    "Switch the preview and the widget on to see its test": "Άνοιξε την προεπισκόπηση και το widget για να δεις τη δοκιμή του",
+    "In this scene": "Σε αυτή τη σκηνή",
+    "Test all": "Δοκιμή όλων",
     "Text cannot be turned": "Το κείμενο δεν περιστρέφεται",
     "Text has one line in Glint": "Στο Glint το κείμενο έχει μία γραμμή",
     "The file does not say what it is": "Το αρχείο δεν λέει τι είναι",

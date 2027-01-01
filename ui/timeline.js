@@ -1739,16 +1739,16 @@ function mountTimeline(host, opts) {  const m = opts.model;
     ctx.fillStyle = C.accent;
     ctx.fillRect(bx0, y, bx1 - bx0, bh);
     ctx.globalAlpha = 1;
-    const ok = st.thumbs.filter((x) => x.ok).length;
+    const ok = st.thumbs.some((g) => g.pics.some((x) => x.ok));
     const strip = (from, to, part) => {
-      const n = st.thumbs.length, tw = Math.max(24, (bh * 16) / 9);
+      const tw = Math.max(24, (bh * 16) / 9);
       for (let k = Math.floor((from + st.scrollX - tlPad) / tw); ; k++) {
         const sx = tlPad + k * tw - st.scrollX;
-        if (sx >= to) break;
+        if (!(sx < to)) break;
         let mid = ((k + 0.5) * tw) / st.pps;
-        if (part) mid = emToSrc(m, Math.min(part.end - 1e-6, Math.max(part.at, mid)));
-        const img = nearestThumb(Math.min(n - 1, Math.max(0, Math.floor((mid / srcLen()) * n))));
-        if (!img) break;
+        if (part) mid = emPartSrcAt(part, Math.min(part.len - 1e-3, Math.max(0, mid - part.at)));
+        const img = thumbAt(mid);
+        if (!img) continue;
         const iw = img.naturalWidth, ih = img.naturalHeight;
         let cx = 0, cy = 0, cw = iw, ch = ih;
         if (iw / ih > tw / bh) { cw = ih * (tw / bh); cx = (iw - cw) / 2; } else { ch = iw / (tw / bh); cy = (ih - ch) / 2; }
@@ -2041,8 +2041,11 @@ function mountTimeline(host, opts) {  const m = opts.model;
     }
     return null;
   }
-  function nearestThumb(i) {
-    const list = st.thumbs;
+  /** Only a picture of the clip that is there: another clip's would pass for it. */
+  function thumbAt(src) {
+    const g = st.thumbs.length === 1 ? st.thumbs[0] : st.thumbs.find((x) => src >= x.at - 1e-6 && src < x.at + x.len);
+    if (!g) return null;
+    const list = g.pics, i = Math.min(list.length - 1, Math.max(0, Math.floor(((src - g.at) / (g.len || srcLen())) * list.length)));
     for (let d = 0; d < list.length; d++) {
       if (list[i - d]?.ok) return list[i - d].img;
       if (list[i + d]?.ok) return list[i + d].img;
@@ -3439,17 +3442,25 @@ function mountTimeline(host, opts) {  const m = opts.model;
       barTips();
       updateBar();
     },
-    setThumbs(urls) {
+    /** One clip's pictures, or `{ at, len, urls }` for each clip of a project. */
+    setThumbs(list) {
       if (st.dead) return;
-      for (const x of st.thumbs) { x.img.onload = x.img.onerror = null; }
-      st.thumbs = (Array.isArray(urls) ? urls : []).map((url) => {
-        const x = { img: new Image(), ok: false };
+      const have = new Map(st.thumbs.flatMap((g) => g.pics).map((x) => [x.url, x]));
+      const groups = !Array.isArray(list) || !list.length ? [] : typeof list[0] === "string" ? [{ at: 0, len: 0, urls: list }] : list;
+      const used = new Set();
+      const pic = (url) => {
+        used.add(url);
+        if (have.has(url)) return have.get(url);
+        const x = { url, img: new Image(), ok: false };
+        have.set(url, x);
         x.img.decoding = "async";
         x.img.onload = () => { x.ok = x.img.naturalWidth > 0; markLane("video"); };
         x.img.onerror = () => console.warn("Glint timeline: could not load a film strip frame", url);
         x.img.src = url;
         return x;
-      });
+      };
+      st.thumbs = groups.map((g) => ({ at: g.at, len: g.len, pics: g.urls.map(pic) }));
+      for (const [url, x] of have) if (!used.has(url)) x.img.onload = x.img.onerror = null;
       markLane("video");
     },
     setWaveform(rowId, data) {
@@ -3561,7 +3572,7 @@ function mountTimeline(host, opts) {  const m = opts.model;
       host.removeEventListener("click", onClick);
       host.removeEventListener("input", onInput);
       host.removeEventListener("change", onChangeEv);
-      for (const x of st.thumbs) { x.img.onload = x.img.onerror = null; x.img.src = ""; }
+      for (const x of st.thumbs.flatMap((g) => g.pics)) { x.img.onload = x.img.onerror = null; x.img.src = ""; }
       st.thumbs = [];
       st.waves.clear();
       clearInterval(idleTimer);

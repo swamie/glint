@@ -324,6 +324,14 @@ pub fn hidden_cmd(program: &Path) -> Command {
     c
 }
 
+/// For what nobody waits for: pictures and sound shapes of a long project, made while it is edited.
+pub fn hidden_cmd_low(program: &Path) -> Command {
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    let mut c = hidden_cmd(program);
+    c.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    c
+}
+
 static EXPORT_PRIORITY: AtomicU32 = AtomicU32::new(0);
 
 pub fn set_export_priority(name: &str) {
