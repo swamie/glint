@@ -167,7 +167,44 @@ function exsSummaryHtml(o) {
   return rows.map(([k, v]) => `<div class="exs-k">${esc(k)}</div><div class="exs-v" title="${esc(v)}">${esc(v)}</div>`).join("");
 }
 
+/** What the export gives, in one line: a file size that was asked for is a limit, any other is a guess. */
+function exsGives(o = exsLoad(), ctx = EXS.ctx) {
+  if (!ctx) return "";
+  const r = exsResult(o, ctx), est = exsEstimate(o, r, ctx);
+  return [r.w && r.h ? `${r.w} × ${r.h}` : "", r.fps ? `${r.fps} fps` : "", est ? (o.rate === "size" ? t("up to {size}", { size: fmtSize(est) }) : `~${fmtSize(est)}`) : ""].filter(Boolean).join(" · ");
+}
+const exsHas = (ctx = EXS.ctx) => (ctx ? [ctx.srcW && ctx.srcH ? `${ctx.srcW} × ${ctx.srcH}` : "", ctx.fps ? `${ctx.fps} fps` : "", ctx.srcBytes ? fmtSize(ctx.srcBytes) : ""].filter(Boolean).join(" · ") : "");
+/** Whether these settings give a worse picture than the clip has. A crop or a turn is an edit and does not count. */
+function exsWorse(o = exsLoad(), ctx = EXS.ctx) {
+  if (!ctx || exsContentDefault(o)) return false;
+  const r = exsResult(o, ctx), sw = ctx.outW || ctx.srcW || 0, sh = ctx.outH || ctx.srcH || 0;
+  if (r.w * r.h < sw * sh * 0.98 || (ctx.fps && r.fps < ctx.fps - 0.5)) return true;
+  if (o.rate === "quality") return o.quality === "medium" || o.quality === "low";
+  const has = ctx.srcBytes && ctx.srcDur ? (ctx.srcBytes * 8) / ctx.srcDur : 0, gets = o.rate === "size" ? (r.dur ? ((+o.size_mb || 0) * 8e6) / r.dur : 0) : (+o.kbps || 0) * 1000;
+  return !!has && !!gets && gets / ({ hevc: 0.65, av1: 0.5 }[o.codec] || 1) < has * 0.6;
+}
+/** What Blur's own file takes from the settings: the size of the picture, nothing else. */
+const exsForBlur = (o = exsLoad()) => ({ ...EXS_DEFAULT, height: o.height });
+function exsButtons() {
+  const gives = exsGives(), worse = exsWorse();
+  for (const el of document.querySelectorAll("[data-exs-gives]")) { el.textContent = gives; el.hidden = !gives; }
+  for (const el of document.querySelectorAll("[data-exs-worse]")) { el.textContent = worse ? t("Lower quality than the original ({has}).", { has: exsHas() }) : ""; el.hidden = !worse; }
+}
+/** "keep", "replace" or null. */
+function exsAskWorse(o) {
+  return new Promise((resolve) => {
+    const el = $("#confirm"), row = (k, v) => `<div class="exs-k">${esc(k)}</div><div class="exs-v">${esc(v)}</div>`;
+    el.innerHTML = `<div class="confirm-box ed-unsaved exs-ask" role="alertdialog" aria-modal="true"><h3>${esc(t("Replace with a lower quality?"))}</h3><div class="exs-sum">${row(t("Original"), exsHas())}${row(t("Export"), exsGives(o))}</div><p>${esc(t("The original goes to the Recycle Bin."))}</p>
+      <div class="confirm-row"><button class="btn danger ed-leave" data-c="replace">${esc(t("Replace anyway"))}</button><button class="btn" data-c="">${esc(t("Cancel"))}</button><button class="btn primary" data-c="keep">${esc(t("Keep the original"))}</button></div></div>`;
+    el.hidden = false;
+    const done = (v) => { el.hidden = true; el.innerHTML = ""; el.onclick = null; askKey = null; resolve(v || null); };
+    askKey = (e) => { if (e.code === "Enter" || e.code === "NumpadEnter") done("keep"); else if (e.code === "Escape") done(null); };
+    el.onclick = (e) => { const b = e.target.closest("[data-c]"); if (b) done(b.dataset.c); else if (e.target === el) done(null); };
+  });
+}
+
 function exsSummary() {
+  exsButtons();
   const html = exsSummaryHtml(exsLoad());
   for (const box of [EXS.el?.querySelector(".exs-sum"), EXS.dlg?.querySelector(".exs-sum")]) if (box) box.innerHTML = html;
   const head = EXS.el?.querySelector(".exs-det-v");
@@ -252,6 +289,7 @@ function exsDraw() {
     EXS.el.querySelector(".exs-det")?.addEventListener("toggle", (e) => { try { localStorage.setItem(EXS_SUM_KEY, e.target.open ? "1" : "0"); } catch {} });
   }
   if (EXS.dlg) exsDrawDialog(o, ctx, busy);
+  exsButtons();
 }
 
 const EXS_SUM_KEY = "glint.exportSumOpen";
@@ -276,19 +314,20 @@ function exsDrawDialog(o, ctx, busy) {
       ${exsPresetRow(o, busy, true)}
       <div class="exs-cols">${exsFieldsHtml(o, ctx, busy)}</div>
     </div>
-    <div class="exs-foot"><button type="button" class="btn" data-exs-act="close">${esc(t("Done"))}</button>
+    <div class="exs-foot"><span class="exs-worse" data-exs-worse hidden></span><button type="button" class="btn" data-exs-act="close">${esc(t("Done"))}</button>
       <button type="button" class="btn primary" data-exs-act="export" ${busy || !ctx.canExport ? "disabled" : ""}>${esc(ctx.replace ? t("Export and replace") : t("Export"))}</button></div>`;
   const body = box.querySelector(".exs-body");
   if (body) body.scrollTop = keepScroll;
 }
 
-function exsOpenDialog() {
+function exsOpenDialog(byKey = false) {
   if (EXS.dlg) return;
+  EXS.byKey = byKey;
   const d = document.createElement("div");
   d.className = "exs-dlg";
   d.setAttribute("role", "dialog");
   d.setAttribute("aria-modal", "true");
-  d.innerHTML = '<div class="exs-box"></div>';
+  d.innerHTML = '<div class="exs-box" tabindex="-1"></div>';
   d.addEventListener("change", exsOnChange);
   d.addEventListener("click", (e) => { if (e.target === d) return exsCloseDialog(); exsOnClick(e); });
   d.addEventListener("input", exsOnInput);
@@ -298,7 +337,8 @@ function exsOpenDialog() {
   exsTakeKeys();
   EXS.watch = setInterval(() => { if (!EXS.el?.isConnected) exsCloseDialog(); }, 500);
   exsDraw();
-  d.querySelector('[data-exs="preset"]')?.focus();
+  // Not a field: the first key would change it.
+  d.querySelector(".exs-box")?.focus();
 }
 function exsTakeKeys() {
   askKey = (e) => {
@@ -317,7 +357,9 @@ function exsCloseDialog() {
   clearInterval(EXS.watch);
   askKey = EXS.prevAsk || null;
   EXS.prevAsk = null;
-  EXS.el?.querySelector(".exs-open")?.focus();
+  // After a click the next key is the editor's. On the button, Enter opened this window again.
+  if (EXS.byKey) EXS.el?.querySelector(".exs-open")?.focus();
+  else document.activeElement?.blur?.();
 }
 function exsOnInput(e) {
   if (!e.target.matches("[data-exs-name]")) return;
@@ -359,7 +401,7 @@ async function exsOnClick(e) {
   if (!b) return;
   const act = b.dataset.exsAct;
   try {
-    if (act === "open") return exsOpenDialog();
+    if (act === "open") return exsOpenDialog(e.detail === 0);
     if (act === "close") return exsCloseDialog();
     if (act === "export") { exsCloseDialog(); if (typeof edExport === "function") await edExport(false); return; }
     if (act === "pick-dir") {

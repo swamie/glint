@@ -356,11 +356,15 @@ fn sources(s: &Settings) -> Vec<Source> {
     if s.mic {
         out.push(Source::new(Kind::Mic, ""));
     }
-    if alone && (s.game_audio || game_mode) {
+    let split = desktop && s.record_tracks && crate::split::on(s);
+    if alone && (s.game_audio || split || game_mode) {
         out.push(Source::new(Kind::Game, ""));
     }
     if alone && cfg!(windows) {
         out.extend(crate::appaudio::wanted(s).into_iter().map(|a| Source::new(Kind::App(a.id), &a.name)));
+    }
+    if split {
+        out.push(Source::new(Kind::Rest, ""));
     }
     let now = util::now_secs();
     look(&mut out, &mut Vec::new(), now - LOOK_BACK, now);
@@ -571,20 +575,52 @@ fn sound_of(core: &Core, sources: &[Source], clean: Option<&mut CleanMic>, a: f6
     if sources.iter().any(|x| matches!(x.kind, Kind::App(_))) {
         out.extend(crate::appaudio::plans(&[(a, b)]).into_iter().filter_map(|p| Some((at(Kind::App(p.id))?, as_mixed(&p.pcm)))));
     }
+    if let Some(i) = at(Kind::Rest) {
+        out.extend(crate::split::part(&[(a, b)]).map(|p| (i, as_mixed(&p))));
+    }
     out
 }
 
 const WAITING_MOST: usize = 256 << 20;
 
+/// Sound on its way to ffmpeg. Most of the tracks of single programs are silent most of the time: that waits as a
+/// length, so more tracks do not fill `WAITING_MOST` sooner.
+#[derive(Debug, PartialEq)]
+enum Piece {
+    Sound(Vec<u8>),
+    Silence(usize),
+}
+
+impl Piece {
+    fn of(bytes: Vec<u8>) -> Piece {
+        if bytes.iter().all(|b| *b == 0) { Piece::Silence(bytes.len()) } else { Piece::Sound(bytes) }
+    }
+
+    /// What it takes of the memory while it waits.
+    fn held(&self) -> usize {
+        match self {
+            Piece::Sound(b) => b.len(),
+            Piece::Silence(_) => 0,
+        }
+    }
+
+    fn write(&self, to: &mut impl Write) -> std::io::Result<()> {
+        match self {
+            Piece::Sound(b) => to.write_all(b),
+            Piece::Silence(n) => std::io::copy(&mut std::io::Read::take(std::io::repeat(0), *n as u64), to).map(|_| ()),
+        }
+    }
+}
+
 /// Writes one track's sound whenever ffmpeg takes it. ffmpeg takes none that is ahead of the picture, and a
 /// still screen gives no picture for minutes: the sound waits here, and no track waits for another one.
-fn track_writer(mut sock: TcpStream, waiting: Arc<AtomicUsize>) -> mpsc::Sender<Vec<u8>> {
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+fn track_writer(mut sock: TcpStream, waiting: Arc<AtomicUsize>) -> mpsc::Sender<Piece> {
+    let (tx, rx) = mpsc::channel::<Piece>();
     std::thread::spawn(move || {
         let mut gone = false;
-        for bytes in rx {
-            gone = gone || sock.write_all(&bytes).is_err();
-            waiting.fetch_sub(bytes.len(), Ordering::SeqCst);
+        for piece in rx {
+            gone = gone || piece.write(&mut sock).is_err();
+            waiting.fetch_sub(piece.held(), Ordering::SeqCst);
         }
         let _ = sock.shutdown(std::net::Shutdown::Write);
     });
@@ -601,6 +637,8 @@ struct Sound {
     frames: Vec<(u64, u64)>,
     mix: f64,
     clean: Option<CleanMic>,
+    /// What could not be captured on its own before the recording began.
+    lost: f64,
 }
 
 impl Sound {
@@ -613,18 +651,35 @@ impl Sound {
             frames: vec![(0, 0); sources.len()],
             mix: 0.0,
             clean: s.mic_denoise.then(CleanMic::default),
+            lost: crate::split::lost_so_far(),
             sources,
         };
-        sound.tell();
+        sound.tell(false);
         sound
     }
 
-    fn left_out(&self) -> Vec<String> {
-        tracks::never_heard(&self.sources, &self.tracks, &self.frames.iter().map(|f| f.0 > 0).collect::<Vec<_>>())
+    fn loud(&self, i: usize) -> bool {
+        self.heard[i].peak.is_some_and(|p| p > tracks::SILENT_DB)
     }
 
-    fn tell(&self) {
-        finish_tracks(&self.file, self.left_out(), tracks::in_desktop(&self.sources, &self.tracks));
+    /// With Other, a silent track says nothing and goes too.
+    fn left_out(&self, apart: bool) -> Vec<String> {
+        let split = tracks::has_rest(&self.sources);
+        let heard: Vec<bool> = self.frames.iter().enumerate().map(|(i, f)| f.0 > 0 && (!split || self.loud(i))).collect();
+        tracks::never_heard(&self.sources, &self.tracks, &heard, apart)
+    }
+
+    /// Do the other tracks hold all that Desktop does? Only known at the end.
+    fn apart(&self) -> bool {
+        let Some(rest) = self.sources.iter().position(|x| x.kind == Kind::Rest) else { return false };
+        let secs = |f: u64| f as f64 / RATE as f64;
+        let all = self.frames.iter().map(|f| f.0).max().unwrap_or(0);
+        let program = |i: usize| matches!(self.sources[i].kind, Kind::Game | Kind::App(_)) && self.loud(i);
+        secs(all - self.frames[rest].0) < 1.5 && crate::split::whole(crate::split::lost_so_far() - self.lost, secs(all)) && (0..self.sources.len()).any(program)
+    }
+
+    fn tell(&self, apart: bool) {
+        finish_tracks(&self.file, self.left_out(apart), if apart { Vec::new() } else { tracks::in_desktop(&self.sources, &self.tracks) });
     }
 
     /// The bytes of each track for `frames` frames from `a` to `b`.
@@ -632,15 +687,16 @@ impl Sound {
         let got = sound_of(core, &self.sources, self.clean.as_mut(), a, b);
         let mut first = false;
         for (i, sound) in &got {
-            first |= self.frames[*i].0 == 0;
+            let was = (self.frames[*i].0 > 0, self.loud(*i));
             self.frames[*i].0 += frames as u64;
             self.frames[*i].1 += if self.sources[*i].other_output { frames as u64 } else { 0 };
             let peak = tracks::db(loudest(sound));
             let h = &mut self.heard[*i];
             h.peak = Some(h.peak.map_or(peak, |p| p.max(peak)));
+            first |= was != (true, self.loud(*i));
         }
         if first {
-            self.tell();
+            self.tell(false);
         }
         let desktop = tracks::has_desktop(&self.sources);
         let mut mix = 0f64;
@@ -670,10 +726,11 @@ impl Sound {
         for (x, (all, apart)) in self.sources.iter_mut().zip(&self.frames) {
             x.other_output = apart * 2 > *all;
         }
-        self.tell();
+        let apart = self.apart();
+        self.tell(apart);
         let mix = self.tracks.iter().any(|t| t.title == MIX).then(|| tracks::mix_db(self.mix));
-        let out = self.left_out();
-        let left = if out.is_empty() { String::new() } else { format!("; left out, never captured: {}", out.join(", ")) };
+        let out = self.left_out(apart);
+        let left = if out.is_empty() { String::new() } else { format!("; left out: {}", out.join(", ")) };
         util::log(&format!("recording audio: {}{left}{}", tracks::note(&self.sources, &self.heard, &self.tracks, mix), crate::clip::trouble_note()));
     }
 }
@@ -696,7 +753,7 @@ fn pieces(spans: &[(f64, f64)], from: f64, to: f64) -> Vec<(f64, f64, usize)> {
 /// `gave_up`: asked all the time, and true when nobody takes the sound any more.
 fn feed_audio(core: &Core, run: &Run, sound: &mut Sound, socks: Vec<TcpStream>, gave_up: &mut dyn FnMut() -> bool) {
     let waiting = Arc::new(AtomicUsize::new(0));
-    let writers: Vec<mpsc::Sender<Vec<u8>>> = socks.into_iter().map(|s| track_writer(s, waiting.clone())).collect();
+    let writers: Vec<mpsc::Sender<Piece>> = socks.into_iter().map(|s| track_writer(s, waiting.clone())).collect();
     let base = loop {
         if let Some(b) = *run.base.lock().unwrap() {
             break b;
@@ -724,12 +781,18 @@ fn feed_audio(core: &Core, run: &Run, sound: &mut Sound, socks: Vec<TcpStream>, 
         if to > from && waiting.load(Ordering::SeqCst) < WAITING_MOST {
             if to >= looked + LOOK_EVERY || end.is_some() {
                 looked = to;
+                if crate::split::unaligned() {
+                    if let (Some(desk), _) = core.rec.audio_parts(to - LOOK_BACK, to) {
+                        crate::split::align(&desk, &[(to - LOOK_BACK, to)]);
+                    }
+                }
                 look(&mut sound.sources, &mut sound.heard, (to - LOOK_BACK).max(base), to);
             }
             for (a, b, frames) in pieces(&run.presses.spans(base), from, to) {
                 for (bytes, writer) in sound.next(core, a, b, frames).into_iter().zip(&writers) {
-                    waiting.fetch_add(bytes.len(), Ordering::SeqCst);
-                    let _ = writer.send(bytes);
+                    let piece = Piece::of(bytes);
+                    waiting.fetch_add(piece.held(), Ordering::SeqCst);
+                    let _ = writer.send(piece);
                 }
             }
             from = to;
@@ -786,6 +849,15 @@ fn feed_video(core: &Core, run: &Run, mut stdin: ChildStdin, taken: &Taken, wrot
                 if at > *newest {
                     run.presses.picture(*newest, at);
                     *newest = at;
+                }
+            }
+            // On a screen that stands still the picture it begins with may not be complete before the end. The sound
+            // has to know when that is.
+            if let (None, true, Some((epoch, pts, off))) = (cursor, gops.is_empty(), next) {
+                let at = pts + *offsets.entry((id, epoch)).or_insert(off);
+                let mut base = run.base.lock().unwrap();
+                if base.is_none() && run.presses.spans(at).iter().any(|(a, b)| *a <= at && at < *b) {
+                    *base = Some(at);
                 }
             }
             for ((g, off), after) in gops.into_iter().zip(starts) {
@@ -876,17 +948,20 @@ fn record(core: &Arc<Core>, run: &Arc<Run>, ffmpeg: &Path) -> Result<Value, Stri
     let titles: Vec<String> = sound.tracks.iter().map(|t| t.title.clone()).collect();
     let listeners: Vec<TcpListener> = titles.iter().map(|_| TcpListener::bind("127.0.0.1:0")).collect::<Result<_, _>>().map_err(|e| format!("Glint could not open a local port for the recording: {e}"))?;
     let mut cmd = util::hidden_cmd(ffmpeg);
-    cmd.args(crate::ffrun::live_args(ffmpeg, util::sv(&["-hide_banner", "-loglevel", "error", "-y", "-copyts", "-dts_delta_threshold", "1000000", "-probesize", "1000000", "-analyzeduration", "1000000", "-thread_queue_size", "1024", "-f", "mpegts", "-i", "pipe:0"])));
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    // The sound first: ffmpeg opens one input after the other, and it takes several pictures to open the picture. A
+    // screen on which nothing moves gives one and then none, and the sound was never asked for.
     for (l, title) in listeners.iter().zip(&titles) {
         let port = l.local_addr().map(|a| a.port()).unwrap_or(0);
         // The Mix is louder than 16 bits can hold until ffmpeg's limiter had it.
         let format = if title == MIX { "f32le" } else { "s16le" };
         cmd.args(crate::ffrun::live_args(ffmpeg, util::sv(&["-thread_queue_size", "4096", "-probesize", "32", "-f", format, "-ar", &RATE.to_string(), "-ac", "2", "-i", &format!("tcp://127.0.0.1:{port}")])));
     }
-    cmd.args(["-map", "0:v:0"]);
+    cmd.args(crate::ffrun::live_args(ffmpeg, util::sv(&["-copyts", "-dts_delta_threshold", "1000000", "-probesize", "1000000", "-analyzeduration", "1000000", "-thread_queue_size", "1024", "-f", "mpegts", "-i", "pipe:0"])));
+    cmd.args(["-map", &format!("{}:v:0", titles.len())]);
     for (i, title) in titles.iter().enumerate() {
         let later = crate::ffrun::sound_later(&BASE.to_string());
-        cmd.arg("-map").arg(format!("{}:a", i + 1));
+        cmd.arg("-map").arg(format!("{i}:a"));
         cmd.arg(format!("-filter:a:{i}")).arg(if title == MIX { format!("{},{later}", tracks::LIMITER) } else { later });
     }
     cmd.args(crate::clip::name_args(&titles));
@@ -914,7 +989,6 @@ fn record(core: &Arc<Core>, run: &Arc<Run>, ffmpeg: &Path) -> Result<Value, Stri
         let r = run.clone();
         keep_markers(file_s.clone(), game.clone(), move || (!r.stop.load(Ordering::SeqCst)).then(|| r.markers.lock().unwrap().clone()));
     }
-    // The picture first: ffmpeg reads its start before it opens the sound's sockets.
     let (wrote_any, taken) = (Arc::new(AtomicBool::new(false)), Arc::new(Taken::default()));
     let video = {
         let (core, run, wrote, taken) = (core.clone(), run.clone(), wrote_any.clone(), taken.clone());
@@ -930,7 +1004,7 @@ fn record(core: &Arc<Core>, run: &Arc<Run>, ffmpeg: &Path) -> Result<Value, Stri
     let mut stall = Stall::of(taken);
     // ffmpeg connects to each socket in turn.
     let mut socks = Vec::new();
-    let mut waited = Instant::now();
+    let waited = Instant::now();
     let mut why = String::new();
     for (l, title) in listeners.iter().zip(&titles) {
         let _ = l.set_nonblocking(true);
@@ -950,13 +1024,7 @@ fn record(core: &Arc<Core>, run: &Arc<Run>, ffmpeg: &Path) -> Result<Value, Stri
                     why = "ffmpeg did not ask for the sound".into();
                     break;
                 }
-                Err(_) => {
-                    // It asks once it has a picture, and there is none in a pause and before the split.
-                    if run.presses.paused() || run.waiting.load(Ordering::SeqCst) {
-                        waited = Instant::now();
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
             }
         }
         if !why.is_empty() {
@@ -1341,7 +1409,7 @@ fn finish_one(core: &Core, ffmpeg: &Path, owed: &Owed) -> Left {
         }
     });
     if !left_out.is_empty() {
-        util::log(&format!("recording: left out of the file, never captured: {}", left_out.join(", ")));
+        util::log(&format!("recording: left out of the file: {}", left_out.join(", ")));
     }
     Left::Nothing
 }
@@ -1753,6 +1821,9 @@ fn test_pause(core: &Arc<Core>, ffmpeg: &Path, ts: &[u8], cfg: crate::recorder::
     let loud: Vec<(f64, f64)> = parts.iter().map(|f| (top(&levels_of(ffmpeg, f, 0, 440, 1600)), top(&levels_of(ffmpeg, f, 0, 1500, 1600)))).collect();
     check("split of a still picture, then stop: one file with all of it, and no failure", parts.len() == 1 && status()["state"] != "failed", format!("{parts:?}, {}", status()));
     check("pause, right after a split: nothing said in the pause is in either file", loud.iter().any(|l| l.0 > -20.0) && loud.iter().all(|l| l.1 < -40.0), format!("440 and 1500 Hz {loud:.0?} dB, {}", status()));
+    let (file, _) = recorded(3, false, false);
+    let said = top(&levels_of(ffmpeg, &file, 0, 440, 1600));
+    check("a picture that stood still before the recording began: the sound is recorded all the same", status()["state"] == "done" && said > -20.0, format!("440 Hz {said:.0} dB, {}", status()));
     for (name, moves, resume, denoise) in [("a still picture, then stop", 20, false, false), ("a still picture, then resume", 20, true, false), ("a still picture and noise suppression", 20, true, true), ("a moving picture", 78, true, false)] {
         let (file, kept) = recorded(moves, resume, denoise);
         let heard = |hz: u32| levels_of(ffmpeg, &file, 0, hz, 1600);
@@ -1833,6 +1904,7 @@ fn test_tracks(core: &Arc<Core>, ffmpeg: &Path, ts: &[u8], cfg: crate::recorder:
     let base = |s: &mut Settings, format: &str| {
         (s.capture_mode, s.record_format) = ("desktop".into(), format.into());
         (s.desktop_audio, s.mic, s.game_audio, s.discord_audio, s.record_tracks, s.mic_denoise) = (false, true, true, true, true, false);
+        s.split_audio = false;
     };
     let alone = crate::procaudio::supported();
     let clip = |file: &str| core.lib.lock().unwrap().clips.iter().find(|c| c.path.eq_ignore_ascii_case(file)).cloned().unwrap_or_default();
@@ -1929,13 +2001,18 @@ mod tests {
             readers.push(TcpStream::connect(l.local_addr().unwrap()).unwrap());
             writers.push(track_writer(l.accept().unwrap().0, waiting.clone()));
         }
-        let sound: Vec<u8> = (0..32 << 20).map(|i: usize| (i % 251) as u8).collect();
-        for piece in sound.chunks(100_003) {
+        // Every third stretch is silence, which takes no memory while it waits.
+        let sound: Vec<u8> = (0..32 << 20).map(|i: usize| if i / 100_003 % 3 == 2 { 0 } else { (i % 251) as u8 }).collect();
+        let mut loud = 0;
+        for bytes in sound.chunks(100_003) {
             for w in &writers {
-                waiting.fetch_add(piece.len(), Ordering::SeqCst);
-                w.send(piece.to_vec()).unwrap();
+                let piece = Piece::of(bytes.to_vec());
+                loud += piece.held();
+                waiting.fetch_add(piece.held(), Ordering::SeqCst);
+                w.send(piece).unwrap();
             }
         }
+        assert!(loud < sound.len() * 2 * 7 / 10, "{loud}");
         drop(writers);
         for r in readers.iter_mut().rev() {
             let mut got = Vec::new();
@@ -1953,7 +2030,7 @@ mod tests {
         let w = track_writer(l.accept().unwrap().0, waiting.clone());
         for _ in 0..200 {
             waiting.fetch_add(1 << 20, Ordering::SeqCst);
-            w.send(vec![0; 1 << 20]).unwrap();
+            w.send(Piece::Sound(vec![1; 1 << 20])).unwrap();
         }
         let until = Instant::now() + Duration::from_secs(10);
         while waiting.load(Ordering::SeqCst) > 0 && Instant::now() < until {

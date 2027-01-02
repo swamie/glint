@@ -15,7 +15,7 @@ let failed = 0;
 const check = (name, ok, extra = "") => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"} ${name}${extra ? ` (${extra})` : ""}`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const ALL = ["autostart", "bitrate", "buffer", "buffer_ram_secs", "aspect", "capture_light", "card_ext", "clip_details", "clip_format", "clip_press", "close_to_tray", "cursor", "desktop_audio", "desktop_device", "discord_audio", "encoder", "export_priority", "ffmpeg_path", "fps", "game_audio", "game_folders", "game_tray", "height", "hw_decode", "icon_theme", "method", "mic", "mic_denoise", "mic_mono", "mic_device", "monitor", "nav_opacity", "quality", "record_on_start", "renders_button", "screenshot_format", "screenshot_screen", "shot_button", "show_empty_main", "sound_volume", "ui_sounds", "ui_sounds_volume", "ui_zoom", "update_auto", "update_check", "update_early"];
+const ALL = ["aspect", "autostart", "bitrate", "buffer", "buffer_ram_secs", "capture_light", "card_ext", "clip_details", "clip_format", "clip_press", "close_to_tray", "cursor", "desktop_audio", "desktop_device", "encoder", "export_priority", "ffmpeg_path", "fps", "game_folders", "game_tray", "height", "hw_decode", "icon_theme", "method", "mic", "mic_denoise", "mic_device", "mic_mono", "monitor", "nav_opacity", "quality", "record_on_start", "renders_button", "screenshot_format", "screenshot_screen", "shot_button", "show_empty_main", "sound_volume", "split_audio", "ui_sounds", "ui_sounds_volume", "ui_zoom", "update_auto", "update_check", "update_early"];
 
 (async () => {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -60,6 +60,16 @@ const ALL = ["autostart", "bitrate", "buffer", "buffer_ram_secs", "aspect", "cap
   }
   const gone = ALL.filter((r) => !found.has(r));
   check("every setting of 2.7.1 is on a page", !gone.length, gone.join(", "));
+  const sound = (set) => page.evaluate((set) => {
+    Object.assign(S.settings, { split_audio: true, game_audio: false, discord_audio: false, desktop_audio: true, capture_mode: "desktop", game_desktop_audio: false }, set);
+    const d = document.createElement("div");
+    d.innerHTML = audSectionHtml();
+    const mute = (id) => { const b = d.querySelector(`[data-aud-strip="${id}"] .aud-mute`); return `${id} ${b.getAttribute("aria-pressed") === "true" ? "on" : "off"}${b.disabled ? " always" : ""}`; };
+    return [...["split_audio", "game_audio", "discord_audio"].filter((k) => d.querySelector(`.row [data-set="${k}"]`)), mute("game"), mute("discord")].join(", ");
+  }, set);
+  const [on, off, none, game, both] = [await sound({}), await sound({ split_audio: false }), await sound({ desktop_audio: false }), await sound({ capture_mode: "game" }), await sound({ capture_mode: "game", game_desktop_audio: true })];
+  check("Separate tracks stands for the game's and Discord's own switches", on === "split_audio, game on always, discord on always" && off === "split_audio, game_audio, discord_audio, game off, discord off", `${on} | ${off}`);
+  check("without Desktop the two switches count again", none === "split_audio, game_audio, discord_audio, game off, discord off" && game === "split_audio, game_audio, discord_audio, game on always, discord off" && both === on, `${none} | ${game} | ${both}`);
 
   const missed = [];
   for (const [text, set] of [["language", "[data-lang]"], ["renders button", '[data-set="renders_button"]'], ["encoder", '[data-set="encoder"]'], ["double tap", '[data-set="clip_press"]'], ["clips folder", '[data-act="pick-dir"]'], ["noise", '[data-set="mic_denoise"]'], ["ffmpeg.exe path", '[data-set="ffmpeg_path"]'], ["automatically", '[data-set="update_auto"]'], ["recordings folder", '[data-set="record_folder"]']]) {

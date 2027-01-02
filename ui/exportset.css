@@ -36,3 +36,8 @@
 .exs-det-v { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
 .exs-det[open] > .exs-det-h { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .exs-det[open] > .exs-sum { border-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+.exs-worse { color: var(--warn); font-size: 12px; line-height: 1.4; }
+.exs-worse[hidden], .e-exp-btns small[hidden] { display: none; }
+.exs-foot .exs-worse { margin-right: auto; align-self: center; }
+.exs-ask .exs-sum { margin: 12px 0; }
+.exs-box:focus { outline: none; }

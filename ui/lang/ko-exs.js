@@ -46,4 +46,10 @@ glintAddLanguage("ko", "한국어", {
   "That export has already ended": "그 내보내기는 이미 끝났어요",
   "Cancel that export": "그 내보내기 취소",
   "This is already being exported. Wait for it to finish.": "이미 내보내는 중이에요. 끝날 때까지 기다려 주세요.",
+  "up to {size}": "최대 {size}",
+  "Lower quality than the original ({has}).": "원본보다 화질이 낮아요 ({has}).",
+  "Replace with a lower quality?": "더 낮은 화질로 바꿀까요?",
+  "The original goes to the Recycle Bin.": "원본은 휴지통으로 가요.",
+  "Replace anyway": "그래도 바꾸기",
+  "Keep the original": "원본 남기기",
 });

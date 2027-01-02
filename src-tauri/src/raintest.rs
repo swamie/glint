@@ -205,6 +205,8 @@ struct Lab {
     rains: Vec<crate::rain::Rain>,
     /// Every rain in what the last file's mix has besides Desktop.
     beside_desk: Vec<Found>,
+    /// With separate tracks on: what is wanted is then worked out from what Desktop and the programs hold.
+    split: bool,
 }
 impl Lab {
     fn say(&mut self, line: &str) {
@@ -263,6 +265,24 @@ impl Lab {
     fn judge(&mut self, name: &str, file: &str, want: &[(&str, &[u32])]) {
         let got = self.tracks(file);
         let mut want: Vec<(&str, &[u32])> = want.to_vec();
+        let (desk, mut other) = (want[0].1, Vec::new());
+        if self.split {
+            want.retain(|w| !w.1.is_empty());
+            // A chat inside the game's own tree cannot be taken out of it: Desktop is kept then.
+            if want.len() > 1 && !got.is_empty() && !name.contains("started a chat program itself") {
+                other.extend(desk.iter().copied().filter(|v| !want[1..].iter().any(|w| w.1.contains(v))));
+                want[0].0 = "Mix";
+                if !other.is_empty() {
+                    want.push(("Other", &other));
+                }
+                if got.iter().any(|t| t.0 == "Microphone") {
+                    want.insert(1, ("Microphone", &[]));
+                }
+                let mix = &got[0].1;
+                let beside: Vec<String> = got[1..].iter().filter(|t| t.0 != "Microphone").flat_map(|t| t.1.iter().zip(mix).enumerate().filter(|(_, (a, b))| a.there() && b.there()).map(move |(k, (a, b))| format!("{} {}: {:+.1} dB, {:+.0} ms", t.0, VOICES[k].1, a.level - b.level, (a.at - b.at) * 1000.0))).collect();
+                self.say(&format!("TRACKS {name}, beside the Mix | {}", beside.join(" | ")));
+            }
+        }
         if got.iter().any(|t| t.0 == "Microphone") {
             if let Some(d) = want.iter().position(|w| w.0 == "Desktop") {
                 want.insert(d, ("Mix", want[d].1));
@@ -275,7 +295,17 @@ impl Lab {
         self.say(&format!("TRACKS {name} | {}", found.join(" | ")));
         let names: Vec<&str> = got.iter().map(|t| t.0.as_str()).collect();
         let wanted: Vec<&str> = want.iter().map(|w| w.0).collect();
-        let right = names == wanted && got.iter().zip(&want).all(|(t, w)| t.0 == "Microphone" || holds(t) == w.1);
+        // A game's first seconds are on Other, until Glint has found it: softer there, by how short they are.
+        let begins = self.split && (name.contains("restarted in the middle") || name.contains("joined in the middle"));
+        let level = |title: &str| got.iter().find(|t| t.0 == title).map_or(0.0, |t| t.1[0].level);
+        let as_wanted = |t: &(String, Vec<Found>, f64), w: &(&str, &[u32])| {
+            let mut has = holds(t);
+            if begins && t.0 == "Other" && level("Other") < level("Game") - 3.0 {
+                has.retain(|v| *v != GAME);
+            }
+            has == w.1
+        };
+        let right = names == wanted && got.iter().zip(&want).all(|(t, w)| t.0 == "Microphone" || as_wanted(t, w));
         let levels: Vec<String> = got.iter().map(|t| format!("{} {}", t.0, t.1.iter().map(|f| if f.there() { format!("{:.0}", f.level) } else { "-".into() }).collect::<Vec<_>>().join("/"))).collect();
         self.check(name, right, &format!("{}{}", levels.join(", "), if right { String::new() } else { format!("; wanted {}", want.iter().map(|w| format!("{}: {}", w.0, text(w.1))).collect::<Vec<_>>().join(" | ")) }));
         if let (Some(mic), Some(_)) = (got.iter().find(|t| t.0 == "Microphone"), got.iter().find(|t| t.0 == "Mix")) {
@@ -290,8 +320,26 @@ impl Lab {
         self.core.rec.stop();
         crate::procaudio::global().off();
         let _ = std::fs::remove_dir_all(&self.dir);
+        let log = std::fs::read_to_string(util::data_dir().join("glint.log")).unwrap_or_default();
+        for line in log.lines().filter(|l| ["other audio:", "behind Desktop", "clip audio:", "game: "].iter().any(|w| l.contains(w))) {
+            self.say(&format!("TRACKS log {line}"));
+        }
         let end = format!("{} failed", self.failed);
         self.say(&end);
+    }
+    /// Somebody else's game on this PC is not the test's: it is marked as no game, in the test's own settings.
+    fn alone(&mut self) {
+        for _ in 0..6 {
+            wait(4.0);
+            let Some(exe) = self.core.playing_pid().and_then(crate::win::exe_of) else { break };
+            if Path::new(&exe).starts_with(&self.dir) {
+                break;
+            }
+            self.say(&format!("TRACKS another game runs here and is left out: {}", crate::games::exe_key(&exe)));
+            let mut not = self.core.settings().not_game_exes;
+            not.push(crate::games::exe_key(&exe));
+            self.set(json!({ "not_game_exes": not }));
+        }
     }
     /// The program in front: a person at the PC may have taken it from the test's window.
     fn front(&mut self, name: &str) -> String {
@@ -344,10 +392,10 @@ fn lab(report: &str) -> Option<Lab> {
     let dir = util::data_dir().join("rain");
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(dir.join("clips"));
-    let l = Lab { core: Core::new(), dir: dir.clone(), ffmpeg, out: String::new(), report: report.into(), failed: 0, rains: VOICES.iter().map(|v| crate::rain::Rain::new(v.0)).collect(), beside_desk: Vec::new() };
+    let l = Lab { core: Core::new(), dir: dir.clone(), ffmpeg, out: String::new(), report: report.into(), failed: 0, rains: VOICES.iter().map(|v| crate::rain::Rain::new(v.0)).collect(), beside_desk: Vec::new(), split: std::env::var_os("GLINT_RAIN_SPLIT").is_some() };
     let settings = json!({
         "clips_dir": dir.join("clips"), "game_folders": false, "sound": false, "rec_sound": false, "mic": true, "mic_denoise": false, "desktop_audio": true, "game_audio": true, "discord_audio": false, "app_sources": [{ "id": "rain-chat", "exe": "guilded.exe", "name": "Chat", "on": true, "gain_db": 0.0 }],
-        "game_desktop_audio": true, "capture_mode": "desktop", "game_auto": true, "height": 480, "fps": 30, "record_tracks": true, "buffer_ram_secs": 15, "autostart": false,
+        "split_audio": l.split, "game_desktop_audio": true, "capture_mode": "desktop", "game_auto": true, "height": 480, "fps": 30, "record_tracks": true, "buffer_ram_secs": 15, "autostart": false,
     });
     l.set(settings);
     l.core.start_recording();
@@ -359,6 +407,7 @@ fn lab(report: &str) -> Option<Lab> {
 /// or as many more as `GLINT_RAIN_MINUTES` says instead of ten.
 pub fn long_test(report: &str) {
     let Some(mut l) = lab(report) else { return };
+    l.alone();
     let _all = (l.chat(), l.browser(), l.run("Tools/Viewer/viewer.exe", OTHER, &[]), l.game());
     let app = |id: &str, exe: &str| json!({ "id": id, "exe": exe, "name": id, "on": true, "gain_db": 0.0 });
     let three = [app("Chat", "guilded.exe")];
@@ -483,6 +532,7 @@ pub fn self_test(report: &str) {
     let Some(mut l) = lab(report) else { return };
     let shown = crate::win::exe_product(&l.exe("games/Fake Game/fakegame.exe").to_string_lossy());
     l.check("the test's programs do not carry Glint's name", shown.is_none(), &format!("{shown:?}"));
+    l.alone();
     let only = std::env::var("GLINT_RAIN").unwrap_or_default();
     let on = |n: &str| only.is_empty() || only.split(',').any(|x| x == n);
     const ALL: &[u32] = &[GAME, CHAT, BROWSER];
@@ -582,6 +632,30 @@ pub fn self_test(report: &str) {
         wait(12.0);
         l.clip("a muted game: its track is silent, not a copy", 5, &[("Desktop", &[BROWSER]), ("Game", &[])]);
         drop(g);
+        wait(4.0);
+    }
+    if on("cost") {
+        let (g, d) = (l.game(), l.chat());
+        let me = std::process::id();
+        for split in [false, true, false, true, false, true] {
+            l.set(json!({ "split_audio": split }));
+            wait(6.0);
+            let (c0, t0) = (crate::win::proc_stats(me).map_or(0.0, |p| p.0), Instant::now());
+            wait(12.0);
+            let (c1, ram) = crate::win::proc_stats(me).map_or((0.0, 0), |p| (p.0, p.1));
+            l.say(&format!("TRACKS cost, separate tracks {split}: {:.2} % of one core, {} MB", (c1 - c0) / t0.elapsed().as_secs_f64() * 100.0, ram >> 20));
+        }
+        l.set(json!({ "split_audio": l.split }));
+        drop((g, d));
+        wait(4.0);
+    }
+    if on("late") && l.split {
+        let g = l.game();
+        wait(12.0);
+        let d = l.run("Tools/Viewer/viewer.exe", OTHER, &[]);
+        wait(4.0);
+        l.clip("a program that has only just begun is on Other from its start", 5, &[("Desktop", &[GAME, BROWSER, OTHER]), ("Game", &[GAME])]);
+        drop((g, d));
         wait(4.0);
     }
     if on("long") {

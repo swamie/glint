@@ -78,6 +78,64 @@ const confirmShown = (page) => page.evaluate(() => !$("#confirm").hidden && /Rec
   check("a failed check: the original stays and the export is added beside it", after3.has && after3.n === n3 + 1, JSON.stringify(after3));
   check("a failed check: the user is told why", after3.fl.some((m) => /not everything could be replaced/.test(m) && /nothing was replaced/.test(m)), JSON.stringify(after3.fl));
 
+  // The Discord preset was still chosen from an earlier export: a 1080p clip was replaced by a 720p one that way.
+  const small = { height: 720, fps: 60, rate: "size", size_mb: 9.5, audio_kbps: 128 };
+  const asks = () => page.evaluate(() => ({ shown: !$("#confirm").hidden && !!$("#confirm .exs-ask"), text: $("#confirm").textContent.replace(/\s+/g, " ") }));
+  const again = async (set) => {
+    if (await page.evaluate(() => S.open)) await page.evaluate(() => closeClip());
+    await page.evaluate((o) => { localStorage.setItem("glint.exportOut", JSON.stringify(o)); localStorage.setItem("glint.exportReplaceAsked", "1"); window.__mockReplaceCheckFails = false; window.__mockLastReplace = null; }, set);
+    const id = await editFirst(page);
+    await page.evaluate(() => S.player.ed.renderExport());
+    return id;
+  };
+  const line = () => page.evaluate(() => ({ gives: document.querySelector('.e-export [data-v="export"] [data-exs-gives]').textContent, worse: document.querySelector(".e-export [data-exs-worse]").textContent }));
+  const start = async () => { await page.evaluate(() => { window.__run = edExport(false); }); await sleep(300); };
+  let id4 = await again({});
+  const good = await line();
+  check("the button says what the export gives, without a warning", /^\d+ × \d+ · \d+ fps · ~/.test(good.gives) && !good.worse, JSON.stringify(good));
+  await start();
+  check("the same quality replaces without another question", !(await asks()).shown);
+  await page.evaluate(() => window.__run);
+  await sleep(300);
+
+  id4 = await again(small);
+  const bad = await line();
+  check("with a smaller size it says so, and warns", /× 720 · 60 fps · up to 9\.5 MB$/.test(bad.gives) && /Lower quality than the original \(\d+ × \d+/.test(bad.worse), JSON.stringify(bad));
+  await start();
+  const q = await asks();
+  check("it asks before it replaces a better clip, with both sizes", q.shown && /Original\d+ × \d+/.test(q.text) && /Export\d+ × 720/.test(q.text), q.text);
+  if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, "worse-ask.png") });
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.__run);
+  check("Cancel exports nothing", await page.evaluate((id) => S.open === id && !window.__mockLastReplace && !Object.keys(S.exports || {}).length, id4));
+  if (process.env.SHOTS) { await page.evaluate(() => document.querySelector("#ws-tab-export")?.click()); await sleep(300); await page.screenshot({ path: path.join(process.env.SHOTS, "worse-panel.png") }); }
+  const had = await page.evaluate(() => S.clips.length);
+  await start();
+  await page.click('#confirm [data-c="keep"]');
+  await page.evaluate(() => window.__run);
+  await sleep(400);
+  check("Keep the original: a new clip beside it", await page.evaluate(([id, n]) => S.clips.some((c) => c.id === id) && S.clips.length === n + 1 && !window.__mockLastReplace, [id4, had]));
+  id4 = await again({ height: 720 });
+  await page.evaluate(() => { S.blur ||= "blur-cli.exe"; window.__run = edExport(true); });
+  await sleep(300);
+  check("Export with Blur, which takes the size too, asks as well", (await asks()).shown, (await asks()).text);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.__run);
+  id4 = await again({ rate: "size", size_mb: 9.5 });
+  check("and a file size, which Blur does not take, is no reason", !(await page.evaluate(() => exsWorse(exsForBlur()))) && (await page.evaluate(() => exsWorse())));
+  id4 = await again(small);
+  await start();
+  await page.click('#confirm [data-c="replace"]');
+  await page.evaluate(() => window.__run);
+  await sleep(400);
+  check("Replace anyway: the original is replaced", await page.evaluate((id) => !S.clips.some((c) => c.id === id) && window.__mockLastReplace?.ids[0] === id, id4));
+  const judged = await page.evaluate(() => {
+    const ctx = { srcW: 1920, srcH: 1080, outW: 1920, outH: 1080, fps: 60, dur: 75, srcDur: 120, srcBytes: 152e6 }, w = (o, c) => exsWorse({ ...EXS_DEFAULT, ...o }, { ...ctx, ...c });
+    return { same: w({}), discord: w(EXS_BUILTIN.find((p) => p.id === "discord").set), yt: w(EXS_BUILTIN.find((p) => p.id === "yt1080").set), archive: w(EXS_BUILTIN.find((p) => p.id === "archive").set), up: w({ height: 1440 }), fps: w({ fps: 30 }), low: w({ quality: "low" }), big: w({ rate: "size", size_mb: 200 }), crop: w({ codec: "hevc" }, { outW: 608, outH: 1080 }), tight: w({ rate: "bitrate", kbps: 3000 }) };
+  });
+  check("only a worse picture counts", JSON.stringify(judged) === JSON.stringify({ same: false, discord: true, yt: false, archive: false, up: false, fps: true, low: true, big: false, crop: false, tight: true }), JSON.stringify(judged));
+  await page.evaluate(() => localStorage.removeItem("glint.exportOut"));
+
   check("no page errors", !errors.length, errors.join(" | "));
   await browser.close();
   server.close();

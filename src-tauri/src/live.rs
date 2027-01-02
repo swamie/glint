@@ -137,6 +137,8 @@ pub struct Audio {
     pub mic: Tap,
     /// Only the game Glint sees.
     pub game: Tap,
+    /// Every program that is in none of the others (`own` only).
+    pub rest: Tap,
     /// Only the browser sources, for when `desktop` does not have them already.
     pub web: Tap,
     /// Only these programs.
@@ -1390,6 +1392,7 @@ fn recorder(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixe
         let offset = recording_starts_at(picture_at, util::now_secs() - AUDIO_DELAY - run_base);
         let from = run_base + offset;
         let own = own_keys(&ctl.audio.lock().unwrap());
+        let missed = mixer.rest.lost.so_far();
         let channels = (tracks.len().max(1) * 2).to_string();
         let args = live_args(ffmpeg, want.iter().map(|a| fill(a, port, offset).replace("{file}", &file_s).replace("{audio_channels}", &channels)).collect());
         let mut child = match util::hidden_cmd(ffmpeg).args(&args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
@@ -1473,7 +1476,7 @@ fn recorder(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixe
         }
         end_child(&mut child);
         let fed = sound.and_then(|t| t.join().ok()).unwrap_or_default();
-        let held = Held::of(&tracks, &own, &fed, &unsplit);
+        let held = Held::of(&tracks, &own, &fed, &unsplit, crate::split::whole(mixer.rest.lost.so_far() - missed, util::now_secs() - from));
         if !tracks.is_empty() {
             util::log(&format!("recording: sound: {}", sound_note(&tracks, &fed, &unsplit, |pid| fed.exes.get(&pid).cloned())));
         }
@@ -1489,7 +1492,7 @@ fn recorder(core: &Arc<Core>, p: &Arc<Proc>, ctl: &Arc<Ctl>, ffmpeg: &Path, mixe
         let marks = std::mem::take(&mut *ctl.rec_marks.lock().unwrap()).1;
         if kept {
             let secs = util::unix_ms().saturating_sub(started) as f64 / 1000.0;
-            crate::longrec::finish_tracks(&file_s, held.never.iter().map(|(_, t)| t.clone()).collect(), held.in_desktop.clone());
+            crate::longrec::finish_tracks(&file_s, held.never.iter().map(|(_, t)| t.clone()).chain(held.spare.iter().cloned()).collect(), held.in_desktop.clone());
             crate::longrec::list(core, ffmpeg, &file, &folder, "", secs, &marks);
         }
         util::log(&format!("plugins: {}'s recording ended ({} MB){}", p.plugin, size / 1_000_000, if why.is_empty() { String::new() } else { format!(": {why}") }));
@@ -2090,6 +2093,8 @@ struct ProcTap {
     stop: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
+    /// How far it is behind Desktop, and whether that was measured. Only for one beside Desktop.
+    lag: Arc<Mutex<(f64, bool)>>,
     /// The processes it really listened to: a game's sound can come from another one than the game's own.
     from: Arc<Mutex<Vec<u32>>>,
 }
@@ -2165,10 +2170,26 @@ pub struct Held {
     pub never: Vec<(usize, String)>,
     /// The programs' tracks whose sound is in Desktop too, as `Clip::in_desktop`: without the game's.
     pub in_desktop: Vec<String>,
+    /// The tracks that go because others hold their sound: Desktop, or Other when something is missing in it.
+    pub spare: Vec<String>,
 }
 impl Held {
-    fn of(tracks: &[Track], own: &[String], fed: &Fed, unsplit: &[String]) -> Held {
+    /// `whole`: nothing that played is missing in the programs' tracks.
+    fn of(tracks: &[Track], own: &[String], fed: &Fed, unsplit: &[String], whole: bool) -> Held {
         let mut held = Held::default();
+        if let Some(rest) = tracks.iter().find(|t| track_names(t, REST)) {
+            let loud = |i: usize| crate::tracks::db(fed.peaks.get(i).copied().unwrap_or(0.0) as f64 / 32768.0) > crate::tracks::SILENT_DB;
+            let program = |t: &Track| own.iter().any(|k| k != REST && track_names(t, k));
+            let apart = whole && fed.programs.contains_key(REST) && !unsplit.iter().any(|u| *u != rest.title) && tracks.iter().enumerate().any(|(i, t)| program(t) && loud(i));
+            for (i, t) in tracks.iter().enumerate() {
+                if if track_names(t, REST) { !apart || !loud(i) } else if track_names(t, "desktop") { apart } else { program(t) && !loud(i) } {
+                    held.spare.push(t.title.clone());
+                } else if !apart && program(t) && !track_names(t, "game") {
+                    held.in_desktop.push(t.title.clone());
+                }
+            }
+            return held;
+        }
         for (i, t) in tracks.iter().enumerate().filter(|(_, t)| own.iter().any(|k| track_names(t, k))) {
             if !fed.programs.keys().any(|k| track_names(t, k)) {
                 // One that ran and was refused keeps its track, silent.
@@ -2183,17 +2204,21 @@ impl Held {
     }
 }
 
+/// The name of the part that holds every program without a track of its own.
+const REST: &str = "rest";
+
 fn app_key(t: &Tap) -> String {
     file_name(&t.exe).to_lowercase()
 }
 fn own_keys(a: &Audio) -> Vec<String> {
     let game = (a.game.on && a.game.own).then(|| "game".to_string());
-    game.into_iter().chain(a.apps.iter().filter(|t| t.on && t.own && !t.exe.is_empty()).map(app_key)).collect()
+    let rest = (a.rest.on && a.rest.own).then(|| REST.to_string());
+    game.into_iter().chain(rest).chain(a.apps.iter().filter(|t| t.on && t.own && !t.exe.is_empty()).map(app_key)).collect()
 }
 /// Each track with the programs behind it, its loudest level, and whether one could not be captured on its own.
 fn sound_note(tracks: &[Track], fed: &Fed, unsplit: &[String], exe: impl Fn(u32) -> Option<String>) -> String {
     let one = |(i, t): (usize, &Track)| {
-        let from: Vec<String> = fed.programs.iter().filter(|(k, _)| track_names(t, k)).flat_map(|(k, pids)| pids.iter().map(|p| format!("{} {p}", exe(*p).map_or_else(|| k.clone(), |x| file_name(&x).to_string())))).collect();
+        let from: Vec<String> = fed.programs.iter().filter(|(k, _)| track_names(t, k)).flat_map(|(k, pids)| pids.iter().filter(|p| **p != 0).map(|p| format!("{} {p}", exe(*p).map_or_else(|| k.clone(), |x| file_name(&x).to_string())))).collect();
         let peak = fed.peaks.get(i).copied().unwrap_or(0.0) / 32768.0;
         let level = if peak > 0.0 { format!("{:.1} dB", 20.0 * peak.log10()) } else { "silent".into() };
         let trouble = if unsplit.contains(&t.title) { ", could not be separated" } else { "" };
@@ -2242,13 +2267,15 @@ struct Mixer {
     procs: Mutex<Vec<ProcTap>>,
     inputs: Mutex<Vec<(String, Arc<Mutex<AudioRing>>)>>,
     media: Mutex<Vec<MediaRun>>,
+    /// The programs with a part of their own, for the one with all others.
+    rest: Arc<crate::procaudio::RestTap>,
     stop: Arc<AtomicBool>,
 }
 
 impl Default for Mixer {
     fn default() -> Mixer {
         let ring = || Arc::new(Mutex::new(AudioRing::new()));
-        Mixer { outs: Default::default(), playing: Default::default(), delay: AtomicU32::new((AUDIO_DELAY * 1000.0) as u32), desk: ring(), mic: ring(), procs: Default::default(), inputs: Default::default(), media: Default::default(), stop: Default::default() }
+        Mixer { outs: Default::default(), playing: Default::default(), delay: AtomicU32::new((AUDIO_DELAY * 1000.0) as u32), desk: ring(), mic: ring(), procs: Default::default(), inputs: Default::default(), media: Default::default(), rest: Default::default(), stop: Default::default() }
     }
 }
 
@@ -2459,6 +2486,11 @@ impl Mixer {
                     want.push(("game".into(), pid));
                 }
             }
+            if wanted(&a.rest, REST) {
+                let apps = a.apps.iter().filter(|t| wanted(t, &app_key(t))).map(|t| vec![crate::appaudio::exe_key(&t.exe)]).collect();
+                self.rest.set(wanted(&a.game, "game").then(|| core.playing_pid()).flatten(), apps);
+                want.push((REST.into(), 0));
+            }
             if a.web.on {
                 if let Some(pid) = core.app.get().and_then(crate::websrc::sound_pid) {
                     want.push(("web".into(), pid));
@@ -2499,12 +2531,16 @@ impl Mixer {
                 if procs.iter().any(|t| t.key == key && t.pid == pid) || refused.iter().any(|r| r.key == key && r.pid == pid && r.waits()) {
                     continue;
                 }
-                let tap = ProcTap { key: key.clone(), pid, ring: Arc::new(Mutex::new(AudioRing::new())), stop: Default::default(), done: Default::default(), failed: Default::default(), from: Default::default() };
+                let tap = ProcTap { key: key.clone(), pid, ring: Arc::new(Mutex::new(AudioRing::new())), stop: Default::default(), done: Default::default(), failed: Default::default(), from: Default::default(), lag: Arc::new(Mutex::new((if own_keys(&a).contains(&key) { crate::lag::usual() } else { 0.0 }, false))) };
                 tap.ring.lock().unwrap().configure(RATE, RING_SECS);
                 let (ring, stop, done, failed, ctl) = (tap.ring.clone(), tap.stop.clone(), tap.done.clone(), tap.failed.clone(), ctl.clone());
-                let from = tap.from.clone();
+                let (from, rest) = (tap.from.clone(), self.rest.clone());
                 let started = std::thread::Builder::new().name("live-audio-app".into()).spawn(move || {
-                    let role = if key == "game" { Role::SceneGame } else { Role::SceneApp };
+                    let role = match key.as_str() {
+                        "game" => Role::SceneGame,
+                        REST => Role::SceneRest(rest),
+                        _ => Role::SceneApp,
+                    };
                     let trouble = || {
                         let mut all = ctl.unsplit.lock().unwrap();
                         if !all.contains(&(key.clone(), pid)) {
@@ -2519,7 +2555,8 @@ impl Mixer {
                                 from.push(pid);
                             }
                         }
-                        if line.contains(UNSPLIT) {
+                        // What is missing in the others' part is counted (`RestTap::lost`): one program of many.
+                        if line.contains(UNSPLIT) && key != REST {
                             trouble();
                         }
                     };
@@ -2536,6 +2573,7 @@ impl Mixer {
                 }
             }
             drop(procs);
+            self.align();
             for _ in 0..10 {
                 if self.stopped() || own_on() != own_was_on {
                     break;
@@ -2545,6 +2583,24 @@ impl Mixer {
         }
         for t in self.procs.lock().unwrap().drain(..) {
             t.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Measures how far the programs beside Desktop are behind it.
+    fn align(&self) {
+        let now = util::now_secs();
+        let near = [(now - 3.5, now - 0.5)];
+        let todo: Vec<(String, Arc<Mutex<AudioRing>>, Arc<Mutex<(f64, bool)>>)> = self.procs.lock().unwrap().iter().filter(|t| matches!(*t.lag.lock().unwrap(), (secs, false) if secs > 0.0)).map(|t| (t.key.clone(), t.ring.clone(), t.lag.clone())).collect();
+        if todo.is_empty() {
+            return;
+        }
+        let read = |ring: &Mutex<AudioRing>| ring.lock().unwrap().plan(&near).map(crate::audio::Plan::read);
+        let Some(desk) = read(&self.desk) else { return };
+        for (key, ring, lag) in todo {
+            if let Some(secs) = read(&ring).and_then(|part| crate::lag::measure(&desk, &part)) {
+                *lag.lock().unwrap() = (secs.max(0.001), true);
+                util::log(&format!("live audio: {key}: {:.0} ms behind Desktop, taken into account", secs * 1000.0));
+            }
         }
     }
 
@@ -2610,7 +2666,7 @@ impl Mixer {
 
     fn parts(&self, a: &Heard<Audio>, from: f64, to: f64, frames: usize, st: &mut FxStates) -> Vec<Part> {
         let mut out: Vec<Part> = Vec::new();
-        let mut put = |key: String, rings: &[&Mutex<AudioRing>], gate: &dyn Fn(&Audio) -> Gate, fx: Option<&Fx>| {
+        let mut put = |key: String, rings: &[(&Mutex<AudioRing>, f64)], gate: &dyn Fn(&Audio) -> Gate, fx: Option<&Fx>| {
             let i = match out.iter().position(|p| p.key == key) {
                 Some(i) => i,
                 None => {
@@ -2623,13 +2679,13 @@ impl Mixer {
             let gains = a.gains(from - fx.map_or(0.0, Fx::delay), frames, RATE as f64, gate);
             let p = if let (None, [(_, g)]) = (fx, &gains[..]) {
                 st.remove(&key);
-                let peak = rings.iter().map(|ring| add(ring, *g, from, to, &mut out[i].pcm)).fold(0f32, f32::max);
+                let peak = rings.iter().map(|(ring, lag)| add(ring, *g, from + lag, to + lag, &mut out[i].pcm)).fold(0f32, f32::max);
                 if rings.len() > 1 { out[i].pcm.iter().fold(0f32, |m, v| m.max(v.abs())) / 32768.0 } else { peak }
             } else {
                 let sh = fx.map_or(0.0, Fx::shift);
                 let mut buf = vec![0f32; frames * 2];
-                for ring in rings {
-                    add(ring, 1.0, from + sh, to + sh, &mut buf);
+                for (ring, lag) in rings {
+                    add(ring, 1.0, from + sh + lag, to + sh + lag, &mut buf);
                 }
                 match fx {
                     Some(fx) => st.entry(key).or_default().run(fx, &mut buf),
@@ -2648,15 +2704,15 @@ impl Mixer {
             };
             out[i].peak = out[i].peak.max(p);
         };
-        put("desktop".into(), &[&self.desk], &|a| a.desktop.gate(), Some(&a.desktop.fx));
-        put("mic".into(), &[&self.mic], &|a| a.mic.gate(), Some(&a.mic.fx));
+        put("desktop".into(), &[(&self.desk, 0.0)], &|a| a.desktop.gate(), Some(&a.desktop.fx));
+        put("mic".into(), &[(&self.mic, 0.0)], &|a| a.mic.gate(), Some(&a.mic.fx));
         let mut programs: Vec<(String, Vec<u32>, u32, bool)> = Vec::new();
         let procs = self.procs.lock().unwrap();
         for (i, t) in procs.iter().enumerate().filter(|(i, t)| !procs[..*i].iter().any(|o| o.key == t.key)) {
-            let of = |a: &Audio| if t.key == "game" { Some(a.game.clone()) } else if t.key == "web" { Some(a.web.clone()) } else { a.apps.iter().find(|x| file_name(&x.exe).eq_ignore_ascii_case(&t.key)).cloned() };
+            let of = |a: &Audio| if t.key == "game" { Some(a.game.clone()) } else if t.key == REST { Some(a.rest.clone()) } else if t.key == "web" { Some(a.web.clone()) } else { a.apps.iter().find(|x| file_name(&x.exe).eq_ignore_ascii_case(&t.key)).cloned() };
             let tap = of(a);
             let all: Vec<&ProcTap> = procs[i..].iter().filter(|o| o.key == t.key).collect();
-            put(t.key.clone(), &all.iter().map(|o| &*o.ring).collect::<Vec<_>>(), &|a| of(a).map(|x| x.gate()).unwrap_or_default(), tap.as_ref().map(|x| &x.fx));
+            put(t.key.clone(), &all.iter().map(|o| (&*o.ring, o.lag.lock().unwrap().0)).collect::<Vec<_>>(), &|a| of(a).map(|x| x.gate()).unwrap_or_default(), tap.as_ref().map(|x| &x.fx));
             let from = all.iter().flat_map(|o| o.from.lock().unwrap().clone()).collect();
             programs.push((t.key.clone(), from, t.pid, tap.is_some_and(|x| x.own)));
         }
@@ -2665,11 +2721,11 @@ impl Mixer {
             fn of<'a>(a: &'a Audio, name: &str) -> Option<&'a Tap> {
                 a.inputs.iter().find(|t| t.on && t.device == name)
             }
-            put(format!("in:{name}"), &[ring], &|a| of(a, name).map(Tap::gate).unwrap_or_default(), of(a, name).map(|x| &x.fx));
+            put(format!("in:{name}"), &[(ring, 0.0)], &|a| of(a, name).map(Tap::gate).unwrap_or_default(), of(a, name).map(|x| &x.fx));
         }
         for r in self.media.lock().unwrap().iter() {
             let gate = |a: &Audio| a.media.iter().find(|m| m.id == r.media.id && m.on && !m.muted && m.gain.is_finite()).map(|m| Gate { gain: m.gain.clamp(0.0, 2.0), closed: false }).unwrap_or_default();
-            put(format!("media:{}", r.media.id), &[&r.ring], &gate, None);
+            put(format!("media:{}", r.media.id), &[(&r.ring, 0.0)], &gate, None);
         }
         let holding = self.holding(a, to);
         if !holding.is_empty() {
@@ -2681,7 +2737,8 @@ impl Mixer {
         for (key, from, pid, own) in programs {
             if let Some(p) = out.iter_mut().find(|p| p.key == key) {
                 p.own |= own;
-                p.pids = if from.is_empty() && p.peak > 0.0 { vec![pid] } else { from };
+                // Listened to is enough: nobody else playing is known, and not a failure.
+                p.pids = if from.is_empty() && (p.peak > 0.0 || key == REST) { vec![pid] } else { from };
             }
         }
         out
@@ -3046,7 +3103,7 @@ pub fn self_test(report_path: &str) {
     check("tracks: each track its own mix, two channels each, side by side", bytes.len() == 960 * 8 * 2 && sample(0) == 800 && sample(1) == 800 && sample(2) == 400 && sample(4) == 400 && sample(6) == 0 && sample(8) == 800, format!("{:?}", (0..8).map(sample).collect::<Vec<_>>()));
     check("tracks: a program by its meter name, with or without app:", track_names(&tr("D", &["app:Discord.exe"]), "discord.exe") && track_names(&tr("D", &["discord.exe"]), "discord.exe") && !track_names(&tr("D", &["mic"]), "desktop"), String::new());
     check("tracks: empty ones are dropped, at most 16", valid_tracks(vec![tr("a", &[]), tr("b", &["mic"])]).len() == 1 && valid_tracks((0..20).map(|_| tr("x", &["*"])).collect()).len() == 16, String::new());
-    let program = |key: &str, pid: u32, value: i16| ProcTap { key: key.into(), pid, ring: if value > 0 { ring(48_000, value) } else { Arc::new(Mutex::new(AudioRing::new())) }, stop: Default::default(), done: Default::default(), failed: Default::default(), from: Default::default() };
+    let program = |key: &str, pid: u32, value: i16| ProcTap { key: key.into(), pid, ring: if value > 0 { ring(48_000, value) } else { Arc::new(Mutex::new(AudioRing::new())) }, stop: Default::default(), done: Default::default(), failed: Default::default(), from: Default::default(), lag: Default::default() };
     let apart = Mixer {
         desk: ring(48_000, 1000),
         mic: ring(48_000, 200),
@@ -3067,9 +3124,20 @@ pub fn self_test(report_path: &str) {
     let mut fed = Fed::default();
     let ps = apart.parts(&(&a3).into(), 99.5, 99.52, 960, &mut FxStates::new());
     fed.note(&ps, &track_mixes(&ps, 960, &tracks));
-    let held = Held::of(&tracks, &own_keys(&a3), &fed, &[]);
-    check("own: a program that was refused keeps its track, silent", Held::of(&tracks, &own_keys(&a3), &fed, &["Spotify".into()]).never.is_empty(), String::new());
-    check("own: the end hears which track never got its program, and which are in Desktop too", held == Held { never: vec![(5, "Spotify".into())], in_desktop: vec!["Discord".into()] }, format!("{held:?}"));
+    let held = Held::of(&tracks, &own_keys(&a3), &fed, &[], true);
+    check("own: a program that was refused keeps its track, silent", Held::of(&tracks, &own_keys(&a3), &fed, &["Spotify".into()], true).never.is_empty(), String::new());
+    check("own: the end hears which track never got its program, and which are in Desktop too", held == Held { never: vec![(5, "Spotify".into())], in_desktop: vec!["Discord".into()], spare: Vec::new() }, format!("{held:?}"));
+    let split = [tr("Mix", &["*"]), tr("Desktop", &["desktop"]), tr("Microphone", &["mic"]), tr("Game", &["game"]), tr("Discord", &["discord.exe"]), tr("Other", &["rest"])];
+    let keys: Vec<String> = ["game", "rest", "discord.exe"].map(String::from).to_vec();
+    let fed_with = |peaks: &[f32], rest: bool| Fed { programs: [("game", 7), ("discord.exe", 8), ("rest", 0)].into_iter().filter(|p| rest || p.0 != "rest").map(|(k, p)| (k.to_string(), vec![p])).collect(), peaks: peaks.to_vec(), ..Default::default() };
+    let ends = |peaks: &[f32], rest: bool, unsplit: &[String], whole: bool| {
+        let h = Held::of(&split, &keys, &fed_with(peaks, rest), unsplit, whole);
+        (h.spare.join(" "), h.in_desktop.join(" "))
+    };
+    let (all, game) = ([900.0, 900.0, 0.0, 800.0, 200.0, 300.0], [900.0, 900.0, 0.0, 800.0, 0.0, 0.0]);
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+    check("separate tracks: Desktop goes when the others hold all of it, silent ones go too", ends(&all, true, &[], true) == s("Desktop", "") && ends(&game, true, &[], true) == s("Desktop Discord Other", ""), format!("{:?} {:?}", ends(&all, true, &[], true), ends(&game, true, &[], true)));
+    check("separate tracks: Desktop stays and Other goes when a sound is missing in them", [ends(&all, true, &[], false), ends(&all, true, &["Game".into()], true), ends(&all, false, &[], true)].iter().all(|e| *e == s("Other", "Discord")) && ends(&[900.0, 900.0, 0.0, 0.0, 0.0, 300.0], true, &[], true) == s("Game Discord Other", ""), format!("{:?}", ends(&all, true, &[], false)));
     let note = sound_note(&tracks, &fed, &["Spotify".into()], |pid| (pid == 7).then(|| r"C:\Games\X\game.exe".into()));
     let two = Mixer { desk: ring(48_000, 0), mic: ring(48_000, 0), procs: Mutex::new(vec![program("app.exe", 8, 800), program("app.exe", 9, 800)]), inputs: Mutex::new(Vec::new()), media: Mutex::new(Vec::new()), stop: Arc::new(AtomicBool::new(false)), ..Default::default() };
     let limited = Audio { apps: vec![Tap { exe: "app.exe".into(), fx: Fx { limit: true, limit_db: -30.0, ..Default::default() }, ..on.clone() }], ..Default::default() };
@@ -3081,7 +3149,7 @@ pub fn self_test(report_path: &str) {
     let never = |m: &Mixer| {
         let mut fed = Fed::default();
         fed.note(&m.parts(&(&a3).into(), 99.5, 99.52, 960, &mut FxStates::new()), &[]);
-        !Held::of(&tracks[3..4], &own_keys(&a3), &fed, &[]).never.is_empty()
+        !Held::of(&tracks[3..4], &own_keys(&a3), &fed, &[], true).never.is_empty()
     };
     let before = never(&quiet);
     quiet.procs.lock().unwrap()[0].from.lock().unwrap().push(7);

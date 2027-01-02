@@ -6,6 +6,8 @@ pub enum Kind {
     Mic,
     Game,
     App(String),
+    /// Every program without a track of its own. With it, Desktop is only for the Mix (`split.rs`).
+    Rest,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +48,7 @@ impl Source {
             Kind::Mic => Some("Microphone"),
             Kind::Game => Some("Game"),
             Kind::App(_) => None,
+            Kind::Rest => Some("Other"),
         }
     }
 
@@ -55,6 +58,7 @@ impl Source {
             Kind::Mic => 1,
             Kind::Game => 2,
             Kind::App(_) => 3,
+            Kind::Rest => 4,
         }
     }
 }
@@ -68,6 +72,10 @@ pub fn in_mix(source: &Source, has_desktop: bool) -> bool {
     !has_desktop || source.other_output || matches!(source.kind, Kind::Desktop | Kind::Mic)
 }
 
+pub fn has_rest(sources: &[Source]) -> bool {
+    sources.iter().any(|s| s.kind == Kind::Rest)
+}
+
 pub fn layout(sources: &[Source], separate: bool) -> Vec<Track> {
     if sources.is_empty() {
         return Vec::new();
@@ -77,7 +85,7 @@ pub fn layout(sources: &[Source], separate: bool) -> Vec<Track> {
     order.sort_by_key(|&i| sources[i].rank());
     let mixed: Vec<usize> = order.iter().copied().filter(|&i| in_mix(&sources[i], desktop)).collect();
     let mut out = Vec::new();
-    if !separate || mixed.len() >= 2 {
+    if !separate || mixed.len() >= 2 || has_rest(sources) {
         out.push(Track { title: MIX.into(), parts: mixed });
     }
     if separate {
@@ -97,13 +105,20 @@ fn own(tracks: &[Track], source: usize) -> Option<&Track> {
 }
 
 /// The tracks of `layout` to leave out of a recording: those of programs that were never heard, and a Mix
-/// that is a copy of the one source left in it.
-pub fn never_heard(sources: &[Source], tracks: &[Track], heard: &[bool]) -> Vec<String> {
-    let gone = |i: usize| matches!(sources[i].kind, Kind::Game | Kind::App(_)) && !heard.get(i).copied().unwrap_or(false);
+/// that is a copy of the one source left in it. `apart`: the other tracks hold all that Desktop does, so it goes;
+/// otherwise Other goes, which would be a part of Desktop.
+pub fn never_heard(sources: &[Source], tracks: &[Track], heard: &[bool], apart: bool) -> Vec<String> {
+    let apart = apart && has_rest(sources);
+    let gone = |i: usize| match sources[i].kind {
+        Kind::Desktop => apart,
+        Kind::Mic => false,
+        Kind::Rest if !apart => true,
+        Kind::Game | Kind::App(_) | Kind::Rest => !heard.get(i).copied().unwrap_or(false),
+    };
     let alone = tracks.len() > 1;
     tracks
         .iter()
-        .filter(|t| if t.title == MIX { alone && t.parts.iter().filter(|&&i| !gone(i)).count() < 2 } else { t.parts.iter().all(|&i| gone(i)) })
+        .filter(|t| if t.title == MIX { alone && !apart && t.parts.iter().filter(|&&i| !gone(i)).count() < 2 } else { t.parts.iter().all(|&i| gone(i)) })
         .map(|t| t.title.clone())
         .collect()
 }
@@ -120,7 +135,7 @@ pub fn in_desktop(sources: &[Source], tracks: &[Track]) -> Vec<String> {
 /// Names never read as one of Glint's own, and never twice.
 pub fn app_titles(names: &[&str]) -> Vec<String> {
     const ROLES: &[&str] = &[
-        "Desktop", "Desktop audio", "All PC Audio", "PC Audio", "System", "System Audio", "Computer", "Game + Desktop", "Microphone", "Mic", "Mic audio", "Voice", "Input", "Game", "Game audio", "Mix",
+        "Desktop", "Desktop audio", "All PC Audio", "PC Audio", "System", "System Audio", "Computer", "Game + Desktop", "Microphone", "Mic", "Mic audio", "Voice", "Input", "Game", "Game audio", "Other", "Mix",
         "All Audio", "Master", "Full Mix", "Audio", "Clip audio",
     ];
     let key = |s: &str| s.to_lowercase().chars().filter(|c| !c.is_whitespace() && *c != '_' && *c != '-').collect::<String>();
@@ -198,6 +213,7 @@ mod tests {
                 "desktop" => Kind::Desktop,
                 "mic" => Kind::Mic,
                 "game" => Kind::Game,
+                "rest" => Kind::Rest,
                 _ => Kind::App(text(&s["id"])),
             },
             title: text(&s["title"]),
@@ -241,17 +257,35 @@ mod tests {
     fn what_a_recording_leaves_out() {
         let s = all_on();
         let t = layout(&s, true);
-        assert_eq!(never_heard(&s, &t, &[true, true, false, false]), ["Game", "Discord"]);
-        assert_eq!(never_heard(&s, &t, &[false, false, true, false]), ["Discord"], "Desktop and the microphone stay, silent or not");
-        assert!(never_heard(&s, &t, &[true, true, true, true]).is_empty());
+        assert_eq!(never_heard(&s, &t, &[true, true, false, false], false), ["Game", "Discord"]);
+        assert_eq!(never_heard(&s, &t, &[false, false, true, false], false), ["Discord"], "Desktop and the microphone stay, silent or not");
+        assert!(never_heard(&s, &t, &[true, true, true, true], false).is_empty());
         let no_desktop = &s[1..];
         let t = layout(no_desktop, true);
-        assert_eq!(never_heard(no_desktop, &t, &[true, false, false]), ["Mix", "Game", "Discord"], "the Mix would be a copy of the microphone");
-        assert_eq!(never_heard(no_desktop, &t, &[true, false, true]), ["Game"]);
+        assert_eq!(never_heard(no_desktop, &t, &[true, false, false], false), ["Mix", "Game", "Discord"], "the Mix would be a copy of the microphone");
+        assert_eq!(never_heard(no_desktop, &t, &[true, false, true], false), ["Game"]);
         let one = layout(no_desktop, false);
-        assert!(never_heard(no_desktop, &one, &[true, false, false]).is_empty(), "the single mix stays");
+        assert!(never_heard(no_desktop, &one, &[true, false, false], false).is_empty(), "the single mix stays");
         let game = &s[2..3];
-        assert_eq!(never_heard(game, &layout(game, true), &[false]), ["Game"]);
+        assert_eq!(never_heard(game, &layout(game, true), &[false], false), ["Game"]);
+    }
+
+    #[test]
+    fn with_everything_on_a_track_of_its_own_desktop_is_only_in_the_mix() {
+        let mut s = all_on();
+        s.push(Source::new(Kind::Rest, ""));
+        let left = |s: &[Source], heard: &[bool], apart| {
+            let all = layout(s, true);
+            let out = never_heard(s, &all, heard, apart);
+            all.into_iter().map(|t| t.title).filter(|t| !out.contains(t)).collect::<Vec<_>>()
+        };
+        assert_eq!(left(&s, &[true; 5], true), ["Mix", "Microphone", "Game", "Discord", "Other"]);
+        assert_eq!(left(&s, &[true, true, true, false, false], true), ["Mix", "Microphone", "Game"]);
+        assert_eq!(left(&s, &[true; 5], false), ["Mix", "Desktop", "Microphone", "Game", "Discord"], "as it was before");
+        assert_eq!(left(&s, &[true, true, false, false, true], false), ["Mix", "Desktop", "Microphone"]);
+        s.remove(1);
+        assert_eq!(left(&s, &[true; 4], true), ["Mix", "Game", "Discord", "Other"], "no microphone: the Mix is the only place with all of it");
+        assert_eq!(left(&s, &[true; 4], false), ["Desktop", "Game", "Discord"]);
     }
 
     #[test]
@@ -262,7 +296,7 @@ mod tests {
             for bits in 0u32..16 {
                 let heard: Vec<bool> = some.iter().enumerate().map(|(i, x)| matches!(x.kind, Kind::Desktop | Kind::Mic) || bits & (1 << i) != 0).collect();
                 let all = layout(&some, true);
-                let out = never_heard(&some, &all, &heard);
+                let out = never_heard(&some, &all, &heard, false);
                 let left: Vec<String> = all.into_iter().map(|t| t.title).filter(|t| !out.contains(t)).collect();
                 let only: Vec<Source> = some.iter().zip(&heard).filter(|(_, h)| **h).map(|(x, _)| x.clone()).collect();
                 let want: Vec<String> = layout(&only, true).into_iter().map(|t| t.title).collect();

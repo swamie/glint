@@ -710,4 +710,11 @@ glintAddLanguage("el", "Ελληνικά", {
   "Visibility and category can be chosen again in the menu above the preview.": "Η ορατότητα και η κατηγορία επιλέγονται ξανά από το μενού πάνω από την προεπισκόπηση.",
   "The settings of Record and Stream stay where they are when you choose something.": "Οι ρυθμίσεις της Εγγραφής και της Μετάδοσης μένουν στη θέση τους όταν διαλέγεις κάτι.",
   "X, Y, W and H no longer cover their numbers.": "Τα X, Y, W και H δεν καλύπτουν πια τους αριθμούς τους.",
+  "The game, Discord and everything else each get a track of their own in clips and recordings. Mute one in the editor and only that one is gone. You find the switch under Settings, Audio.": "Στα κλιπ και τις εγγραφές, το παιχνίδι, το Discord και όλα τα υπόλοιπα έχουν το καθένα δικό του κομμάτι. Βάλτε ένα σε σίγαση στον επεξεργαστή και λείπει μόνο αυτό. Θα βρείτε τον διακόπτη στις Ρυθμίσεις, στον Ήχο.",
+  "The Export button shows the size, the frames a second and the file size you will get.": "Το κουμπί εξαγωγής δείχνει το μέγεθος εικόνας, τα καρέ ανά δευτερόλεπτο και το μέγεθος αρχείου που θα πάρετε.",
+  "Glint asks before it replaces a clip with one of lower quality.": "Το Glint ρωτά πριν αντικαταστήσει ένα κλιπ με άλλο χαμηλότερης ποιότητας.",
+  "The tracks of the game and of single programs are exactly in time with the rest.": "Τα κομμάτια του παιχνιδιού και των μεμονωμένων προγραμμάτων είναι ακριβώς συγχρονισμένα με τα υπόλοιπα.",
+  "Keys you press after closing the export menu no longer choose another preset.": "Τα πλήκτρα που πατάτε αφού κλείσει το μενού εξαγωγής δεν επιλέγουν πια άλλη προεπιλογή.",
+  "Older and newer clips in one project each play all of their sound once.": "Παλιότερα και νεότερα κλιπ στο ίδιο έργο παίζουν το καθένα όλο τον ήχο του μία φορά.",
+  "A recording that starts while nothing moves on the screen no longer fails.": "Μια εγγραφή που ξεκινά ενώ δεν κινείται τίποτα στην οθόνη δεν αποτυγχάνει πια.",
 });

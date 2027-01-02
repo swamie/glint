@@ -82,7 +82,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await E(() => { S.settings.capture_mode = "desktop"; goPage("settings", "audio"); });
   await sleep(400);
   const audio = await rows();
-  check("Audio: the device is beside its switch, and there is no Refresh", audio.join() === "Desktop audio,Microphone,Microphone noise suppression,Mono microphone,Separate game audio track,Discord audio", audio.join(", "));
+  check("Audio: the device is beside its switch, and there is no Refresh", audio.join() === "Desktop audio,Microphone,Microphone noise suppression,Mono microphone,Separate tracks", audio.join(", "));
   check("each row has its device and its switch", await E(() => [["desktop_device", "desktop_audio"], ["mic_device", "mic"]].every(([d, on]) => { const r = $(`#view [data-set="${d}"]`).closest(".row"); return r === $(`#view input[data-set="${on}"]`).closest(".row"); })));
   await E(() => { window.__outputs = [{ name: "New headset", default: true }]; AUD.at = 0; goPage("library"); goPage("settings", "audio"); });
   await sleep(400);

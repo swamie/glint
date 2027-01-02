@@ -213,6 +213,22 @@ pub fn pick_app(tops: &[u32], table: &[(u32, u32)], playing: &[Playing], exe: &d
     out
 }
 
+/// The trees of every program that plays and is in none of the trees `taken`. One that plays itself and has a
+/// taken tree below it cannot be captured without that one: it is in `mixed_in`.
+pub fn rest(taken: &[u32], table: &[(u32, u32)], playing: &[Playing]) -> Pick {
+    let mut out = Pick::default();
+    for p in playing.iter().filter(|p| !covered(p.pid, taken, table)) {
+        if !taken.iter().any(|t| in_tree(*t, p.pid, table)) {
+            add(&mut out.roots, p.pid, table);
+        } else if p.active {
+            out.mixed_in.push(p.pid);
+        }
+    }
+    out.mixed_in.sort_unstable();
+    out.mixed_in.dedup();
+    out
+}
+
 /// True when something played in the trees `closed` that the trees `kept` do not hold: another program's sound.
 pub fn leaked(closed: &[u32], kept: &[u32], table: &[(u32, u32)], playing: &[Playing]) -> bool {
     playing.iter().any(|p| p.active && covered(p.pid, closed, table) && !covered(p.pid, kept, table))

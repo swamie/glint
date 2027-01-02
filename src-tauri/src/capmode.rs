@@ -1259,6 +1259,7 @@ fn test_clips(r: &mut Report) {
             game_other_output: false,
             game_who: Vec::new(),
             apps: Vec::new(),
+            rest: None,
             width: 320,
             height: 180,
             fps: 30,
@@ -1309,6 +1310,7 @@ fn test_clips(r: &mut Report) {
         game_other_output: false,
         game_who: Vec::new(),
         apps: Vec::new(),
+        rest: None,
         width: 320,
         height: 180,
         fps: 30,
@@ -1330,6 +1332,7 @@ fn test_clips(r: &mut Report) {
         game_other_output: true,
         game_who: Vec::new(),
         apps: Vec::new(),
+        rest: None,
         width: 320,
         height: 180,
         fps: 30,
@@ -1425,7 +1428,7 @@ fn test_restart(r: &mut Report, ffmpeg: &std::path::Path, ts: &[u8], s: &Setting
     rec.stop();
     let secs = snap.as_ref().map(|x| x.duration).unwrap_or(0.0);
     let desk = Some(crate::audio::Pcm { rate: 48_000, data: tone(1000.0, secs) });
-    match snap.and_then(|snap| clip::write(s, clip::Capture { snap, desk, mic: None, game: None, game_other_output: false, game_who: Vec::new(), apps: Vec::new(), width: 320, height: 180, fps: 30 }, "restart")) {
+    match snap.and_then(|snap| clip::write(s, clip::Capture { snap, desk, mic: None, game: None, game_other_output: false, game_who: Vec::new(), apps: Vec::new(), rest: None, width: 320, height: 180, fps: 30 }, "restart")) {
         Ok(m) => {
             let shown = crate::library::ffprobe_for(ffmpeg)
                 .and_then(|p| util::hidden_cmd(&p).args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "csv=p=0"]).arg(&m.path).stdin(std::process::Stdio::null()).output().ok())
@@ -1485,7 +1488,7 @@ fn test_waiting(r: &mut Report, ffmpeg: &std::path::Path, ts: &[u8], s: &Setting
         Ok((snap, desk, mic, c)) => {
             r.check("clip while waiting: the buffer still holds the end of the game", enough_to_clip(&snap.segments, 30.0) && (snap.duration - 4.0).abs() < 0.6 && c.window == 0x10, &format!("{:.2} s", snap.duration));
             let game = ga.plan(&snap.segments).map(Plan::read);
-            let cap = clip::Capture { snap, desk, mic, game, game_other_output: false, game_who: Vec::new(), apps: Vec::new(), width: 320, height: 180, fps: 30 };
+            let cap = clip::Capture { snap, desk, mic, game, game_other_output: false, game_who: Vec::new(), apps: Vec::new(), rest: None, width: 320, height: 180, fps: 30 };
             match clip::write_game(s, cap, "Last game") {
                 Ok(m) => {
                     let got = audio_titles(ffmpeg, Path::new(&m.path));

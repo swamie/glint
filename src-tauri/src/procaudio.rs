@@ -4,7 +4,7 @@ use crate::util::{self, now_secs};
 use mixer::Mixer;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 #[cfg(windows)]
 use std::sync::Condvar;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -47,6 +47,8 @@ const SILENT_FOR: Duration = Duration::from_secs(5);
 const PROBE_AFTER: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(60)];
 #[cfg(windows)]
 const LOOK_SECS: f64 = 2.0;
+#[cfg(windows)]
+const RESTS_AFTER: Duration = Duration::from_secs(1);
 #[cfg(windows)]
 const LIST_SECS: f64 = 1.0;
 /// The list of processes is read again after this, or when another program has a session.
@@ -95,6 +97,78 @@ struct Shared {
     sound_blocked: AtomicBool,
     place: Mutex<Place>,
     who: Mutex<Vec<Heard>>,
+    rest: Option<Arc<RestTap>>,
+    lost: Lost,
+    lag: Mutex<Lag>,
+}
+
+/// How far what is in the ring is behind Desktop. `known`: measured since the last stream was opened.
+#[derive(Clone, Copy, Default)]
+struct Lag {
+    secs: f64,
+    known: bool,
+}
+
+/// The times in which a program played that could not be captured on its own.
+#[derive(Default)]
+pub struct Lost {
+    spans: Mutex<Vec<(f64, f64)>>,
+    total: Mutex<f64>,
+}
+
+impl Lost {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn note(&self, at: f64) {
+        let mut all = self.spans.lock().unwrap();
+        let more = match all.last_mut().filter(|l| at - l.1 < 3.0) {
+            Some(l) => at - std::mem::replace(&mut l.1, at),
+            None => {
+                all.push((at - 2.0, at));
+                2.0
+            }
+        };
+        *self.total.lock().unwrap() += more;
+        if all.len() > 4096 {
+            all.drain(..1024);
+        }
+    }
+
+    pub fn secs(&self, segs: &[(f64, f64)]) -> f64 {
+        overlap(&self.spans.lock().unwrap(), segs)
+    }
+
+    /// Since Glint started.
+    pub fn so_far(&self) -> f64 {
+        *self.total.lock().unwrap()
+    }
+
+    fn forget(&self, before: f64) {
+        self.spans.lock().unwrap().retain(|l| l.1 >= before);
+    }
+}
+
+fn overlap(spans: &[(f64, f64)], segs: &[(f64, f64)]) -> f64 {
+    spans.iter().flat_map(|a| segs.iter().map(move |b| (a.1.min(b.1) - a.0.max(b.0)).max(0.0))).sum()
+}
+
+/// Every program that has no track of its own: what the game and `apps` (the file names of each) do not play.
+#[derive(Default)]
+pub struct RestTap {
+    game: AtomicU32,
+    apps: Mutex<Vec<Vec<String>>>,
+    changed: AtomicBool,
+    pub lost: Lost,
+}
+
+impl RestTap {
+    pub fn set(&self, game: Option<u32>, apps: Vec<Vec<String>>) {
+        let game = game.unwrap_or(0);
+        let mut had = self.apps.lock().unwrap();
+        if self.game.swap(game, Ordering::Relaxed) != game || *had != apps {
+            *had = apps;
+            self.changed.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 /// A program that was captured from `from` to `to`. `sure`: it was heard, not only listened to.
@@ -202,6 +276,15 @@ impl GameAudio {
         }
     }
 
+    pub fn new_rest(tap: Arc<RestTap>) -> Self {
+        GameAudio {
+            ring: Arc::new(Mutex::new(AudioRing::new())),
+            state: Mutex::new(State { run: None, cfg: None }),
+            shared: Arc::new(Shared { status: Mutex::new("off".into()), rest: Some(tap), ..Default::default() }),
+            tag: "o",
+        }
+    }
+
     #[cfg(not(windows))]
     pub fn unavailable(&self) {
         self.off();
@@ -232,6 +315,21 @@ impl GameAudio {
     /// Windows said in that time that the program plays, and never on the output recorded as Desktop.
     pub fn on_other_output(&self, segs: &[(f64, f64)]) -> bool {
         self.shared.place.lock().unwrap().elsewhere(segs)
+    }
+
+    /// The seconds of that time in which it played and could not be captured on its own.
+    pub fn lost_secs(&self, segs: &[(f64, f64)]) -> f64 {
+        self.shared.rest.as_ref().map_or(&self.shared.lost, |r| &r.lost).secs(segs)
+    }
+
+    pub fn lost_so_far(&self) -> f64 {
+        self.shared.rest.as_ref().map_or(&self.shared.lost, |r| &r.lost).so_far()
+    }
+
+    /// The seconds of that time in which it was listened to.
+    pub fn listened_secs(&self, segs: &[(f64, f64)]) -> f64 {
+        let spans: Vec<(f64, f64)> = self.shared.spans.lock().unwrap().iter().map(|s| (s.1, s.2)).collect();
+        overlap(&spans, segs)
     }
 
     /// Captured in some part of that time.
@@ -293,6 +391,7 @@ impl GameAudio {
         let horizon = now_secs() - cfg.max_secs - 5.0;
         self.shared.spans.lock().unwrap().retain(|s| s.2 >= horizon);
         self.shared.place.lock().unwrap().forget(horizon);
+        self.shared.rest.as_ref().map_or(&self.shared.lost, |r| &r.lost).forget(horizon);
         self.shared.who.lock().unwrap().retain(|w| w.to >= horizon);
         if st.cfg.as_ref() != Some(&cfg) {
             let mut ring = self.ring.lock().unwrap();
@@ -310,7 +409,7 @@ impl GameAudio {
                 drop(st);
                 self.set_status("waiting");
             }
-            Some(p) if st.run.as_ref().is_some_and(|r| r.pid == p && if self.shared.app.is_some() { !r.stop.load(Ordering::Relaxed) } else { [0, r.born].contains(&started(p)) }) => {}
+            Some(p) if st.run.as_ref().is_some_and(|r| r.pid == p && if self.shared.app.is_some() || self.shared.rest.is_some() { !r.stop.load(Ordering::Relaxed) } else { [0, r.born].contains(&started(p)) }) => {}
             Some(p) => {
                 let ended = st.run.take().and_then(|r| {
                     r.stop.store(true, Ordering::Relaxed);
@@ -337,8 +436,16 @@ impl GameAudio {
             if let Some(ended) = ended {
                 let _ = ended.join();
             }
-            let role = shared.app.clone().map_or(Role::ClipGame, Role::ClipApp);
-            let label = shared.app.as_ref().map_or("game audio".to_string(), |a| format!("{} audio", a.name));
+            let role = match (&shared.rest, &shared.app) {
+                (Some(r), _) => Role::ClipRest(r.clone()),
+                (None, Some(a)) => Role::ClipApp(a.clone()),
+                (None, None) => Role::ClipGame,
+            };
+            let label = match &role {
+                Role::ClipRest(_) => "other audio".to_string(),
+                Role::ClipApp(a) => format!("{} audio", a.name),
+                _ => "game audio".to_string(),
+            };
             let result = capture_as(role, pid, &ring, &stop, &shared, id, &|line| util::log(&format!("{label}: {line}")));
             let asked = stop.swap(true, Ordering::Relaxed);
             match result {
@@ -352,11 +459,38 @@ impl GameAudio {
         started.ok()
     }
 
+    /// The sound of that time, at the time at which Desktop has it.
     pub fn plan(&self, segs: &[(f64, f64)]) -> Option<Plan> {
         if !self.was_in(segs) {
             return None;
         }
-        self.ring.lock().unwrap().plan(segs)
+        let lag = self.lag();
+        self.ring.lock().unwrap().plan(&segs.iter().map(|s| (s.0 + lag, s.1 + lag)).collect::<Vec<_>>())
+    }
+
+    pub fn lag(&self) -> f64 {
+        self.shared.lag.lock().unwrap().secs
+    }
+
+    pub fn unaligned(&self) -> bool {
+        matches!(*self.shared.lag.lock().unwrap(), Lag { secs, known: false } if secs > 0.0)
+    }
+
+    /// Measures it, unless that is done: `desk` is what Desktop had in the time `segs`.
+    pub fn align(&self, desk: &crate::audio::Pcm, segs: &[(f64, f64)]) {
+        if !self.unaligned() || !self.was_in(segs) {
+            return;
+        }
+        let Some(part) = self.ring.lock().unwrap().plan(segs).map(Plan::read) else { return };
+        if let Some(secs) = crate::lag::measure(desk, &part) {
+            *self.shared.lag.lock().unwrap() = Lag { secs: secs.max(0.001), known: true };
+            let name = match (&self.shared.app, &self.shared.rest) {
+                (Some(a), _) => format!("{} audio", a.name),
+                (None, Some(_)) => "other audio".into(),
+                (None, None) => "game audio".into(),
+            };
+            util::log(&format!("{name}: {:.0} ms behind Desktop, taken into account", secs * 1000.0));
+        }
     }
 
     pub fn feed(&self, stereo: &[i16], t0: f64) {
@@ -440,11 +574,20 @@ pub enum Role {
     SceneGame,
     /// One process and what it started. An app with several processes on top is one capture for each.
     SceneApp,
+    ClipRest(Arc<RestTap>),
+    SceneRest(Arc<RestTap>),
 }
 
 impl Role {
     fn game(&self) -> bool {
         matches!(self, Role::ClipGame | Role::SceneGame)
+    }
+
+    fn rest(&self) -> Option<&Arc<RestTap>> {
+        match self {
+            Role::ClipRest(r) | Role::SceneRest(r) => Some(r),
+            _ => None,
+        }
     }
 
     fn app(&self) -> Option<&AppTap> {
@@ -687,7 +830,7 @@ pub(crate) fn session_pids() -> Result<Vec<u32>, String> {
 
 /// When a process started, in Windows' own count; 0 when that is not known. A process id is used again.
 #[cfg(windows)]
-fn started(pid: u32) -> u64 {
+pub(crate) fn started(pid: u32) -> u64 {
     use windows::Win32::Foundation::{CloseHandle, FILETIME};
     use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     unsafe {
@@ -749,6 +892,9 @@ fn choose(role: &Role, tops: &[u32], look: &Look, held: &[u32]) -> Pick {
     let procs = &look.procs;
     let table = &procs.table;
     let exe = |pid: u32| procs.exe(pid);
+    if let Some(r) = role.rest() {
+        return others(r, look);
+    }
     let Some(&first) = tops.first() else { return Pick::default() };
     let home = exe(first);
     let mut playing: Vec<Playing> = Vec::new();
@@ -774,6 +920,51 @@ fn choose(role: &Role, tops: &[u32], look: &Look, held: &[u32]) -> Pick {
     let copy = |pid: u32| crate::audiotarget::up(pid, table).into_iter().any(|p| p != first && home.is_some() && exe(p) == home && procs.has_window(p));
     playing.retain(|p| crate::audiotarget::in_tree(p.pid, first, table) || !p.active || !copy(p.pid));
     crate::audiotarget::pick(first, table, &playing, &exe, &|path| foreign_to_game(path, home.as_deref(), &lib))
+}
+
+/// The trees of the game and the programs that have tracks of their own, as their own captures choose them.
+fn taken(r: &RestTap, look: &Look) -> Vec<u32> {
+    let game = r.game.load(Ordering::Relaxed);
+    let mut out = Vec::new();
+    if game != 0 {
+        // The second time with the silent ones too: a helper of the game keeps its place through a pause.
+        let all: Vec<u32> = look.sessions.iter().map(|s| s.pid).collect();
+        out.extend([&[][..], &all].into_iter().flat_map(|held| choose(&Role::ClipGame, &[game], look, held).roots));
+    }
+    for exes in r.apps.lock().unwrap().iter() {
+        let app = AppTap { name: String::new(), exes: exes.clone(), fader: Arc::new(crate::audio::Fader::new(0.0)) };
+        let tops = crate::appaudio::tops(&look.procs.list, exes);
+        out.extend(choose(&Role::ClipApp(app), &tops, look, &[]).roots);
+    }
+    out
+}
+
+/// More programs than this are never listened to at once; those that play come first.
+const REST_MOST: usize = 24;
+
+/// Also the programs that are silent now: one that is opened when it begins misses its first two seconds.
+fn others(r: &RestTap, look: &Look) -> Pick {
+    let output = crate::audio::recorded_output();
+    let mut playing: Vec<Playing> = Vec::new();
+    for s in look.sessions.iter().filter(|s| output.is_empty() || s.output.is_empty() || s.output == output) {
+        match playing.iter_mut().find(|p| p.pid == s.pid) {
+            Some(p) => p.active |= s.playing,
+            None => playing.push(Playing { pid: s.pid, active: s.playing, peak: s.peak }),
+        }
+    }
+    playing.sort_by_key(|p| (!p.active, p.pid));
+    playing.truncate(REST_MOST);
+    crate::audiotarget::rest(&taken(r, look), &look.procs.table, &playing)
+}
+
+/// A program with a track of its own is heard, but only on an output that is not recorded. A mixer program
+/// (Sonar, Voicemeeter) then plays its sound once more on the one that is: it would be in two tracks.
+#[cfg(windows)]
+fn elsewhere(r: &RestTap, look: &Look) -> bool {
+    let output = crate::audio::recorded_output();
+    let taken = taken(r, look);
+    let of = |root: u32| -> Vec<(&str, f32)> { look.sessions.iter().filter(|s| s.playing && crate::audiotarget::in_tree(s.pid, root, &look.procs.table)).map(|s| (s.output.as_str(), s.peak)).collect() };
+    taken.iter().any(|t| crate::audiotarget::on_output(&of(*t), &output) == Some(false))
 }
 
 fn exe_file(pid: u32) -> String {
@@ -879,6 +1070,7 @@ impl<'a> Out<'a> {
         let g = match self.role {
             Role::ClipApp(a) => a.fader.gain(),
             Role::ClipGame => crate::audio::gain(crate::audio::Source::Game),
+            Role::ClipRest(_) => crate::audio::gain(crate::audio::Source::Desktop),
             _ => 1.0,
         };
         let mut loud = 0u64;
@@ -909,6 +1101,8 @@ impl<'a> Out<'a> {
 struct Client {
     root: u32,
     since: Instant,
+    /// Since when it gives nothing but silence.
+    quiet: Option<Instant>,
     client: IAudioClient,
     cap: IAudioCaptureClient,
     buf: Vec<i16>,
@@ -929,7 +1123,7 @@ impl Client {
         let client = activate_mode(root, true)?;
         // A one-second buffer: polled every 10 ms, it never overflows.
         let cap: IAudioCaptureClient = unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 10_000_000, 0, &fmt, None).and_then(|_| client.GetService::<IAudioCaptureClient>()).and_then(|c| client.Start().map(|_| c)) }.map_err(|e| format!("stream did not start ({e})"))?;
-        Ok(Client { root, since: Instant::now(), client, cap, buf: Vec::new() })
+        Ok(Client { root, since: Instant::now(), quiet: None, client, cap, buf: Vec::new() })
     }
 
     fn read(&mut self) -> Result<(), String> {
@@ -948,6 +1142,16 @@ impl Client {
             }
             let _ = unsafe { self.cap.ReleaseBuffer(frames) };
         }
+    }
+
+    /// Silent for so long that its silence does not have to be mixed.
+    fn rests(&mut self) -> bool {
+        if self.buf.iter().any(|v| *v != 0) {
+            self.quiet = None;
+        } else if !self.buf.is_empty() {
+            self.quiet.get_or_insert_with(Instant::now);
+        }
+        self.quiet.is_some_and(|q| q.elapsed() > RESTS_AFTER)
     }
 }
 
@@ -1005,7 +1209,10 @@ struct Listener<'a> {
 #[cfg(windows)]
 impl Listener<'_> {
     fn program(&self) -> String {
-        self.role.app().map(|a| a.name.clone()).unwrap_or_else(|| exe_file(self.top))
+        match self.role.rest() {
+            Some(_) => self.refused.first().map_or_else(|| self.mixed.join(", "), |r| exe_file(r.0)),
+            None => self.role.app().map(|a| a.name.clone()).unwrap_or_else(|| exe_file(self.top)),
+        }
     }
 
     /// Looks at what plays: the trees to capture, where the program plays, and whether it is blocked.
@@ -1015,7 +1222,8 @@ impl Listener<'_> {
         let mut key: Vec<(u32, bool)> = l.sessions.iter().map(|s| (s.pid, s.playing)).collect();
         key.sort_unstable();
         key.dedup();
-        if !self.last.as_ref().is_some_and(|(t, k, p)| t == tops && *k == key && Arc::ptr_eq(p, &l.procs)) {
+        // For all others it also depends on the output that is recorded.
+        if self.role.rest().is_some() || !self.last.as_ref().is_some_and(|(t, k, p)| t == tops && *k == key && Arc::ptr_eq(p, &l.procs)) {
             let pick = choose(self.role, tops, &l, &self.roots);
             let moved = pick.roots != self.roots;
             self.follow(pick, tops, &l, out);
@@ -1028,7 +1236,7 @@ impl Listener<'_> {
         let mine: Vec<&Session> = l.sessions.iter().filter(|s| s.playing && open.iter().any(|r| crate::audiotarget::in_tree(s.pid, *r, table))).collect();
         self.shared.heard(l.at, &mine, &open);
         let output = crate::audio::recorded_output();
-        let here = crate::audiotarget::on_output(&mine.iter().map(|s| (s.output.as_str(), s.peak)).collect::<Vec<_>>(), &output);
+        let here = if self.role.rest().is_some() { None } else { crate::audiotarget::on_output(&mine.iter().map(|s| (s.output.as_str(), s.peak)).collect::<Vec<_>>(), &output) };
         if self.shared.place.lock().unwrap().note(l.at, here) {
             (self.say)(&format!("plays on \"{output}\", the output recorded as Desktop: {}", here == Some(true)));
         }
@@ -1060,6 +1268,13 @@ impl Listener<'_> {
                 }
             }
         }
+        let heard = |pid: u32| l.sessions.iter().any(|s| s.playing && s.peak > 0.0001 && crate::audiotarget::in_tree(s.pid, pid, table));
+        let gone = self.blocked.is_some() || !self.mixed.is_empty() || self.refused.iter().any(|r| heard(r.0));
+        match self.role.rest() {
+            Some(r) if gone || elsewhere(r, &l) => r.lost.note(l.at),
+            None if gone => self.shared.lost.note(l.at),
+            _ => {}
+        }
         true
     }
 
@@ -1075,14 +1290,17 @@ impl Listener<'_> {
         if !closed.is_empty() {
             self.clients.retain(|c| pick.roots.contains(&c.root));
             let playing: Vec<Playing> = l.sessions.iter().map(|s| Playing { pid: s.pid, active: s.playing, peak: s.peak }).collect();
-            if crate::audiotarget::leaked(&closed, &pick.roots, table, &playing) {
+            if self.role.rest().is_none() && crate::audiotarget::leaked(&closed, &pick.roots, table, &playing) {
                 out.mixer = None;
                 out.ring.lock().unwrap().silence_since(self.clean_at);
                 (self.say)("another program began to play inside it; the last moments are silenced");
             }
         }
         if pick.roots != self.roots {
-            if !pick.roots.is_empty() && pick.roots != tops {
+            if self.role.rest().is_some() {
+                // No names: logs are sent with bug reports, and these are programs nobody chose.
+                (self.say)(&format!("listening to {} other programs", pick.roots.len()));
+            } else if !pick.roots.is_empty() && pick.roots != tops {
                 (self.say)(&format!("its sound is played by {}; listening there", targets_text(&pick.roots)));
             }
             self.tries.retain(|t| pick.roots.contains(&t.root));
@@ -1092,7 +1310,11 @@ impl Listener<'_> {
         }
         let mixed = names(&pick.mixed_in);
         if !mixed.is_empty() && mixed.iter().any(|m| !self.told.contains(m)) {
-            (self.say)(&format!("{} plays inside {} and cannot be left out; silent while it plays", mixed.join(", "), targets_text(tops)));
+            (self.say)(&if self.role.rest().is_some() {
+                format!("{} plays itself and started a program with a track of its own: it cannot be heard without that one", mixed.join(", "))
+            } else {
+                format!("{} plays inside {} and cannot be left out; silent while it plays", mixed.join(", "), targets_text(tops))
+            });
             self.told.extend(mixed.iter().cloned());
         }
         self.mixed = mixed;
@@ -1101,6 +1323,7 @@ impl Listener<'_> {
 
     /// Opens what is not open yet and is due.
     fn open(&mut self) {
+        let mut opened = false;
         for root in self.roots.clone() {
             if self.clients.iter().any(|c| c.root == root) || self.refused.iter().any(|r| r.0 == root) {
                 continue;
@@ -1123,12 +1346,19 @@ impl Listener<'_> {
             match Client::open(root) {
                 Ok(c) => {
                     let fails = self.tries[at].fails;
-                    (self.say)(&format!("capturing {}, {}{}", target_text(root), parent_text(root), if fails > 0 { format!(" after {fails} failed attempts") } else { String::new() }));
+                    if self.role.rest().is_none() || fails > 0 {
+                        (self.say)(&format!("capturing {}, {}{}", target_text(root), parent_text(root), if fails > 0 { format!(" after {fails} failed attempts") } else { String::new() }));
+                    }
                     self.clients.push(c);
+                    opened = true;
                     self.news = true;
                 }
                 Err(e) => self.failed(root, &e),
             }
+        }
+        if opened {
+            let mut lag = self.shared.lag.lock().unwrap();
+            *lag = Lag { secs: if lag.secs > 0.0 { lag.secs } else { crate::lag::usual() }, known: false };
         }
     }
 
@@ -1168,6 +1398,16 @@ impl Listener<'_> {
                 ended.push((c.root, e, c.since.elapsed() >= STEADY));
             }
         }
+        if self.clients.len() > 1 {
+            for c in &mut self.clients {
+                if c.rests() {
+                    c.buf.clear();
+                    if let Some(m) = &mut out.mixer {
+                        m.pause(c.root);
+                    }
+                }
+            }
+        }
         let mut got: Vec<(u32, &mut Vec<i16>)> = self.clients.iter_mut().map(|c| (c.root, &mut c.buf)).collect();
         out.write(&mut got);
         for (root, e, steady) in ended {
@@ -1198,7 +1438,9 @@ impl Listener<'_> {
             None if !self.mixed.is_empty() => Some(format!("mixed: {}", self.mixed.join(", "))),
             None => self.blocked.clone(),
         };
-        out.owed = none && why.is_some();
+        let rest = self.role.rest().is_some();
+        // No other program plays: that is known, and it is silence.
+        out.owed = rest || (none && why.is_some());
         let trying = none && self.tries.iter().any(|t| t.fails + t.passed > 0);
         let names = self.clients.iter().map(|c| format!("{} {}", exe_file(c.root), c.root)).collect::<Vec<_>>().join(", ");
         let status = match () {
@@ -1212,6 +1454,7 @@ impl Listener<'_> {
             let what = match self.role {
                 Role::ClipApp(a) => a.name.as_str(),
                 Role::SceneApp => program.as_str(),
+                Role::ClipRest(_) | Role::SceneRest(_) => "Other",
                 _ => "Game",
             };
             (self.say)(&format!("{what} audio couldn't be separated: {program}: {why}"));
@@ -1256,6 +1499,9 @@ fn capture_as(role: Role, pid: u32, ring: &Mutex<AudioRing>, stop: &AtomicBool, 
     if let Some(a) = role.app() {
         tops = tops_of(a, &crate::win::process_names());
     }
+    if role.rest().is_some() {
+        tops.clear();
+    }
     let mut due = 0.0;
     let mut alive_at = Instant::now();
     let mut first_sound = matches!(role, Role::ClipGame).then(|| Instant::now() + FIRST_SOUND_WINDOW);
@@ -1269,12 +1515,13 @@ fn capture_as(role: Role, pid: u32, ring: &Mutex<AudioRing>, stop: &AtomicBool, 
                 }
             }
         }
-        if tops.is_empty() {
+        if tops.is_empty() && role.rest().is_none() {
             note(&format!("process {pid} ended"));
             return Ok(());
         }
         let now = now_secs();
-        if now >= due {
+        let changed = role.rest().is_some_and(|r| r.changed.swap(false, Ordering::Relaxed));
+        if now >= due || changed {
             due = next_look(now);
             if let Some((a, l)) = role.app().zip(look(&[])) {
                 for t in tops_of(a, &l.procs.list) {
@@ -1283,7 +1530,7 @@ fn capture_as(role: Role, pid: u32, ring: &Mutex<AudioRing>, stop: &AtomicBool, 
                     }
                 }
             }
-            if !on.review(&tops.iter().map(|t| t.0).collect::<Vec<_>>(), &mut out) && on.clients.is_empty() && on.roots.is_empty() {
+            if !on.review(&tops.iter().map(|t| t.0).collect::<Vec<_>>(), &mut out) && on.clients.is_empty() && on.roots.is_empty() && !tops.is_empty() {
                 on.roots = vec![tops[0].0];
             }
         }
@@ -1489,6 +1736,7 @@ fn test_app_clips(r: &mut Report) {
             game_other_output: false,
             game_who: Vec::new(),
             apps: apps.into_iter().map(|(n, v)| AppPcm { id: n.into(), other_output: elsewhere.get(), who: Vec::new(), name: n.into(), pcm: pcm(v) }).collect(),
+            rest: None,
             width: 320,
             height: 180,
             fps: 30,
@@ -1759,6 +2007,7 @@ fn test_clips(r: &mut Report) {
             game_other_output: false,
             game_who: Vec::new(),
             apps: Vec::new(),
+            rest: None,
             width: 320,
             height: 180,
             fps: 30,
@@ -1926,7 +2175,7 @@ fn test_track_one(r: &mut Report, ffmpeg: &std::path::Path, s: &crate::settings:
     let segs = [(100.0, 104.0)];
     let elsewhere = std::cell::Cell::new(true);
     let write = |desk: Option<Pcm>, mic: Option<Pcm>, game: Option<Pcm>, name: &str| {
-        let cap = clip::Capture { snap: Snapshot { header: header.to_vec(), gops: Vec::new(), segments: segs.to_vec(), duration: 4.0, lead: 0.0, moves: Vec::new() }, desk, mic, game, game_other_output: elsewhere.get(), game_who: Vec::new(), apps: Vec::new(), width: 320, height: 180, fps: 30 };
+        let cap = clip::Capture { snap: Snapshot { header: header.to_vec(), gops: Vec::new(), segments: segs.to_vec(), duration: 4.0, lead: 0.0, moves: Vec::new() }, desk, mic, game, game_other_output: elsewhere.get(), game_who: Vec::new(), apps: Vec::new(), rest: None, width: 320, height: 180, fps: 30 };
         clip::write(s, cap, name)
     };
     let mic = || pcm(tone(3000.0, 4.0, 0.3));

@@ -66,6 +66,9 @@ const audStrips = () => [
   ["game", "game_audio", "game_gain_db", t("Game audio")],
   ...(typeof IS_LINUX !== "undefined" && IS_LINUX ? [] : [["discord", "discord_audio", "discord_gain_db", "Discord"]]),
 ];
+const audLinux = () => typeof IS_LINUX !== "undefined" && IS_LINUX;
+/** Separate tracks are on and there is a Desktop to take apart (split.rs). */
+const audSplit = (s = S.settings) => !audLinux() && !!s.split_audio && !!(s.capture_mode === "game" ? s.game_desktop_audio : s.desktop_audio);
 const audApps = () => (Array.isArray(S.settings?.app_sources) ? S.settings.app_sources : []);
 const AUD_APP_MAX = 8;
 const audDbText = (db) => `${db > 0 ? "+" : ""}${(Math.round(db * 10) / 10).toFixed(1)} dB`;
@@ -79,11 +82,12 @@ function audMixerHtml() {
   const gameMode = s.capture_mode === "game";
   const marks = [0, -10, -20, -30, -40, -50, -60];
   const strip = ([id, onKey, gainKey, name]) => {
-    const forced = gameMode && id === "game";
+    const split = audSplit() && (id === "game" || id === "discord"), forced = split || (gameMode && id === "game");
     if (gameMode && id === "desktop") onKey = "game_desktop_audio";
     const on = forced ? true : !!s[onKey];
     const db = Math.min(AUD_DB_MAX, Math.max(AUD_DB_MIN, +s[gainKey] || 0));
-    const muteTip = forced ? t("Always recorded in GAME mode")
+    const muteTip = split ? t("On its own track while Separate tracks is on")
+      : forced ? t("Always recorded in GAME mode")
       : gameMode && id === "desktop" ? (on ? t("Recorded with the game. Click to record only the game's sound") : t("Not recorded in GAME mode. Click to record everything you hear as well"))
         : on ? t("Recorded. Click to turn it off") : t("Not recorded. Click to turn it on");
     const nameTip = id === "discord" ? audAppTip("discord", name, on) : name;
@@ -282,8 +286,9 @@ function audSectionHtml() {
   const outs = (AUD.list && AUD.list.outputs) || [];
   const ins = (AUD.list && AUD.list.inputs) || [];
   const gameMode = s.capture_mode === "game";
-  const gameNote = s.game_audio && st.game_audio === "unavailable" ? `<br><b>${t("Not available on this version of Windows.")}</b>`
-    : s.game_audio && audNotSeparated(st.game_audio) ? `<br><b>${t("Game audio couldn't be separated")}</b>` : "";
+  const split = audSplit(s), gameOn = s.game_audio || split;
+  const gameNote = gameOn && st.game_audio === "unavailable" ? `<br><b>${t("Not available on this version of Windows.")}</b>`
+    : gameOn && audNotSeparated(st.game_audio) ? `<br><b>${t("Game audio couldn't be separated")}</b>` : "";
   return `<div class="section aud-section"><h2>${t("Audio")}</h2>
       ${audMixerHtml()}
       ${row(gameMode ? t("Desktop audio in GAME mode") : t("Desktop audio"),
@@ -293,8 +298,9 @@ function audSectionHtml() {
         audSelect("mic_device", ins, s.mic, t("Microphone device")) + toggle("mic"))}
       ${row(t("Microphone noise suppression"), "", toggle("mic_denoise"))}
       ${row(t("Mono microphone"), t("Your voice on both sides, for a microphone that is only heard on one"), toggle("mic_mono"))}
-      ${row(t("Separate game audio track"), t("Adds a track with only the game's sound. Needs Windows 10 version 2004 or newer") + gameNote, toggle("game_audio"))}
-      ${typeof IS_LINUX !== "undefined" && IS_LINUX ? "" : row(t("Discord audio"), t("Adds a track with only Discord's sound. Desktop audio still includes it"), toggle("discord_audio"))}
+      ${audLinux() ? "" : row(t("Separate tracks"), t("The game, Discord and everything else, each on its own track. Needs Windows 10 version 2004 or newer") + (split ? gameNote : ""), toggle("split_audio"))}
+      ${split ? "" : row(t("Separate game audio track"), t("Adds a track with only the game's sound. Needs Windows 10 version 2004 or newer") + gameNote, toggle("game_audio"))}
+      ${split || audLinux() ? "" : row(t("Discord audio"), t("Adds a track with only Discord's sound. Desktop audio still includes it"), toggle("discord_audio"))}
     </div>`;
 }
 

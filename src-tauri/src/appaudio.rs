@@ -40,7 +40,7 @@ pub fn exe_key(name: &str) -> String {
 
 pub fn wanted(s: &Settings) -> Vec<Want> {
     let mut out: Vec<Want> = Vec::new();
-    if s.discord_audio {
+    if s.discord_audio || crate::split::on(s) {
         out.push(Want { id: DISCORD.into(), name: "Discord".into(), exes: discord_exes(), db: s.discord_gain_db });
     }
     for a in &s.app_sources {
@@ -132,6 +132,28 @@ pub fn plans(segs: &[(f64, f64)]) -> Vec<AppPcm> {
     list.iter().filter_map(|e| e.audio.plan(segs).map(|p| AppPcm { id: e.id.clone(), other_output: e.audio.on_other_output(segs), who: e.audio.who(segs), name: e.name.lock().unwrap().clone(), pcm: p.read() })).collect()
 }
 
+/// `GameAudio::align` for each of them.
+pub fn align(desk: &Pcm, segs: &[(f64, f64)]) {
+    let list: Vec<Arc<Entry>> = reg().lock().unwrap().clone();
+    list.iter().for_each(|e| e.audio.align(desk, segs));
+}
+
+pub fn unaligned() -> bool {
+    reg().lock().unwrap().iter().any(|e| e.audio.unaligned())
+}
+
+pub fn lag() -> f64 {
+    reg().lock().unwrap().iter().map(|e| e.audio.lag()).fold(0.0, f64::max)
+}
+
+pub fn lost_secs(segs: &[(f64, f64)]) -> f64 {
+    reg().lock().unwrap().iter().map(|e| e.audio.lost_secs(segs)).sum()
+}
+
+pub fn lost_so_far() -> f64 {
+    reg().lock().unwrap().iter().map(|e| e.audio.lost_so_far()).sum()
+}
+
 pub fn statuses() -> BTreeMap<String, String> {
     reg().lock().unwrap().iter().map(|e| (e.id.clone(), e.audio.status())).collect()
 }
@@ -195,7 +217,9 @@ pub fn self_test(check: &mut dyn FnMut(&str, bool, String)) {
     let old: Settings = serde_json::from_str(r#"{"game_audio":true,"game_gain_db":3.0}"#).unwrap_or_default();
     check("settings: a file from before 0.1.80 loads with Discord off and no added sources", !old.discord_audio && old.discord_gain_db == 0.0 && old.app_sources.is_empty() && old.game_audio, String::new());
     let mut s = Settings::default();
-    check("no source is on by default", wanted(&s).is_empty(), String::new());
+    check("Discord is the only one on by default, for separate tracks", wanted(&s).iter().all(|w| w.id == DISCORD) && wanted(&s).len() == crate::split::possible() as usize, String::new());
+    s.split_audio = false;
+    check("without separate tracks no source is on by default", wanted(&s).is_empty(), String::new());
     s.discord_audio = true;
     s.discord_gain_db = -6.0;
     s.app_sources = vec![

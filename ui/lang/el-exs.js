@@ -46,4 +46,10 @@ glintAddLanguage("el", "Ελληνικά", {
   "That export has already ended": "Αυτή η εξαγωγή έχει ήδη τελειώσει",
   "Cancel that export": "Ακύρωση εκείνης της εξαγωγής",
   "This is already being exported. Wait for it to finish.": "Γίνεται ήδη εξαγωγή. Περιμένετε να ολοκληρωθεί.",
+  "up to {size}": "έως {size}",
+  "Lower quality than the original ({has}).": "Χαμηλότερη ποιότητα από το αρχικό ({has}).",
+  "Replace with a lower quality?": "Αντικατάσταση με χαμηλότερη ποιότητα;",
+  "The original goes to the Recycle Bin.": "Το αρχικό πηγαίνει στον Κάδο Ανακύκλωσης.",
+  "Replace anyway": "Αντικατάσταση",
+  "Keep the original": "Κράτα το αρχικό",
 });

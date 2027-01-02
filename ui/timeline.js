@@ -452,6 +452,15 @@ function mountTimeline(host, opts) {  const m = opts.model;
     markSize();
     markAll();
     growHost();
+    fitHost();
+  }
+  // It only grows, so that nothing jumps when a track is deleted. A height the player chose goes first (--ws-tl).
+  let fitted = 2;
+  function fitHost() {
+    const n = Math.min(4, m.audio.filter((r) => r.kind === "track").length);
+    if (n <= fitted) return;
+    fitted = n;
+    host.closest(".viewer")?.style.setProperty("--ws-tl-fit", `${el.bar.offsetHeight + tlRulerH + tlVideoH + n * tlAudioH + el.sbar.offsetHeight + el.grip.offsetHeight + 1}px`);
   }
   function applyRowK() {
     for (const L of st.lanes) {
@@ -2099,7 +2108,7 @@ function mountTimeline(host, opts) {  const m = opts.model;
     const from = Math.max(0, bx0), to = Math.min(st.laneW, bx1);
     if (wave) {
       const loud = new Path2D(), quiet = new Path2D();
-      let si = 0;
+      let si = 0, asked = -1, hidden = false;
       for (let k = Math.floor((from + st.scrollX) / tlBarStep); ; k++) {
         const x = k * tlBarStep - st.scrollX;
         if (x >= to) break;
@@ -2107,7 +2116,8 @@ function mountTimeline(host, opts) {  const m = opts.model;
         const s1 = Math.min(timeAtX(x + tlBarStep), s0 + tlBarStep / st.pps), sc = (s0 + s1) / 2;
         if (sc < a || sc >= b) continue;
         while (!file && si < segs.length - 1 && sc >= segs[si].end) si++;
-        const g = muted || (!file && typeof emGameHidden === "function" && emGameHidden(m, row, si)) ? 0 : (file ? 1 : row.gains[si] ?? 1) * row.volume * laneVol;
+        if (!file && asked !== si && typeof emGameHidden === "function") { asked = si; hidden = emGameHidden(m, row, si); }
+        const g = muted || hidden ? 0 : (file ? 1 : row.gains[si] ?? 1) * row.volume * laneVol;
         const base = file ? row.trimStart - row.offset : 0, mapped = !file && hasParts();
         const w0 = file ? emRowFileAt(m, row, s0) - base : mapped ? srcAt(s0) : s0, w1 = file ? emRowFileAt(m, row, s1) - base : mapped ? w0 + (s1 - s0) * pieceSpeedAt(s0) : s1;
         const p = tlPeakMax(wave.peaks, (w0 + base) * wave.ps, (w1 + base) * wave.ps);
@@ -3581,6 +3591,7 @@ function mountTimeline(host, opts) {  const m = opts.model;
       host.innerHTML = "";
       host.classList.remove("tl", "tl-dragging");
       host.style.removeProperty("--tl-want");
+      host.closest(".viewer")?.style.removeProperty("--ws-tl-fit");
     },
   };
   const readsOnly = new Set(["selection", "selections", "overlaySelected", "overlaySelections", "pieceSpeed", "freezeSel", "velPieces", "tool", "timeAtClient", "destroy"]);

@@ -2366,6 +2366,7 @@ function mountPlayer(root, c) {
         if (!Array.isArray(tr)) throw new Error("editor_audio_tracks did not return a list");
         s.tracksAll = tr;
         s.tracks = emShownTracks(tr);
+        s.inDesktop = S.clips.find((c) => c.id === s.clip)?.in_desktop || [];
       } catch (e) {
         console.warn("Glint: editor_audio_tracks failed for a project's clip; its rows play the video's own sound.", s.title, e);
         s.tracksAll = edFallbackTracks(s);
@@ -2530,6 +2531,7 @@ function mountPlayer(root, c) {
     sourceGames();
     c.sources = next.sources;
     c.duration = +next.duration || VS.reduce((n, s) => n + s.duration, 0);
+    c.size = +next.size || 0;
     c.joins = next.joins;
     c.join_names = next.join_names;
     const end = VS[VS.length - 1].start + VS[VS.length - 1].duration, cut = edPieceStarts(fresh);
@@ -3582,7 +3584,8 @@ function mountEditor(root, c, P) {
       ${
         job ? (typeof projExpProgHtml === "function" ? projExpProgHtml(job, c.id) : `<div class="e-prog"><div class="small e-prog-txt">${esc(t("Exporting… {pct}%", { pct: job.pct.toFixed(0) }))}</div><div class="progress"><i style="width:${job.pct}%"></i></div></div>`)
           : typeof projExpFailHtml === "function" ? projExpFailHtml(c.id) : ""}
-      <div class="e-exp-btns"><button class="btn primary wide" data-v="export" ${job || !changed ? "disabled" : ""}><span>${esc(rep && !c.draft ? t("Export and replace") : t("Export"))}</span></button>
+      <div class="e-exp-btns"><button class="btn primary wide" data-v="export" ${job || !changed ? "disabled" : ""}><span>${esc(rep && !c.draft ? t("Export and replace") : t("Export"))}</span><small data-exs-gives hidden></small></button>
+      <div class="exs-worse" data-exs-worse hidden></div>
       <button class="btn wide" data-v="export-blur" title="${esc(changed ? t("Export and render with Blur") : t("Render with Blur"))}" ${job || !S.blur || !m ? "disabled" : ""}>${ICON.blur}<span>${esc(changed ? t("Export with Blur") : t("Render with Blur"))}</span></button></div>
       ${blurNote ? `<div class="small e-note e-exp-opt e-blur-fps">${esc(blurNote)}</div>` : ""}
       <div class="e-exp-opt e-exp-rules">${typeof rulesExportHtml === "function" ? rulesExportHtml(c, !!job) : ""}</div>
@@ -3618,7 +3621,7 @@ function mountEditor(root, c, P) {
       try { quickCut = !c.draft && emIsPlainCut(m); } catch {}
     }
     const turned = m && !m.canvas && typeof emRotOn === "function" && emRotOn(m) ? emRotSize(m.rotation, srcW, srcH) : null;
-    return { id: c.id, busy, replace, canExport: !!m && changed && !busy, srcW, srcH, outW: m?.canvas ? Math.round(m.canvas.width) : turned ? turned.w : srcW, outH: m?.canvas ? Math.round(m.canvas.height) : turned ? turned.h : srcH, fps: +c.fps || 0, dur: Math.round(dur * 100) / 100, srcDur: +c.duration || 0, srcBytes: +c.size || 0, tracks, quickCut };
+    return { id: c.id, busy, replace, canExport: !!m && changed && !busy, srcW, srcH, outW: m?.canvas ? Math.round(m.canvas.width) : turned ? turned.w : srcW, outH: m?.canvas ? Math.round(m.canvas.height) : turned ? turned.h : srcH, fps: Math.max(+c.fps || 0, ...(P.sources?.() || []).filter((s) => !s.missing && !s.blank).map((s) => +s.fps || 0)), dur: Math.round(dur * 100) / 100, srcDur: +c.duration || 0, srcBytes: +c.size || 0, tracks, quickCut };
   }
   function paintProgress() {
     const job = S.exports?.[c.id];
@@ -3920,18 +3923,27 @@ async function edExportSteps(withBlur, extra) {
   if (!(extra && typeof extra === "object") && typeof exsOut === "function") opts.out = exsOut(id);
   if (withBlur && opts.out && +opts.out.fps) opts.out = { ...opts.out, fps: 0 };
   let repIds = [];
+  const settings = typeof exsLoad !== "function" ? null : withBlur ? exsForBlur() : exsLoad();
+  const worse = () => !!settings && !(extra && typeof extra === "object") && EXS.ctx?.id === id && exsWorse(settings);
   if (edReplaceOn()) {
     if (P.draft) {
       const picked = typeof projAskReplace === "function" ? await projAskReplace(id) : [];
       if (picked === null || S.open !== id || S.player !== P) return;
       repIds = picked;
+      if (repIds.length && worse()) {
+        const how = await exsAskWorse(settings);
+        if (!how || S.open !== id || S.player !== P) return;
+        if (how === "keep") repIds = [];
+      }
     } else {
-      if (!edReplaceAsked()) {
+      const how = worse() ? await exsAskWorse(settings) : "";
+      if (how === null || S.open !== id || S.player !== P) return;
+      if (!how && !edReplaceAsked()) {
         const go = await ask(t("Replace the original clip? It goes to the Recycle Bin and the export takes its name."), t("Export and replace"));
         if (!go || S.open !== id || S.player !== P) return;
         edSetReplaceAsked();
       }
-      repIds = [id];
+      repIds = how === "keep" ? [] : [id];
     }
   }
   let expect = 0;

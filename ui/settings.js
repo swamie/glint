@@ -86,7 +86,7 @@ function bufferPlan() {
   const mode = s.buffer === "ram" || s.buffer === "disk" ? s.buffer : "mixed";
   const allRam = mode === "ram" || (mode === "mixed" && total <= window + 15);
   const ramSecs = allRam ? total : mode === "disk" ? 0 : window;
-  const perSec = ((s.bitrate || S.status.max_mbps || 0) * 1e6) / 8 + ((s.desktop_audio ? 1 : 0) + (s.mic ? 1 : 0) + (s.game_audio ? 1 : 0)) * 192000;
+  const perSec = ((s.bitrate || S.status.max_mbps || 0) * 1e6) / 8 + ((s.desktop_audio ? 1 : 0) + (s.mic ? 1 : 0) + (audSplit(s) ? 3 : s.game_audio ? 1 : 0)) * 192000;
   return { mode, allRam, window, ram: perSec * Math.max(ramSecs, 1), disk: allRam ? 0 : perSec * (total - ramSecs) };
 }
 

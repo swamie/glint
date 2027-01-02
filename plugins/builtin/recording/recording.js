@@ -509,20 +509,22 @@ function turnMute(x, key = "on") {
 const separate = (c) => recOpts(c).tracks === "separate";
 /** The programs that Glint's Audio settings give a track of their own beside Desktop, as in a clip. */
 function ownParts(c) {
-  const g = c.glint.settings, list = [];
+  const g = c.glint.settings, list = [], split = !!g.split_audio && !(typeof IS_LINUX !== "undefined" && IS_LINUX);
   // A recording keeps the tracks it began with.
   if (!mixOf(c).desktop.on || !(separate(c) || recording())) return list;
   const add = (title, all, db) => {
     const parts = all.filter((x) => !list.some((y) => y.parts.includes(x)));
     if (parts.length) list.push({ title, parts, gain: 10 ** (clamp(num(db, 0), -40, 12) / 20) });
   };
-  if (g.game_audio) add("Game", ["game"], g.game_gain_db);
-  if (g.discord_audio) add("Discord", discord, g.discord_gain_db);
+  if (g.game_audio || split) add("Game", ["game"], g.game_gain_db);
+  if (g.discord_audio || split) add("Discord", discord, g.discord_gain_db);
   for (const a of Array.isArray(g.app_sources) ? g.app_sources : []) if (a.on && a.id && exeKey(a.exe)) add(String(a.name || "").trim() || exeKey(a.exe), [`${exeKey(a.exe)}.exe`], a.gain_db);
   const apps = list.findIndex((x) => x.parts[0] !== "game");
-  return apps < 0 ? list : [...list.slice(0, apps), ...appTitles(list.slice(apps))];
+  const all = apps < 0 ? list : [...list.slice(0, apps), ...appTitles(list.slice(apps))];
+  // Every other program. At the end Glint keeps this track or Desktop, never both.
+  return split ? [...all, { title: "Other", parts: ["rest"], gain: mixOf(c).desktop.vol / 100 }] : all;
 }
-const TAKEN = ["Desktop", "Desktop audio", "All PC Audio", "PC Audio", "System", "System Audio", "Computer", "Game + Desktop", "Microphone", "Mic", "Mic audio", "Voice", "Input", "Game", "Game audio", "Mix", "All Audio", "Master", "Full Mix", "Audio", "Clip audio"];
+const TAKEN = ["Desktop", "Desktop audio", "All PC Audio", "PC Audio", "System", "System Audio", "Computer", "Game + Desktop", "Microphone", "Mic", "Mic audio", "Voice", "Input", "Game", "Game audio", "Other", "Mix", "All Audio", "Master", "Full Mix", "Audio", "Clip audio"];
 /** As `app_titles` in tracks.rs: no program is called like one of Glint's own tracks, no two alike. */
 function appTitles(apps) {
   const key = (x) => x.toLowerCase().replace(/[\s_-]/g, ""), used = new Set(TAKEN.map(key));
@@ -545,8 +547,9 @@ function audioSpec(c) {
   const split = !m.desktop.on, own = ownParts(c), apps = [];
   if (split && m.discord.on) for (const exe of discord) apps.push({ exe, ...one(m.discord) });
   if (split) for (const a of mixApps(m)) apps.push({ exe: a.exe, ...one(a) });
-  for (const x of own) for (const exe of x.parts) if (exe !== "game") apps.push({ exe, on: true, muted: m.desktop.muted, gain: x.gain, own: true });
+  for (const x of own) for (const exe of x.parts) if (exe !== "game" && exe !== "rest") apps.push({ exe, on: true, muted: m.desktop.muted, gain: x.gain, own: true });
   const ownGame = own.find((x) => x.parts[0] === "game");
+  const ownRest = own.find((x) => x.parts[0] === "rest");
   const inputs = mixInputs(m).map((x) => ({ device: x.device, out: x.out, ...one(x) }));
   const media = shown(c).filter((x) => x.type === "video" && x.file).map((x) => ({ id: x.id, file: x.file, on: x.sound, muted: !!x.muted, gain: x.vol / 100, loop: x.loop }));
   for (const x of alertSounds) media.push({ id: x.id, file: x.file, on: true, gain: x.gain, loop: false });
@@ -560,7 +563,7 @@ function audioSpec(c) {
   for (const x of shown(c)) if (x.type === "video" && x.mon) mon.push(`media:${x.id}`);
   for (const x of alertSounds) mon.push(`media:${x.id}`);
   const monitor = { device: m.monitor.device, gain: m.monitor.vol / 100, parts: mon };
-  return { desktop: { ...one(m.desktop), device: m.desktop.device }, mic: { ...one(m.mic), fx: { ...fxOf(m.mic), mono: m.mic.fx.mono || !!c.glint.settings.mic_mono }, closed: m.mic.ptt && !pttDown, device: m.mic.device }, game: ownGame ? { on: true, muted: m.desktop.muted, gain: ownGame.gain, own: true } : one(m.game, split && m.game.on), web: { on: split && shown(c).some((x) => x.type === "web"), gain: 1 }, apps, inputs, media, monitor };
+  return { desktop: { ...one(m.desktop), device: m.desktop.device }, mic: { ...one(m.mic), fx: { ...fxOf(m.mic), mono: m.mic.fx.mono || !!c.glint.settings.mic_mono }, closed: m.mic.ptt && !pttDown, device: m.mic.device }, ...(ownRest ? { rest: { on: true, muted: m.desktop.muted, gain: ownRest.gain, own: true } } : {}), game: ownGame ? { on: true, muted: m.desktop.muted, gain: ownGame.gain, own: true } : one(m.game, split && m.game.on), web: { on: split && shown(c).some((x) => x.type === "web"), gain: 1 }, apps, inputs, media, monitor };
 }
 function syncWindow(c) {
   const w = (wins || []).find((x) => x.hwnd === c.s.window_hwnd);
@@ -650,7 +653,7 @@ function recTracks(c) {
   // A mix of one source would be that source's track a second time.
   const mixed = list.length + (split && shown(c).some((x) => x.type === "web") ? 1 : 0);
   list.splice(at, 0, ...own);
-  if (mixed > 1 || (mixed && !list.length)) list.unshift({ title: "Mix", parts: ["*"] });
+  if (mixed > 1 || (mixed && !list.length) || own.some((x) => x.parts[0] === "rest")) list.unshift({ title: "Mix", parts: ["*"] });
   return list.slice(0, 16).map((x) => ({ ...x, title: tagSafe(x.title) }));
 }
 const tagSafe = (v) => String(v).replace(/[\r\n]/g, " ").slice(0, 60);

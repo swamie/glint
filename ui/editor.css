@@ -117,7 +117,9 @@
 .v-edit input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
 
 .e-export .btn + .btn { margin-top: -2px; }
-.e-exp-btns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.e-exp-btns { display: grid; gap: 8px; }
+.e-exp-btns [data-v="export"] { flex-direction: column; gap: 1px; height: auto; padding-top: 7px; padding-bottom: 7px; }
+.e-exp-btns [data-v="export"] small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 500; opacity: .85; }
 .e-exp-btns .btn { min-width: 0; padding-left: 8px; padding-right: 8px; gap: 6px; }
 .e-exp-btns .btn + .btn { margin-top: 0; }
 .e-exp-btns .btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

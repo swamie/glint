@@ -1533,10 +1533,16 @@ function emRowsThrough(m) {
 }
 const emTrackRow = (m, title) => m.audio.find((r) => r.kind === "track" && r.title === title) || null;
 
+const emHasDesktop = (s) => emRoleStream(s?.tracksAll || s?.tracks || [], "desktop", s) >= 0;
 function emGameHidden(m, row, i) {
   if (!row || row.kind !== "track") return false;
-  if (row.title !== "Game") {
-    if (!(Array.isArray(m.inDesktop) && m.inDesktop.includes(row.title))) return false;
+  const isGame = row.title === "Game";
+  // In a project each clip answers for itself: one with every program on its own track has no Desktop that holds them.
+  const src = emIsProject(m) && (isGame || m.sources.some((s) => s.inDesktop?.includes(row.title))) ? m.sources[emSegSource(m, i)] : null;
+  if (src && !emHasDesktop(src)) return false;
+  const inDesktop = src ? src.inDesktop : m.inDesktop;
+  if (!isGame) {
+    if (!(Array.isArray(inDesktop) && inDesktop.includes(row.title))) return false;
     const d = emTrackRow(m, "Desktop");
     return !!d && !d.muted && (d.gains[i] ?? 1) > 0.005;
   }
@@ -1548,6 +1554,7 @@ function emGameHidden(m, row, i) {
 function emRowHint(m, row) {
   if (row && row.kind === "file") return "Plays on through every cut in the video";
   if (!row || row.kind !== "track") return "";
+  if (row.role === "other" && row.title === "Other") return "Every program without a track of its own, and Windows' sounds";
   if (m.gameApart && row.title === "Game") return "Only the game's sound. The desktop sound of this clip does not hold it";
   if (m.gameApart && row.title === "Desktop") return "What the recorded output device played. The game played on another device and is on its own row";
   if (Array.isArray(m.inDesktop) && m.inDesktop.includes(row.title) && emTrackRow(m, "Desktop")) return "Only this program's sound. Desktop already includes it, so it is heard only where Desktop is muted";

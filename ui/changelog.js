@@ -2,6 +2,22 @@
 
 const wnReleases = () => [
   {
+    version: "2.7.10", date: "2027-01-02",
+    new: [
+      { title: t("Separate tracks"), text: t("The game, Discord and everything else each get a track of their own in clips and recordings. Mute one in the editor and only that one is gone. You find the switch under Settings, Audio.") },
+    ],
+    improved: [
+      t("The Export button shows the size, the frames a second and the file size you will get."),
+      t("Glint asks before it replaces a clip with one of lower quality."),
+      t("The tracks of the game and of single programs are exactly in time with the rest."),
+    ],
+    fixed: [
+      t("A recording that starts while nothing moves on the screen no longer fails."),
+      t("Keys you press after closing the export menu no longer choose another preset."),
+      t("Older and newer clips in one project each play all of their sound once."),
+    ],
+  },
+  {
     version: "2.7.9", date: "2027-01-01",
     new: [
       { title: t("Test your Streamlabs widgets"), text: t("Select a widget in Record or Stream, open Properties and press Follow, Tip or Raid. The alert plays in the preview.") },

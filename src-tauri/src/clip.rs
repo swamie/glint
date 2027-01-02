@@ -18,6 +18,8 @@ pub struct Capture {
     pub game_other_output: bool,
     pub game_who: Vec<(String, u32)>,
     pub apps: Vec<crate::appaudio::AppPcm>,
+    /// Every other program, when separate tracks are on; or why there is none.
+    pub rest: Option<Result<Pcm, String>>,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -55,6 +57,10 @@ pub fn write_game(s: &Settings, mut cap: Capture, game: &str) -> Result<ClipMeta
     write_as(s, cap, game, true)
 }
 
+fn source_of(kind: Kind) -> Source {
+    Source::new(kind, "")
+}
+
 /// Every sound of the clip that was captured in its time, with what `tracks` has to know of it.
 fn sounds(cap: &mut Capture) -> Vec<(Source, Vec<(String, u32)>, Pcm)> {
     let source = |kind, title: &str, other_output| Source { other_output, ..Source::new(kind, title) };
@@ -74,10 +80,31 @@ fn write_as(s: &Settings, mut cap: Capture, game: &str, thumb: bool) -> Result<C
         crate::denoise::process(mic);
         util::log(&format!("mic noise suppression: {:.1}s of audio in {} ms", mic.data.len() as f64 / 2.0 / mic.rate.max(1) as f64, started.elapsed().as_millis()));
     }
-    let sounds = sounds(&mut cap);
+    let (split, rest) = (cap.rest.is_some(), cap.rest.take());
+    let mut sounds = sounds(&mut cap);
+    let loud = |p: &Pcm| peak_db(p).is_some_and(|db| db > tracks::SILENT_DB);
+    let (mut apart, mut why) = (false, "no program with a track of its own was heard".to_string());
+    match rest {
+        Some(Ok(mut rest)) if sounds.iter().any(|(x, _, p)| matches!(x.kind, Kind::Game | Kind::App(_)) && loud(p)) => {
+            if let Some(desk) = sounds.iter().position(|x| x.0.kind == Kind::Desktop) {
+                let parts: Vec<&Pcm> = sounds.iter().filter(|x| matches!(x.0.kind, Kind::Game | Kind::App(_))).map(|x| &x.2).collect();
+                let filled = crate::split::fill(&sounds[desk].2, &parts, &mut rest);
+                why = format!("{filled:.1} s of Other are from Desktop");
+                sounds.push((source_of(Kind::Rest), Vec::new(), rest));
+                apart = true;
+            }
+        }
+        Some(Err(e)) => why = e,
+        _ => {}
+    }
     let sources: Vec<Source> = sounds.iter().map(|(x, _, _)| x.clone()).collect();
-    let layout = tracks::layout(&sources, true);
-    let in_desktop = tracks::in_desktop(&sources, &layout);
+    let mut layout = tracks::layout(&sources, true);
+    if split {
+        let out = tracks::never_heard(&sources, &layout, &sounds.iter().map(|x| loud(&x.2)).collect::<Vec<_>>(), apart);
+        layout.retain(|t| !out.contains(&t.title));
+        util::log(&format!("clip audio: {} ({why})", if apart { "every program on a track of its own" } else { "Desktop is kept as it is" }));
+    }
+    let in_desktop = if apart { Vec::new() } else { tracks::in_desktop(&sources, &layout) };
     let heard: Vec<Heard> = sounds.iter().map(|(_, who, p)| Heard { who: who.clone(), peak: peak_db(p) }).collect();
     let mix = layout.iter().find(|t| t.title == tracks::MIX).map(|t| tracks::mix_db(peak_together(&t.parts.iter().map(|&i| &sounds[i].2).collect::<Vec<_>>())));
     util::log(&format!("clip audio: {}{}", tracks::note(&sources, &heard, &layout, mix), trouble_note()));
@@ -639,7 +666,7 @@ mod format_tests {
             };
             let snap = Snapshot { header: self.video.clone(), gops: Vec::new(), segments: vec![(0.0, SECS)], duration: SECS, lead: LEAD, moves: Vec::new() };
             let apps = vec![crate::appaudio::AppPcm { id: "discord".into(), other_output: false, who: Vec::new(), name: "Discord".into(), pcm: beep(900.0) }];
-            let cap = Capture { snap, desk: Some(beep(500.0)), mic: Some(beep(700.0)), game: None, game_other_output: false, game_who: Vec::new(), apps, width: 320, height: 180, fps: 60 };
+            let cap = Capture { snap, desk: Some(beep(500.0)), mic: Some(beep(700.0)), game: None, game_other_output: false, game_who: Vec::new(), apps, rest: None, width: 320, height: 180, fps: 60 };
             write_quick(&self.settings(format), cap, "Format", false).unwrap()
         }
 

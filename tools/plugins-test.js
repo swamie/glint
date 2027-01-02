@@ -663,7 +663,7 @@ async function soundTracksTest(browser) {
   await page.waitForSelector(".st-obs");
   const record = async (glint, mix = {}, rec = {}) => {
     await S_(([glint, mix, rec]) => {
-      Object.assign(S.settings, { game_audio: false, discord_audio: false, app_sources: [], game_gain_db: 0, discord_gain_db: 0 }, glint);
+      Object.assign(S.settings, { split_audio: false, game_audio: false, discord_audio: false, app_sources: [], game_gain_db: 0, discord_gain_db: 0 }, glint);
       const off = { on: false, vol: 100 };
       Object.assign(S.settings.plugins.recording, { source_picked: true, encoder: "x264", rec, mix: { desktop: { on: true, vol: 100 }, mic: { on: true, vol: 100 }, game: off, discord: off, ...mix } });
       window.__mockLiveSpec = null;
@@ -724,6 +724,20 @@ async function soundTracksTest(browser) {
   spec = await record(glint, { desktop: { on: false, vol: 100 }, ...used, discord: { on: true, vol: 100 }, apps: [{ exe: "Notes.exe", on: true, vol: 100 }, { exe: "notes.exe", on: true, vol: 40 }] });
   check("sound tracks: without desktop audio, the mixer's own programs and volumes", !spec.audio.game.own && spec.audio.game.gain === 0.5 && spec.audio.apps.every((x) => !x.own) && spec.record_tracks.map((x) => x.title).join() === "Mix,Microphone,Game,Discord,Notes", spec.record_tracks.map((x) => x.title).join());
   await stop();
+  for (const mic of [true, false]) {
+    spec = await record({ split_audio: true, app_sources: [{ id: "a1", name: "Other", exe: "spotify", on: true, gain_db: 0 }] }, { desktop: { on: true, vol: 50 }, mic: { on: mic, vol: 100 } });
+    const a = spec.audio, names = spec.record_tracks.map((x) => x.title).join();
+    check(`separate tracks${mic ? "" : ", no microphone"}: the game, Discord, an added program and all others, beside Desktop until the end`, names === `Mix,Desktop,${mic ? "Microphone," : ""}Game,Discord,Other (2),Other` && spec.record_tracks.at(-1).parts.join() === "rest", names);
+    check(`separate tracks${mic ? "" : ", no microphone"}: none of them is in the mix, and all others are as loud as Desktop`, a.game.own && a.rest.own && a.rest.on && a.rest.gain === 0.5 && a.apps.length === 8 && a.apps.every((x) => x.own && x.exe !== "rest") && !a.monitor.parts.length, JSON.stringify(a));
+    await stop();
+  }
+  spec = await record({ split_audio: true }, { desktop: { on: false, vol: 100 } });
+  check("separate tracks: without desktop audio there is nothing to take apart", !spec.audio.rest && spec.record_tracks.map((x) => x.title).join() === "Microphone", JSON.stringify(spec.record_tracks));
+  await stop();
+  spec = await record({ split_audio: true }, {}, { tracks: "mixed" });
+  check("separate tracks: a recording with one mix stays one", !spec.audio.rest && !spec.record_tracks.length, JSON.stringify(spec.record_tracks));
+  await stop();
+  await S_(() => { S.settings.split_audio = false; });
   const usb = "Microphone (Realtek(R) Audio)";
   spec = await record({}, { inputs: [{ device: usb, on: false, vol: 100 }, { device: usb, on: true, vol: 70 }, { device: usb, on: true, vol: 30 }] });
   check("sound tracks: an input in several rows is opened once, as the first that is on", spec.audio.inputs.length === 1 && spec.audio.inputs[0].gain === 0.7 && spec.record_tracks.filter((x) => x.title === usb).length === 1, JSON.stringify(spec.audio.inputs));

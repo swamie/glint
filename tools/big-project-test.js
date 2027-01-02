@@ -66,11 +66,13 @@ const check = (name, ok, extra = "") => { if (!ok) failed++; console.log(`${ok ?
   check("the timeline loads each picture once", made.made <= made.want + 5, `${made.made} loaded, ${made.want} asked for`);
   const more = await page.evaluate(async (last) => {
     __made = 0; __thumbs.length = 0;
+    const bytes = EXS.ctx.srcBytes;
     await projAdd(S.open, [last]);
     await new Promise((r) => setTimeout(r, 2500));
-    return { made: __made, asked: __thumbs.length, clips: S.player.sources().length };
+    return { made: __made, asked: __thumbs.length, clips: S.player.sources().length, bytes: EXS.ctx.srcBytes - bytes };
   }, `c${LENS.length - 1}`);
   check("one more clip loads only its own pictures", more.clips === made.asked + 1 && more.asked === 1 && more.made <= 20, JSON.stringify(more));
+  check("and the export knows that the project is bigger", more.bytes > 1e6, `${more.bytes} bytes more`);
   // What the lane shows in the middle of each clip: its own colour, not its neighbour's.
   const wrong = await page.evaluate(() => {
     const cv = document.querySelector('.tl-lane[data-tl-lane="video"] canvas'), g = cv.getContext("2d"), k = cv.width / cv.clientWidth, out = [];

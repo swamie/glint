@@ -75,6 +75,7 @@ mod keyfeed;
 mod keyblock;
 mod keymap;
 mod keys;
+mod lag;
 mod lang;
 mod live;
 mod longrec;
@@ -221,6 +222,7 @@ mod steady;
 mod store;
 mod speedtest;
 mod spill;
+mod split;
 mod tspeek;
 mod rangedl;
 #[cfg_attr(not(windows), allow(dead_code))]

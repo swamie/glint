@@ -221,10 +221,12 @@ function ddClose(keepFocus) {
     sel.removeAttribute("aria-expanded");
     sel.removeAttribute("aria-controls");
     sel.removeAttribute("aria-activedescendant");
-    if (keepFocus && sel.isConnected && document.activeElement !== sel) sel.focus({ preventScroll: true });
+    // In the editor the next key is a shortcut. A menu opened with the mouse that kept the focus took it, and chose something else.
+    if (DD.mouse && sel.closest(".viewer, .exs-dlg")) sel.blur();
+    else if (keepFocus && sel.isConnected && document.activeElement !== sel) sel.focus({ preventScroll: true });
   }
   if (typeof askKey !== "undefined" && askKey === ddKey) askKey = DD.prevAsk;
-  Object.assign(DD, { list: null, sel: null, btn: null, rows: [], act: -1, key: "", prevAsk: null, typed: "" });
+  Object.assign(DD, { list: null, sel: null, btn: null, rows: [], act: -1, key: "", prevAsk: null, typed: "", mouse: false });
 }
 
 function ddReanchor(s) {
@@ -288,6 +290,7 @@ document.addEventListener("mousedown", (e) => {
   if (DD.sel === s) return ddClose(true);
   s.focus({ preventScroll: true });
   ddOpen(s);
+  DD.mouse = true;
 }, true);
 
 document.addEventListener("mousedown", (e) => { if (DD.list?.contains(e.target)) e.preventDefault(); });

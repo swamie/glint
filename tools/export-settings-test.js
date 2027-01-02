@@ -138,6 +138,30 @@ const shot = async (page, name) => { if (!shots) return; const el = await page.$
   check("Delete removes the saved preset", await page.evaluate(() => !exsUserPresets().length && document.querySelector('.exs-dlg [data-exs="preset"]').value === ""));
   await pick(page, "preset", "b:source");
 
+  // A menu that kept the keyboard after a click took the editor's keys, and they chose another preset.
+  await page.evaluate(() => { if (document.querySelector(".exs-dlg")) exsCloseDialog(); exsSave({}); exsDraw(); document.querySelector("#ws-tab-export")?.click(); });
+  await sleep(200);
+  const stored = () => page.evaluate(() => JSON.stringify(exsLoad())), plain = await stored(), sel = '.e-export select[data-exs="preset"] + .dd-btn';
+  const keys = async () => { for (const k of ["ArrowDown", "ArrowDown", "Enter", "ArrowDown", "Space", "End", "Enter"]) await page.keyboard.press(k); };
+  for (const [how, close] of [["Escape", () => page.keyboard.press("Escape")], ["a second click", () => page.click(sel)], ["the same preset again", () => page.keyboard.press("Enter")]]) {
+    await page.click(sel);
+    await close();
+    await keys();
+    check(`the editor's keys leave the preset alone after its menu was closed with ${how}`, (await stored()) === plain, await stored());
+    await page.evaluate(() => { exsSave({}); exsDraw(); document.activeElement?.blur(); });
+  }
+  await page.click(".exs-open");
+  check("the settings window opens with no field chosen", await page.evaluate(() => !document.activeElement.matches("select, input, button")));
+  await keys();
+  check("and keys change nothing in it", (await stored()) === plain, await stored());
+  await page.keyboard.press("Escape");
+  await keys();
+  check("nor after it is closed", (await stored()) === plain && !(await page.$(".exs-dlg")), await stored());
+  await page.focus(".exs-open");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  check("opened with the keyboard, its button has the focus again", await page.evaluate(() => document.activeElement.matches(".exs-open")));
+
   check("no page errors", !errors.length, errors.join("; "));
   await browser.close();
   server.close();

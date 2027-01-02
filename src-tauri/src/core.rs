@@ -370,21 +370,23 @@ impl Core {
 
     pub fn sync_game_audio(&self) {
         let ga = crate::procaudio::global();
-        let on = { let s = self.settings.lock().unwrap(); s.game_audio || crate::capmode::game_mode(&s) };
+        let on = { let s = self.settings.lock().unwrap(); s.game_audio || crate::split::on(&s) || crate::capmode::game_mode(&s) };
         let cfgs = self.rec.buffered_cfgs();
         let cfg = (self.rec.is_running() && !cfgs.is_empty()).then(|| {
             let max_secs = cfgs.iter().map(|c| c.max_secs).fold(0.0, f64::max);
             let first = &cfgs[0];
             crate::procaudio::RingCfg { max_secs: max_secs + 5.0, window: crate::spill::window(&first.buffer, first.buffer_ram_secs, max_secs), dir: first.buffer_dir.clone() }
         });
-        crate::appaudio::sync(&self.settings(), cfg.clone());
+        let pid = self.playing.lock().unwrap().as_ref().map(|p| p.pid);
+        let s = self.settings();
+        crate::appaudio::sync(&s, cfg.clone());
+        crate::split::sync(&s, pid, cfg.clone());
         let Some(cfg) = cfg.filter(|_| on) else {
             if ga.status() != "off" {
                 ga.off();
             }
             return;
         };
-        let pid = self.playing.lock().unwrap().as_ref().map(|p| p.pid);
         ga.sync(pid, cfg);
     }
 
@@ -634,7 +636,8 @@ impl Core {
         let game_audio = crate::procaudio::global();
         let (game_ram, game_disk) = game_audio.bytes();
         let (app_ram, app_disk) = crate::appaudio::bytes();
-        let (game_ram, game_disk) = (game_ram + app_ram, game_disk + app_disk);
+        let (rest_ram, rest_disk) = crate::split::bytes();
+        let (game_ram, game_disk) = (game_ram + app_ram + rest_ram, game_disk + app_disk + rest_disk);
         let buffer_bytes = st.video_bytes + st.audio_bytes + game_ram as u64;
         Status {
             recording: st.running,
@@ -758,7 +761,19 @@ impl Core {
         };
         crate::sound::play_for(&s, crate::sound::Which::Clip);
         let mon = cfg.monitor;
-        let game_pcm = if s.game_audio || game_clip { crate::procaudio::global().plan(&snap.segments).map(crate::audio::Plan::read) } else { None };
+        let split = crate::split::on(&s);
+        if let Some(&(from, to)) = snap.segments.last().filter(|_| crate::split::lag() > 0.0) {
+            // The programs' last moment arrives after Desktop's.
+            let left = to + crate::split::lag() + 0.03 - util::now_secs();
+            thread::sleep(std::time::Duration::from_secs_f64(left.clamp(0.0, 0.15)));
+            let from = from.max(to - 20.0);
+            if crate::split::unaligned() {
+                if let (Some(near), _) = self.rec.audio_parts(from, to) {
+                    crate::split::align(&near, &[(from, to)]);
+                }
+            }
+        }
+        let game_pcm = if s.game_audio || split || game_clip { crate::procaudio::global().plan(&snap.segments).map(crate::audio::Plan::read) } else { None };
         let no_desktop = crate::capmode::game_only(&s);
         let game_audio = crate::procaudio::global();
         let game_silent = game_pcm.as_ref().and_then(clip::peak_db).map_or(true, |db| db <= crate::tracks::SILENT_DB);
@@ -770,7 +785,8 @@ impl Core {
         let game_only = no_desktop && game_clip && !desk_stands_in;
         let apps = crate::appaudio::plans(&snap.segments);
         let (game_other_output, game_who) = (game_audio.on_other_output(&snap.segments), game_audio.who(&snap.segments));
-        let cap = clip::Capture { snap, desk, mic, game: game_pcm, game_other_output, game_who, apps, width: cfg.width, height: cfg.height, fps: cfg.fps };
+        let segs = snap.segments.clone();
+        let cap = clip::Capture { snap, desk, mic, game: game_pcm, game_other_output, game_who, apps, rest: split.then(|| crate::split::for_clip(&segs)), width: cfg.width, height: cfg.height, fps: cfg.fps };
         let started = std::time::Instant::now();
         match clip::write_quick(&s, cap, &game, game_only) {
             Ok(meta) => {
@@ -790,7 +806,7 @@ impl Core {
                 } else {
                     self.toast("Clip saved", &meta.game);
                 }
-                self.tell_not_separated((s.game_audio || game_clip).then_some(game.as_str()));
+                self.tell_not_separated((s.game_audio || split || game_clip).then_some(game.as_str()));
                 let (core, id, path, duration, ffmpeg_path) = (self.clone(), meta.id.clone(), PathBuf::from(&meta.path), meta.duration, s.ffmpeg_path.clone());
                 std::thread::spawn(move || {
                     let _ = util::flush_file(&path);

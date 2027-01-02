@@ -108,6 +108,14 @@ impl Mixer {
         self.lag(now)
     }
 
+    /// Stream `id` has been silent for long and its silence is not handed over any more: nothing waits for it, and
+    /// its next sound is placed by the time.
+    pub fn pause(&mut self, id: u32) {
+        for l in self.lanes.iter_mut().filter(|l| l.id == id) {
+            l.live = false;
+        }
+    }
+
     /// The rest of stream `id`, when it goes on alone.
     pub fn finish(&mut self, id: u32, now: f64, sum: &mut Vec<i32>) -> f64 {
         if let Some(to) = self.lanes.iter().find(|l| l.id == id).map(Lane::next) {
@@ -247,6 +255,25 @@ pub fn self_test(check: &mut dyn FnMut(&str, bool, String)) {
     m.push(2, &[30_000; 160], 0.01);
     m.take(0.01, &mut sum);
     check("mix: two loud programs are not cut before the volume is applied", sum.len() == 160 && sum.iter().all(|v| *v == 60_000), String::new());
+
+    for gap in [0.02, 0.05, 0.5, 2.0] {
+        let mut m = Mixer::new(RATE, 0.0);
+        let (mut all, mut now): (Vec<i32>, f64) = (Vec::new(), 0.0);
+        for k in 1..=500 {
+            now = k as f64 * 0.01;
+            m.push(1, &[100; 2 * PACKET as usize], now);
+            if now <= 1.0 + 1e-6 || now > 1.0 + gap + 1e-6 {
+                m.push(2, &[7; 2 * PACKET as usize], now);
+            } else {
+                m.pause(2);
+            }
+            m.take(now, &mut all);
+        }
+        let frames: Vec<i32> = all.iter().step_by(2).copied().collect();
+        let off = frames.iter().filter(|v| **v != 107).count() as f64 / RATE as f64;
+        let back = frames.iter().rposition(|v| *v != 107).map_or(0.0, |i| i as f64 / RATE as f64);
+        check(&format!("mix: a program that rested {gap} s goes on at its time, and nothing waited for it"), (off - gap).abs() < 0.03 && (back - 1.0 - gap).abs() < 0.03 && frames.len() as f64 / RATE as f64 > now - 0.08, format!("{off:.3} s without it, back at {back:.3}, {:.2} s in all", frames.len() as f64 / RATE as f64));
+    }
 
     for (what, late) in [("at once", 0), ("half a second later", 50)] {
         let mut m = Mixer::new(RATE, 0.0);

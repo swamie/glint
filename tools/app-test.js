@@ -532,7 +532,7 @@ async function theRecording() {
 /** What the Record button writes, with the sound of three programs that rain softly (raintest.rs). It can be heard. */
 async function theRecordButton() {
   const rain = path.join(WORK, "app", "rain"), out = path.join(WORK, "look.txt");
-  await page.run(`(async () => { Object.assign(S.settings, { desktop_audio: true, mic: false, game_audio: true, discord_audio: false, app_sources: [{ id: "rain-chat", exe: "guilded.exe", name: "Chat", on: true, gain_db: 0 }] });
+  await page.run(`(async () => { Object.assign(S.settings, { split_audio: true, desktop_audio: true, mic: false, game_audio: false, discord_audio: false, app_sources: [{ id: "rain-chat", exe: "guilded.exe", name: "Chat", on: true, gain_db: 0 }] });
     Object.assign(S.settings.plugins.recording, { source: "monitor", source_picked: true, scene_live: "scene-2", height: 480, fps: 30, rec: { video: "own", format: "mp4", tracks: "separate" }, mix: { desktop: { on: true }, mic: { on: false } } });
     await invoke("save_settings", { settings: S.settings }); })()`);
   await page.run("setTimeout(() => location.reload(), 50)");
@@ -555,8 +555,8 @@ async function theRecordButton() {
     await sleep(6000);
     spawnSync(EXE, ["--rain-look", ffmpeg, file, out], { cwd: path.dirname(EXE), timeout: 60e3 });
     const got = fs.readFileSync(out, "utf8").trim().split("\n");
-    const right = ["Desktop: game + Chat + browser", "Game: game", "Chat: Chat"];
-    check("18. a recording made with the Record button: Desktop has all, Game and Chat only their own", right.every((x) => got.includes(x)) && got.length <= 4, got.join(" | "));
+    const right = ["Mix: game + Chat + browser", "Game: game", "Chat: Chat", "Other: browser"];
+    check("18. a recording made with the Record button: the Mix has all, and every program is on one track only", right.join() === got.join(), got.join(" | "));
   } finally { programs?.kill(); }
 }
 

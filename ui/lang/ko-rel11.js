@@ -711,4 +711,11 @@ glintAddLanguage("ko", "한국어", {
   "Visibility and category can be chosen again in the menu above the preview.": "미리보기 위 메뉴에서 공개 범위와 카테고리를 다시 고를 수 있어요.",
   "The settings of Record and Stream stay where they are when you choose something.": "녹화와 방송 설정에서 무언가를 골라도 보던 자리가 그대로예요.",
   "X, Y, W and H no longer cover their numbers.": "X, Y, W, H 글자가 더는 숫자를 가리지 않아요.",
+  "The game, Discord and everything else each get a track of their own in clips and recordings. Mute one in the editor and only that one is gone. You find the switch under Settings, Audio.": "클립과 녹화에서 게임, Discord, 나머지 소리가 각각 별도 트랙에 담겨요. 편집기에서 하나를 음소거하면 그 소리만 사라져요. 설정의 오디오에서 켜고 끌 수 있어요.",
+  "The Export button shows the size, the frames a second and the file size you will get.": "내보내기 버튼에 결과물의 크기, 초당 프레임, 파일 크기가 표시돼요.",
+  "Glint asks before it replaces a clip with one of lower quality.": "클립을 화질이 더 낮은 파일로 바꾸기 전에 Glint가 먼저 물어봐요.",
+  "The tracks of the game and of single programs are exactly in time with the rest.": "게임과 개별 프로그램의 트랙이 나머지 소리와 정확히 맞아요.",
+  "Keys you press after closing the export menu no longer choose another preset.": "내보내기 메뉴를 닫은 뒤 누른 키가 더는 다른 프리셋을 고르지 않아요.",
+  "Older and newer clips in one project each play all of their sound once.": "한 프로젝트에 있는 예전 클립과 새 클립이 모두 제 소리를 한 번씩만 재생해요.",
+  "A recording that starts while nothing moves on the screen no longer fails.": "화면에 움직임이 없을 때 시작한 녹화가 더는 실패하지 않아요.",
 });
